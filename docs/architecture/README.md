@@ -379,10 +379,12 @@ start checked on a later review of the same binding, ref and policy.
 
 The slice builds a structural snapshot from selected Markdown and declarations,
 checks the resulting shards and verifies both revisions before publication.
-Selection precedes blob batching, record reuse and link resolution. Markdown
-destinations and reference definitions are masked at their original UTF-8
-locations before extracting searchable terms. A change
-of selection can require re-reading Markdown without a source change.
+Selection precedes blob batching, record reuse and link resolution.
+One remark parse supplies headings, links and positions for masking Markdown
+destinations, reference definitions, HTML and autolinks before extracting terms.
+YAML and TOML front matter are not evidence. Adding eligible paths can require
+re-reading unchanged documents and modules: omitted links have no stored target.
+The factory recomputes the profile and graph from approved facts on every build.
 Adoption checks the manifest’s selection digest against the confirmed groups
 before reading source content. At an older source commit, the factory applies
 the same group digests to that tree’s eligible files, not the current page
@@ -394,6 +396,31 @@ a fresh review can reuse staging only for the same inventory, scope revision,
 selection and author. A new scope immediately makes the previous snapshot
 ineligible for reuse, even if publication fails.
 Neither the issue composer nor its drafting sessions depend on this index.
+
+#### Structural index capabilities
+
+These are syntax facts, not compiler bindings. [Tree-sitter queries](../../src/server/slices/repository-information/declarations.ts)
+use the bundled grammars, never builds, project plugins or repository code.
+Records identify declarations by their original identifier byte span, not a body.
+The table gives representative supported forms, not exhaustive language coverage.
+
+| Format | Records | Outgoing references beyond containment or definition |
+|---|---|---|
+| Markdown | GFM headings, duplicate GitHub slugs, preamble and section passages | Inline links and uses of reference definitions to exact relative files and fragments |
+| TypeScript, TSX | Named classes, interfaces, methods, function signatures, type aliases and variables | Static imports and re-exports with an exact relative path |
+| JavaScript | Named classes, methods, functions and variables | Same static relative paths as TypeScript |
+| C# | Namespaces, classes, structs, records, interfaces, methods, constructors and properties | None |
+| Python | Classes and functions, including methods | None |
+| Go | Named types, functions and methods with simple receivers | None |
+| Rust | Named types, modules, traits, functions and methods in simple `impl` blocks | None |
+| Java | Classes, records, interfaces, constructors and methods | None |
+
+The [graph](../../src/server/slices/repository-information/graph.ts) keeps one edge per
+explicit relationship. A file link or import points to that file alone, never all
+its declarations. A Markdown fragment may identify a section slug or one exact,
+case-sensitive qualified declaration title in the named file. Duplicate declarations
+stay ambiguous. Missing or ambiguous fragments have no target. There is no package,
+extension, call or symbol inference. Omitted files have no links or inbound counts.
 
 ## Deployment
 

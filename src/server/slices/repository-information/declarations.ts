@@ -1,37 +1,73 @@
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import TreeSitter, { type Language, type Node } from '@vscode/tree-sitter-wasm';
-import { evidenceIds, terms } from './lexical.js';
+import TreeSitter, { type Language, type Node, type Query } from '@vscode/tree-sitter-wasm';
+import { bound } from './inventory.js';
+import { byteOffsets, evidenceIds, lexical, tokens } from './lexical.js';
+import { sourceFormat } from './policy.js';
 import type { ExtractedFile, SourceFile } from './types.js';
 
+const javascript = ['class_declaration', 'method_definition', 'function_declaration', 'generator_function_declaration',
+  'variable_declarator'];
+const typescript = [...javascript, 'abstract_class_declaration', 'interface_declaration', 'enum_declaration',
+  'type_alias_declaration', 'method_signature', 'abstract_method_signature', 'function_signature'];
+const kinds = {
+  javascript, typescript, tsx: typescript,
+  csharp: ['class_declaration', 'interface_declaration', 'enum_declaration', 'struct_declaration',
+    'record_declaration', 'namespace_declaration', 'method_declaration', 'constructor_declaration', 'property_declaration'],
+  python: ['function_definition', 'class_definition'],
+  go: ['type_spec', 'function_declaration', 'method_declaration'],
+  rust: ['struct_item', 'enum_item', 'function_item', 'trait_item', 'function_signature_item', 'mod_item', 'type_item'],
+  java: ['class_declaration', 'record_declaration', 'interface_declaration', 'enum_declaration',
+    'constructor_declaration', 'method_declaration'],
+};
+type Format = keyof typeof kinds;
+const modules = new Set(['typescript', 'tsx', 'javascript']);
+
+export function validDeclaration(format: string, kind: string) {
+  return Object.hasOwn(kinds, format) && kinds[format as Format].includes(kind);
+}
+
+function query(format: Format) {
+  const declarations = kinds[format].map(type => `(${type} name: (_) @label)`);
+  if (modules.has(format)) {
+    for (const node of ['import_statement', 'export_statement']) {
+      declarations.push(`(program (${node} source: (string . (string_fragment) @path .)))`);
+    }
+  }
+  if (format === 'csharp') declarations.push('(file_scoped_namespace_declaration name: (_) @namespace)');
+  return declarations.join('\n');
+}
+
 const directory = dirname(createRequire(import.meta.url).resolve('@vscode/tree-sitter-wasm'));
-const languages = new Map<string, Promise<Language>>();
+const languages = new Map<Format, Promise<{ grammar: Language; query: Query }>>();
 let initialized: Promise<void> | undefined;
 
-async function language(name: string) {
+async function language(format: Format) {
   initialized ??= TreeSitter.Parser.init();
   await initialized;
-  let loading = languages.get(name);
+  let loading = languages.get(format);
   if (!loading) {
-    loading = TreeSitter.Language.load(join(directory, `tree-sitter-${name}.wasm`));
-    languages.set(name, loading);
+    const name = format === 'csharp' ? 'c-sharp' : format;
+    loading = TreeSitter.Language.load(join(directory, `tree-sitter-${name}.wasm`))
+      .then(grammar => ({ grammar, query: new TreeSitter.Query(grammar, query(format)) }));
+    languages.set(format, loading);
   }
   return loading;
 }
 
 const containers = new Set(['program', 'compilation_unit', 'export_statement', 'ambient_declaration',
-  'class_body', 'declaration_list', 'interface_body', 'lexical_declaration', 'variable_declaration']);
-const declarations = new Set(['class_declaration', 'abstract_class_declaration', 'interface_declaration',
-  'enum_declaration', 'struct_declaration', 'record_declaration', 'namespace_declaration', 'type_alias_declaration',
-  'method_declaration', 'constructor_declaration', 'property_declaration', 'function_declaration',
-  'method_definition', 'method_signature', 'function_signature', 'variable_declarator']);
+  'class_body', 'declaration_list', 'interface_body', 'lexical_declaration', 'variable_declaration',
+  'module', 'block', 'decorated_definition', 'source_file', 'type_declaration', 'enum_body', 'enum_body_declarations']);
+const scopes = new Set(['class_declaration', 'abstract_class_declaration', 'interface_declaration', 'enum_declaration',
+  'struct_declaration', 'record_declaration', 'namespace_declaration', 'class_definition', 'trait_item', 'mod_item', 'impl_item']);
 
 function identifier(node: Node | null) {
-  return node && /^[\p{L}_$][\p{L}\p{N}_$.]{0,255}$/u.test(node.text) ? node.text : null;
+  return node && /^[\p{L}_$][\p{L}\p{M}\p{N}_$.]{0,255}$/u.test(node.text) ? node.text : null;
 }
 
 function parameter(node: Node | null) {
   if (!node) return '?';
+  if (node.type === 'identifier' || node.type === 'self') return identifier(node) ?? '?';
   const name = identifier(node.childForFieldName('name') ?? node.childForFieldName('pattern')) ?? '?';
   const annotation = node.childForFieldName('type');
   if (!annotation || annotation.descendantsOfType(['literal_type', 'integer_literal', 'boolean_literal']).length) return name;
@@ -39,41 +75,69 @@ function parameter(node: Node | null) {
   return type && /^[\p{L}\p{N}_$.,<>?[\] |&]{1,256}$/u.test(type) ? `${name}: ${type}` : name;
 }
 
-function visit(node: Node, scope: string, output: ExtractedFile, text: string, depth = 0) {
-  if (depth > 64) throw new Error('LIMIT_EXCEEDED');
-  if (containers.has(node.type)) {
-    let prefix = scope;
-    for (const child of node.namedChildren) {
-      if (!child) continue;
-      if (child.type === 'file_scoped_namespace_declaration') {
-        const namespace = identifier(child.childForFieldName('name'));
-        if (namespace) prefix = `${namespace}.`;
-      } else visit(child, prefix, output, text, depth + 1);
-    }
-    return;
+function enclosing(node: Node) {
+  const names: string[] = [];
+  const receiver = node.childForFieldName('receiver');
+  if (receiver) {
+    const type = receiver.namedChild(0)?.childForFieldName('type');
+    const name = identifier(type?.type === 'pointer_type' ? type.namedChild(0) : type ?? null);
+    if (!name) return null;
+    names.push(name);
   }
-  if (!declarations.has(node.type)) return;
-  const label = node.childForFieldName('name');
+  let depth = 0;
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    bound('Syntax depth', 'items', ++depth, 64);
+    if (containers.has(parent.type)) continue;
+    if (!scopes.has(parent.type)) return null;
+    const name = identifier(parent.childForFieldName(parent.type === 'impl_item' ? 'type' : 'name'));
+    if (!name) return null;
+    names.unshift(name);
+  }
+  return names;
+}
+
+function declaration(label: Node, namespace: string, output: ExtractedFile, format: Format, at: (index: number) => number) {
+  const node = label.parent!;
   const name = identifier(label);
-  if (!label || !name) return;
-  const title = scope + name;
+  const scope = enclosing(node);
+  if (!scope || !name) return;
+  const title = namespace + [...scope, name].join('.');
+  bound('Declaration title', 'items', title.length, 1024);
   const params = node.childForFieldName('parameters');
   const args = params?.namedChildren.filter(p => p?.type !== 'comment').map(parameter);
   const signature = args ? `${title}(${args.join(', ')})` : title;
-  const start = Buffer.byteLength(text.slice(0, label.startIndex));
-  const end = start + Buffer.byteLength(name);
+  bound('Declaration signature', 'items', signature.length, 4096);
+  const start = at(label.startIndex), end = at(label.endIndex);
   const { path, blob } = output.file;
   const ids = evidenceIds(path, `${node.type}:${signature}`, blob, start, end);
   output.records.push({
-    ...ids, start, end, title, signature, declarationKind: node.type, terms: terms(signature),
-    kind: 'declaration', language: path.endsWith('.cs') ? 'csharp' : 'typescript',
+    ...ids, start, end, title, signature, declarationKind: node.type, ...lexical(tokens(signature)),
+    kind: 'declaration', language: format,
   });
-  const body = node.childForFieldName('body');
-  if (body && containers.has(body.type)) visit(body, `${title}.`, output, text, depth + 1);
+  bound('Declarations', 'items', output.records.length, 4096);
+}
+
+function capture(root: Node, extractor: Query, format: Format, text: string, result: ExtractedFile) {
+  const at = byteOffsets(text);
+  const matches = extractor.captures(root, { matchLimit: 4096 });
+  if (extractor.didExceedMatchLimit()) bound('Syntax matches', 'items', 4097, 4096);
+  let namespace = '';
+  for (const { name, node } of matches) {
+    if (name === 'namespace') {
+      const label = identifier(node);
+      if (label) namespace = `${label}.`;
+    } else if (name === 'label') declaration(node, namespace, result, format, at);
+    else if (/^\.\.?\//u.test(node.text) && !/[#?%\\]/u.test(node.text) && node.text.length <= 1024) {
+      result.links.push({ kind: 'import', url: node.text, start: at(node.startIndex), end: at(node.endIndex) });
+      bound('References', 'items', result.links.length, 4096);
+    }
+  }
 }
 
 export async function extractDeclarations(file: SourceFile, text: string): Promise<ExtractedFile> {
-  const grammar = await language(file.path.endsWith('.cs') ? 'c-sharp' : file.path.endsWith('.tsx') ? 'tsx' : 'typescript');
+  const format = sourceFormat(file.path);
+  if (!format || format === 'markdown') throw new Error('Unsupported language');
+  const { grammar, query } = await language(format);
   const parser = new TreeSitter.Parser();
   const result: ExtractedFile = { file, records: [], links: [] };
   try {
@@ -82,7 +146,7 @@ export async function extractDeclarations(file: SourceFile, text: string): Promi
     if (!tree) throw new Error('Parsing interrupted');
     try {
       if (tree.rootNode.hasError) return { ...result, parseFailed: true };
-      visit(tree.rootNode, '', result, text);
+      capture(tree.rootNode, query, format, text, result);
       return result;
     } finally {
       tree.delete();

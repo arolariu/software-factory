@@ -84,7 +84,8 @@ it('indexes a scripted GitHub default branch, detects stale evidence and publish
   expect((await index('refresh')).audit?.source.commit).toBe(oid(text));
   expect(validateSnapshot(files).files).toMatchObject([{
     file: { path: 'README.md', blob: oid(text) },
-    records: [{ title: 'Catalog', start: 0, end: Buffer.byteLength(text), terms: ['catalog', 'request', 'scoped', 'approval'] }],
+    records: [{ title: 'Catalog', start: 0, end: Buffer.byteLength(text),
+      terms: ['catalog', 'request', 'scopedApproval', 'scopedapproval', 'scoped', 'approval'] }],
   }]);
   expect((await index('unchanged')).head).toBe(oid('refresh'));
   expect(writes).toBe(2);
@@ -116,7 +117,8 @@ it('reads GitHub source and information trees by the tree IDs returned for their
 it('publishes only structural data and refreshes only changed shards, including deletion to empty', async () => {
   const texts = new Map(corpusV1);
   const { service, index, owner, connectionId: id, state } = await evaluationFixture(texts);
-  expect((await index()).counts).toEqual({ files: 4, sections: 3, symbols: 1, references: 0, skipped: 0 });
+  expect((await index()).counts).toEqual({ files: 4, sections: 3, symbols: 1, references: 0, skipped: 0,
+    coverage: { resolved: 0, ambiguous: 0, missing: 0, malformed: 0 } });
   const first = new Map(state.tree);
   const { files } = validateSnapshot(first);
   expect(files.find(f => f.file.path === 'Writer.ts')?.records).toMatchObject([{ signature: 'ReconcileWriter()' }]);

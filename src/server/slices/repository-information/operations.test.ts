@@ -15,6 +15,8 @@ import { validateSnapshot } from './snapshot.js';
 import { informationStore } from './store.js';
 import { githubPublication } from './github-publication.js';
 import { legacySchemaText } from './legacy.js';
+import { scopedSchemaText, unscopedSchemaText } from './previous-shards.js';
+import { policyVersion as currentPolicy } from './policy.js';
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -235,10 +237,10 @@ it('remembers only exact directory and format on Classic Git until that generati
   expect(refreshed.counts).toMatchObject({ files: 2, skipped: 2 });
   const store = informationStore(db);
   const key = store.latest(id, binding.generation)!.repositoryKey;
-  const approved = () => store.scopeFor(id, binding.generation, key, page.source.ref, 2);
+  const approved = () => store.scopeFor(id, binding.generation, key, page.source.ref, currentPolicy);
   expect(approved()).toEqual([sha256Hex('[".","markdown"]')]);
-  expect(store.scopeFor(id, binding.generation, key, page.source.ref, 1)).toEqual([]);
-  expect(store.scopeFor(id, binding.generation, 'different', page.source.ref, 2)).toEqual([]);
+  expect(store.scopeFor(id, binding.generation, key, page.source.ref, 2)).toEqual([]);
+  expect(store.scopeFor(id, binding.generation, 'different', page.source.ref, currentPolicy)).toEqual([]);
   db.prepare('UPDATE repo_connections SET generation=generation+1, retired_at=1 WHERE id=?').run(id);
   expect(approved()).toEqual([]);
 });
@@ -277,28 +279,36 @@ it('filters source work and graph edges even when narrowing and widening at an u
   expect((await run([0, 1], [])).counts).toMatchObject({ files: 2, references: 1, skipped: 1 });
   expect(batches).toEqual([['README.md', 'notes/omitted.md']]);
   expect((await run([0], [0, 1])).counts).toMatchObject({ files: 1, references: 0, skipped: 2 });
-  expect(validateSnapshot(state.tree).files).toMatchObject([{ file: { path: 'README.md' }, links: [], edges: [], inbound: 0 }]);
+  expect(validateSnapshot(state.tree).files).toMatchObject([{ file: { path: 'README.md' }, links: [],
+    edges: [{ kind: 'contains' }], inbound: 0 }]);
   expect([...state.tree.values()].join('')).not.toContain(sha256Hex('notes/omitted.md'));
   expect((await run([0, 1], [0])).counts).toMatchObject({ files: 2, references: 1, skipped: 1 });
   expect(batches.flat()).not.toContain('notes/nested/other.md');
   expect(state.writes).toBe(3);
 });
 
+function oldStructuralTree(tree: Map<string, string>, policyVersion: number, markdown: number, scoped = true) {
+  const { manifest, files } = validateSnapshot(tree);
+  const { selectionDigest, indexMetadata, ...audit } = manifest;
+  const { file, records } = files[0]!;
+  if (policyVersion === 1) file.path = 'docs/credentials.md';
+  const { start, sourceId, title, id } = records[0]!;
+  const text = canonicalJson({ file, records: [{ start, end: file.size, sourceId, title, id,
+    terms: ['privatecanary'], kind: 'section' }], links: [], edges: [], inbound: 0 });
+  const shard = { ...indexMetadata.shards[0]!, bytes: Buffer.byteLength(text), digest: sha256Hex(text) };
+  tree.clear();
+  tree.set('schema.json', scoped ? scopedSchemaText : unscopedSchemaText);
+  tree.set(shard.path, text);
+  tree.set('manifest.json', canonicalJson({ ...audit, selectionDigest: scoped ? selectionDigest : undefined,
+    indexMetadata: { policyVersion, chunkerVersion: 2, parserVersions: { markdown, typescript: 2, csharp: 2 },
+      counts: { files: 1, sections: 1, symbols: 0, skipped: 0, references: 0 }, shards: [shard] } }));
+}
+
 it('allows a reviewed clean upgrade of a trusted previous v2 policy but never infers its selections', async () => {
   const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture();
   await index();
   deps.db.prepare('UPDATE repository_information_scope SET policy=1 WHERE connection_id=?').run(id);
-  const { manifest, files } = validateSnapshot(state.tree);
-  const shard = manifest.indexMetadata.shards[0]!;
-  const previous = files[0]!;
-  previous.file.path = 'docs/credentials.md';
-  const text = canonicalJson(previous);
-  shard.bytes = Buffer.byteLength(text);
-  shard.digest = sha256Hex(text);
-  state.tree.set(shard.path, text);
-  manifest.indexMetadata.policyVersion = 1;
-  manifest.indexMetadata.parserVersions.markdown = 2;
-  state.tree.set('manifest.json', canonicalJson(manifest));
+  oldStructuralTree(state.tree, 1, 2);
   expect((await service.status(owner, id)).state).toBe('stale');
   const review = await service.discover(owner, id, new AbortController().signal);
   expect(review.groups.some(g => g.approved)).toBe(false);
@@ -310,13 +320,7 @@ it('allows a reviewed clean upgrade of a trusted previous v2 policy but never in
 it('requires a trusted clean rebuild of a v2 head without a portable selection', async () => {
   const { deps, service, owner, connectionId: id, state, index } = await evaluationFixture();
   await index();
-  const schema = JSON.parse(state.tree.get('schema.json')!);
-  const manifest = JSON.parse(state.tree.get('manifest.json')!);
-  delete manifest.selectionDigest;
-  delete schema.manifest.properties.selectionDigest;
-  schema.manifest.required = schema.manifest.required.filter((key: string) => key !== 'selectionDigest');
-  state.tree.set('schema.json', canonicalJson(schema));
-  state.tree.set('manifest.json', canonicalJson(manifest));
+  oldStructuralTree(state.tree, 2, 3, false);
   expect(sha256Hex(state.tree.get('schema.json')!)).toBe('6a730c8f173bfe6a7a092aa3120b1641134765fd1aeaf171173d796a3d80aaaa');
   expect((await service.status(owner, id)).state).toBe('stale');
   const trusted = state.head;
@@ -330,23 +334,14 @@ it('requires a trusted clean rebuild of a v2 head without a portable selection',
   expect(state.writes).toBe(2);
 });
 
-it('rebuilds a trusted snapshot with searchable destinations from the previous Markdown parser', async () => {
+it.each([2, 3])('rebuilds trusted previous Markdown parser %i without reusing old terms', async markdown => {
   const texts = new Map([['README.md', '> [ref]: omitted/privatecanary.md\n\n[Guide][ref]']]);
   const { service, owner, connectionId: id, index, state } = await evaluationFixture(texts);
   await index();
-  const { manifest, files } = validateSnapshot(state.tree);
-  const shard = manifest.indexMetadata.shards[0]!;
-  const file = files[0]!;
-  file.records[0]!.terms.push('privatecanary');
-  const text = canonicalJson(file);
-  shard.bytes = Buffer.byteLength(text);
-  shard.digest = sha256Hex(text);
-  state.tree.set(shard.path, text);
-  manifest.indexMetadata.parserVersions.markdown = 2;
-  state.tree.set('manifest.json', canonicalJson(manifest));
+  oldStructuralTree(state.tree, 2, markdown);
   expect((await service.status(owner, id)).state).toBe('stale');
   expect((await index()).state).toBe('current');
-  expect(validateSnapshot(state.tree).files[0]!.records[0]!.terms).toEqual(['guide', 'ref']);
+  expect(validateSnapshot(state.tree).files[0]!.records[0]!.terms).toEqual(['guide']);
   expect(state.writes).toBe(2);
 });
 
@@ -903,11 +898,11 @@ it('reports staging failures, refuses a second writer and retires interrupted st
   }
   const store = informationStore(deps.db);
   const key = sha256Hex(canonicalJson(['local', '42']));
-  const scope = store.scope(id, state.generation, key, ref, 2);
+  const scope = store.scope(id, state.generation, key, ref, currentPolicy);
   const { sequence } = store.reserve({ connectionId: id, generation: state.generation, repositoryKey: key,
     fingerprint: 'interrupted', requestId: 'lost', source: commit, marker: 'lost', parent: null, adopted: 0,
     authorHash: sha256Hex(access.author), head: null, state: 'staging', digest: '' },
-  { expected: scope.digest, groups: scope.groups, ref, policy: 2 });
+  { expected: scope.digest, groups: scope.groups, ref, policy: currentPolicy });
   expect((await service.status(owner, id)).reason).toBe('UNVERIFIED');
   await expect(service.start(owner, id, { ...command, ...await reviewAll(service, owner, id), requestId: 'another' })).rejects.toThrow();
   state.generation++;

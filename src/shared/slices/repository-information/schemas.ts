@@ -1,6 +1,6 @@
 import Type, { type Static } from 'typebox';
 import { id, names, nullable, strictObject } from '../../core/schemas.js';
-import { informationManifest, informationOid, informationSource } from './manifest.js';
+import { informationManifest, informationOid, informationSource, referenceCoverage } from './manifest.js';
 
 const fingerprint = Type.String({ pattern: '^[a-f0-9]{64}$' });
 const position = Type.Integer({ minimum: 0, maximum: 99_999 });
@@ -16,7 +16,7 @@ export const informationDiscovery = strictObject({
   groups: Type.Array(strictObject({
     position,
     directory: Type.String({ minLength: 1, maxLength: 1024 }),
-    format: names('markdown', 'typescript', 'tsx', 'csharp'),
+    format: names('markdown', 'typescript', 'tsx', 'csharp', 'javascript', 'python', 'go', 'rust', 'java'),
     files: Type.Integer({ minimum: 1, maximum: 100_000 }),
     bytes: Type.Integer({ minimum: 0, maximum: 100_000 * 524_288 }),
     approved: Type.Boolean(),
@@ -39,14 +39,17 @@ export const informationStatus = strictObject({
   source: nullable(informationSource),
   head: nullable(informationOid),
   audit: nullable(Type.Pick(informationManifest, ['lastIndexedAt', 'lastIndexedBy', 'source'])),
-  counts: nullable(informationManifest.properties.indexMetadata.properties.counts),
+  counts: nullable(strictObject({
+    ...informationManifest.properties.indexMetadata.properties.counts.properties, coverage: Type.Optional(referenceCoverage),
+  })),
   phase: names('idle', 'reading', 'extracting', 'verifying', 'publishing', 'reconciling'),
   operationId: nullable(id),
   done: Type.Integer({ minimum: 0 }),
   total: Type.Integer({ minimum: 0 }),
   limit: Type.Optional(strictObject({
     resource: names('Ignore files', 'Source files', 'Source entries', 'Declarations', 'Section records',
-      'Index shards', 'Index shard', 'Index'),
+      'Index shards', 'Index shard', 'Index', 'References', 'Syntax depth', 'Syntax matches', 'Lexical terms',
+      'Declaration signature', 'Declaration title'),
     unit: names('bytes', 'items'),
     actual: Type.Integer({ minimum: 0 }),
     maximum: Type.Integer({ minimum: 1 }),

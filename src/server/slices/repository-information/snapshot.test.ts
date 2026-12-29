@@ -1,6 +1,9 @@
 import { expect, it } from 'vitest';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { evidenceId } from './lexical.js';
+import { resolveGraph } from './graph.js';
+import { profileFor } from './profile.js';
+import { inspectTree } from './adoption.js';
 import { buildSnapshot as build, validateSnapshot } from './snapshot.js';
 import { collectInventory, selectInventory } from './inventory.js';
 import type { SourceReader } from './types.js';
@@ -21,6 +24,45 @@ async function buildSnapshot(options: Omit<Parameters<typeof build>[0], 'invento
   return build({ ...options, inventory: selectInventory(inventory, inventory.groups.map(g => g.position)) }, signal);
 }
 
+it('drops the old target after rename', async () => {
+  const map = new Map([['root.md', '[Guide](old.js)'], ['old.js', 'export class ReadData {}'],
+    ['api.ts', 'import "./old.js"; export function fetchData() {}'], ['bad.py', 'def ('], ['dup/other.js', 'export class ReadData {}']]);
+  const fixture = { ...reader, list: async () => [...map].map(([path, text]) =>
+    ({ path, size: Buffer.byteLength(text), blob: sha256Hex(text).slice(0, 40) })),
+  read: async (_: unknown, file: { path: string }) => Buffer.from(map.get(file.path)!) };
+  const options = { ...input, reader: fixture };
+  const prior = validateSnapshot((await buildSnapshot(options, signal)).tree);
+  expect(prior.graph.coverage).toMatchObject({ resolved: 2, missing: 0, ambiguous: 0 });
+  expect(prior.manifest.indexMetadata.counts.coverage.malformed).toBe(1);
+  expect(prior.manifest.indexMetadata.profile).toMatchObject({ formats: { javascript: 2, typescript: 1, markdown: 1 },
+    identifiers: { camel: 1, pascal: 2 } });
+  map.set('new.js', map.get('old.js')!);
+  map.delete('old.js');
+  const moved = { ...options, pin: { ...pin, commit: 'f'.repeat(40) } };
+  const incremental = validateSnapshot((await buildSnapshot({ ...moved, prior }, signal)).tree);
+  const fresh = validateSnapshot((await buildSnapshot(moved, signal)).tree);
+  expect(incremental.graph).toEqual(fresh.graph);
+  expect(incremental.files).toEqual(fresh.files);
+  expect(incremental.manifest.indexMetadata).toEqual(fresh.manifest.indexMetadata);
+  expect(incremental.graph.coverage.resolved).toBe(0);
+  expect(JSON.stringify(incremental)).not.toContain(sha256Hex('old.js'));
+});
+
+it('removes ignored intermediaries, destination terms and their profile contributions during reuse', async () => {
+  const map = new Map([['a.js', 'import "./秘密.js"; export class A {}'], ['秘密.js', 'import "./z.js"; export class 漢字 {}'],
+    ['z.js', 'export class Z {}'], ['README.md', '[A](秘密.js)']]);
+  const options = { ...input, reader: { ...reader, list: async () => [...map].map(([path, text]) =>
+    ({ path, size: Buffer.byteLength(text), blob: sha256Hex(text).slice(0, 40) })),
+  read: async (_: unknown, file: { path: string }) => Buffer.from(map.get(file.path)!) } };
+  const prior = validateSnapshot((await buildSnapshot(options, signal)).tree);
+  expect(prior.manifest.indexMetadata.profile.scripts.han).toBeGreaterThan(0);
+  map.set('.gitignore', '秘密.js');
+  const copy = validateSnapshot((await buildSnapshot({ ...options, prior }, signal)).tree);
+  expect(copy.manifest.indexMetadata.profile.scripts.han).toBe(0);
+  expect(copy.files.flatMap(f => f.links)).toEqual([]);
+  expect(JSON.stringify(copy)).not.toMatch(new RegExp(`秘密|漢字|${sha256Hex('秘密.js')}`));
+});
+
 it('publishes structural evidence offline without vectors', async () => {
   const first = await buildSnapshot(input, signal);
   const { manifest, files } = validateSnapshot(first.tree);
@@ -28,9 +70,39 @@ it('publishes structural evidence offline without vectors', async () => {
   expect(manifest.schemaVersion).toBe(2);
   expect(file).not.toHaveProperty('vectors');
   expect(manifest.indexMetadata).not.toHaveProperty('embedding');
-  expect(manifest.indexMetadata.counts).toEqual({ files: 2, sections: 2, symbols: 0, references: 1, skipped: 0 });
+  expect(manifest.indexMetadata.counts).toEqual({ files: 2, sections: 2, symbols: 0, references: 1, skipped: 0,
+    coverage: { resolved: 1, missing: 0, ambiguous: 0, malformed: 0 } });
   const rebuilt = await buildSnapshot(input, signal);
   expect(rebuilt.tree).toEqual(first.tree);
+});
+
+it('never reuses or adopts an index built against different ICU data', async () => {
+  const { manifest, tree } = await buildSnapshot(input, signal);
+  manifest.indexMetadata.icuVersion = '1.0';
+  const foreign = new Map(tree).set('manifest.json', canonicalJson(manifest));
+  expect(() => inspectTree(foreign, pin, input.author, false)).toThrow('INCOMPATIBLE');
+  expect(inspectTree(foreign, pin, input.author, true).prior).toBeNull();
+  const rebuilt = await buildSnapshot({ ...input, prior: validateSnapshot(foreign) }, signal);
+  expect(rebuilt.kind).toBe('prepared');
+  expect(rebuilt.manifest.indexMetadata.icuVersion).toBe(process.versions['icu']);
+});
+
+it('accepts only contiguous continuations and matching anchors for long sections', async () => {
+  const text = '# Title\n' + 'a'.repeat(4100);
+  const source = { ...reader, list: async () => [{ path: 'a.md', size: text.length, blob: pin.commit }],
+    read: async () => Buffer.from(text) };
+  const { manifest, tree } = await buildSnapshot({ ...input, reader: source }, signal);
+  const shard = manifest.indexMetadata.shards[0]!;
+  const file = validateSnapshot(tree).files[0]!;
+  const second = file.records[1]!;
+  for (const patch of [{ anchorId: '1'.repeat(64) }, { title: 'Unexpected' },
+    { start: second.start + 1, id: evidenceId(second.sourceId, pin.commit, second.start + 1, second.end) }]) {
+    const body = canonicalJson({ ...file, records: [file.records[0], { ...second, ...patch }] });
+    shard.bytes = Buffer.byteLength(body);
+    shard.digest = sha256Hex(body);
+    const invalid = new Map(tree).set(shard.path, body).set('manifest.json', canonicalJson(manifest));
+    expect(() => validateSnapshot(invalid)).toThrow();
+  }
 });
 
 it('commits to sorted group digests even when every file is skipped at the same revision', async () => {
@@ -57,6 +129,15 @@ it('reports the per-file record limit without identifying the source', async () 
   });
 });
 
+it('reports excessive structural links before graph expansion', async () => {
+  const text = '[x](#a) '.repeat(4097);
+  const many = { ...reader, list: async () => [{ path: 'a.md', blob: pin.commit, size: text.length }],
+    read: async () => Buffer.from(text) };
+  await expect(buildSnapshot({ ...input, reader: many }, signal)).rejects.toMatchObject({
+    limit: { resource: 'References', unit: 'items', actual: 4097, maximum: 4096 },
+  });
+});
+
 it.each([
   [100_001, 1, { resource: 'Source entries', unit: 'items', actual: 100_001, maximum: 100_000 }],
   [5001, 1, { resource: 'Source files', unit: 'items', actual: 5001, maximum: 5000 }],
@@ -74,7 +155,12 @@ async function fullIndex() {
   const full = new Map([['schema.json', schema]]);
   const { indexMetadata } = manifest;
   const count = 1024;
-  indexMetadata.counts = { files: 16, symbols: 16 * count, sections: 0, references: 0, skipped: 0 };
+  indexMetadata.counts = { files: 16, symbols: 16 * count, sections: 0, references: 0, skipped: 0,
+    coverage: { resolved: 0, missing: 0, ambiguous: 0, malformed: 0 } };
+  const profile = profileFor([]);
+  profile.formats.typescript = 16;
+  profile.identifiers.other = profile.passages = 16 * count;
+  indexMetadata.profile = profile;
   indexMetadata.shards = Array.from({ length: 16 }, (_, i) => ({
     kind: 'records', path: `records/${String(i).padStart(4, '0')}.json`, digest: '0'.repeat(64), bytes: 4 * 1024 ** 2,
   }));
@@ -84,13 +170,14 @@ async function fullIndex() {
     const file = { path: `${shard.path}.ts`, blob: pin.commit, size: count };
     const sourceId = sha256Hex(file.path);
     const records = Array.from({ length: count }, (_, start) => ({
-      sourceId, id: evidenceId(sourceId, file.blob, start, start + 1), start, end: start + 1, title: 'é', terms: [],
-      kind: 'declaration', language: 'typescript', declarationKind: 'function_declaration', signature: '',
+      sourceId, id: evidenceId(sourceId, file.blob, start, start + 1), start, end: start + 1, title: 'x', terms: [],
+      length: 0, frequencies: [], kind: 'declaration' as const, language: 'typescript' as const,
+      declarationKind: 'function_declaration', signature: 'x()',
     }));
-    const body = { file, records, links: [], edges: [], inbound: 0 };
+    const body = { file, records, links: [], ...resolveGraph([{ file, records, links: [] }]).entries[0]! };
     const room = shard.bytes - Buffer.byteLength(JSON.stringify(body));
     for (const [i, record] of records.entries()) {
-      record.signature = 'x'.repeat(Math.floor(room / count) + Number(i < room % count));
+      record.signature = `x(${'x'.repeat(Math.floor(room / count) + Number(i < room % count))})`;
     }
     const text = canonicalJson(body);
     shard.digest = sha256Hex(text);
@@ -139,7 +226,7 @@ it('does not carry an omitted link target through a skipped shard at the same re
   const narrow = await build({ ...input, reader: source, inventory: selectInventory(inventory, [0]),
     prior: validateSnapshot(full.tree) }, signal);
   const { files } = validateSnapshot(narrow.tree);
-  expect(files).toMatchObject([{ file: { path: 'root.md' }, links: [], edges: [] }]);
+  expect(files).toMatchObject([{ file: { path: 'root.md' }, links: [], edges: [{ kind: 'contains' }] }]);
   expect(JSON.stringify(files)).not.toContain('privatecanary');
   expect(files[0]!.records[0]!.terms).toContain('tail');
 });
@@ -182,7 +269,10 @@ it('rejects internally inconsistent evidence even when the shard digest is recom
     { file: { ...file.file, path: 'vendor/doc.md' } }, { vectors: [] }, { links: [] },
     { records: [{ ...record, id: '0'.repeat(64) }] }, { records: [{ ...record, signature: 'not a section' }] },
     { records: [{ ...record, start: record.end }] }, { records: [{ ...record, end: file.file.size + 1 }] },
-    { file: files[1]!.file }, { unexpected: true },
+    { file: files[1]!.file }, { unexpected: true }, { records: [{ ...record, frequencies: [0] }] },
+    { records: [{ ...record, terms: ['invalid prose'] }] }, { records: [{ ...record, length: 0 }] },
+    { edges: file.edges.map(edge => ({ ...edge, target: '0'.repeat(64) })) },
+    { links: [{ ...file.links[0], start: -1 }] },
   ]) {
     const text = canonicalJson({ ...file, ...change });
     const altered = { ...shard, digest: sha256Hex(text), bytes: Buffer.byteLength(text) };
@@ -198,7 +288,7 @@ it('rejects internally inconsistent evidence even when the shard digest is recom
 it('reuses unchanged evidence, drops ignored files, updates references and matches a clean rebuild', async () => {
   const first = await buildSnapshot(input, signal);
   const prior = validateSnapshot(first.tree);
-  expect(prior.files.flatMap(f => f.edges).map(e => e.state)).toEqual(['resolved']);
+  expect(prior.files.flatMap(f => f.edges).filter(e => e.kind === 'link').map(e => e.state)).toEqual(['resolved']);
   expect([...first.tree.values()].join('')).not.toContain('Unique paragraph');
   const noRead = { ...reader, read: async () => { throw new Error('unexpected read'); } };
   expect((await buildSnapshot({ ...input, reader: noRead, prior }, signal)).kind).toBe('unchanged');
@@ -208,13 +298,14 @@ it('reuses unchanged evidence, drops ignored files, updates references and match
   texts.set('docs/b.md', '# Replacement');
   const next = await buildSnapshot({ ...moved, prior }, signal);
   const filtered = validateSnapshot(next.tree);
-  expect(filtered.files.flatMap(f => f.edges)).toEqual([]);
+  expect(filtered.files.flatMap(f => f.edges).filter(e => e.kind === 'link')).toEqual([]);
   expect(filtered.files.flatMap(f => f.links)).toEqual([]);
   expect(filtered.manifest.indexMetadata.counts.references).toBe(0);
   expect(next.tree).toEqual((await buildSnapshot(moved, signal)).tree);
   texts.delete('.gitignore');
   const restored = await buildSnapshot({ ...input, prior: filtered }, signal);
-  expect(validateSnapshot(restored.tree).files.flatMap(f => f.edges).map(e => e.state)).toEqual(['resolved']);
+  expect(validateSnapshot(restored.tree).files.flatMap(f => f.edges).filter(e => e.kind === 'link').map(e => e.state))
+    .toEqual(['resolved']);
   texts.delete('docs/b.md');
   const rebound = await buildSnapshot({ ...input, prior, pin: { ...pin, repositoryId: '43' } }, signal);
   expect(rebound.kind).toBe('prepared');

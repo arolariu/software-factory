@@ -1,106 +1,116 @@
 import { posix } from 'node:path';
-import { marked } from 'marked';
-import { parse, postprocess, preprocess } from 'micromark';
+import GithubSlugger from 'github-slugger';
+import { toString } from 'mdast-util-to-string';
+import frontmatter from 'remark-frontmatter';
+import gfm from 'remark-gfm';
+import parse from 'remark-parse';
+import { unified } from 'unified';
+import { visit } from 'unist-util-visit';
 import { sha256Hex } from '../../core/security/digest.js';
-import { evidenceIds, terms } from './lexical.js';
-import type { EvidenceRecord, ExtractedFile, SourceFile } from './types.js';
+import { bound } from './inventory.js';
+import { byteOffsets, evidenceIds, lexical, proseTerms } from './lexical.js';
+import type { AnalyzedFile, ExtractedFile, SourceFile } from './types.js';
 
-function maskDestinations(text: string, heading = false) {
-  const tokenizer = heading ? parse().text() : parse().document();
-  const events = postprocess(tokenizer.write(preprocess()(text, undefined, true)));
-  // Micromark counts UTF-16 offsets after removing the BOM. Evidence spans count original UTF-8 bytes.
-  const bom = text.startsWith('\uFEFF') ? 1 : 0;
-  let masked = '';
-  let cursor = 0;
-  for (const [event, token] of events) {
-    if (event !== 'enter' || !['definition', 'resource', 'autolink'].includes(token.type)) continue;
-    const start = token.start.offset + bom;
-    const end = token.end.offset + bom;
-    masked += text.slice(cursor, start);
-    if (!heading) masked += ' '.repeat(Buffer.byteLength(text.slice(start, end)));
-    cursor = end;
-  }
-  return masked + text.slice(cursor);
-}
+const markdown = unified().use(parse).use(frontmatter, ['yaml', 'toml']).use(gfm);
+type DocumentTree = ReturnType<typeof markdown.parse>;
 
-function sectionStarts(text: string, path: string) {
-  const tokens = marked.lexer(text);
-  const starts = [{ offset: 0, title: path, key: '' }];
-  const chain: string[] = [];
-  const occurrences = new Map<string, number>();
-  let cursor = 0;
-  let offset = 0;
-  for (const token of tokens) {
-    if (token.type === 'heading') {
-      chain.length = token.depth - 1;
-      chain.push(maskDestinations(token.text, true).trim().slice(0, 256));
-      const key = JSON.stringify(chain);
-      const count = (occurrences.get(key) ?? 0) + 1;
-      occurrences.set(key, count);
-      starts.push({ offset, title: chain.at(-1) || path, key: `${key}:${count}` });
-    }
-    // Marked converts CRLF to LF; evidence offsets belong to the original UTF-8 blob.
-    const from = cursor;
-    for (let i = 0; i < token.raw.length; i++) {
-      if (text.startsWith('\r\n', cursor)) cursor++;
-      cursor++;
-    }
-    offset += Buffer.byteLength(text.slice(from, cursor));
-  }
-  const links: string[] = [];
-  void marked.walkTokens(tokens, token => {
-    if (token.type === 'link' && token.href.length <= 1024 && !/^(?:[a-z]+:|\/)|[\\?]/iu.test(token.href)) {
-      links.push(token.href);
+function mask(tree: DocumentTree, input: string, bytes: Buffer, at: (offset: number) => number) {
+  const definitions = new Map<string, string>();
+  const links: ExtractedFile['links'] = [];
+  visit(tree, node => {
+    const { start, end } = node.position!;
+    const from = at(start.offset!), to = at(end.offset!);
+    if (node.type === 'definition') {
+      if (!definitions.has(node.identifier)) definitions.set(node.identifier, node.url);
+      bytes.fill(32, from, to);
+    } else if (node.type === 'html') bytes.fill(32, from, to);
+    else if (node.type === 'image' || node.type === 'imageReference') {
+      bytes.fill(32, from, to);
+      if (node.alt) bytes.write(node.alt, from, to - from);
+    } else if (node.type === 'link' || node.type === 'linkReference') {
+      // Retain only the visible label. A bare GFM URL or <autolink> has no separate label.
+      if (input[start.offset!] !== '[') node.children.length = 0;
+      const first = node.children[0], last = node.children.at(-1);
+      bytes.fill(32, from, first ? at(first.position!.start.offset!) : to);
+      if (last) bytes.fill(32, at(last.position!.end.offset!), to);
     }
   });
-  return { starts, links };
+  visit(tree, ['link', 'linkReference'], node => {
+    if (node.type !== 'link' && node.type !== 'linkReference') return;
+    const url = node.type === 'link' ? node.url : definitions.get(node.identifier);
+    if (!url || url.length > 1024 || /^(?:[a-z]+:|\/)|[\\?]/iu.test(url)) return;
+    const { start, end } = node.position!;
+    links.push({ kind: 'link', url, start: at(start.offset!), end: at(end.offset!) });
+    bound('References', 'items', links.length, 4096);
+  });
+  return links;
+}
+
+function sections(tree: DocumentTree, path: string, at: (offset: number) => number) {
+  const first = tree.children[0];
+  const preface = first && ['yaml', 'toml'].includes(first.type) ? at(first.position!.end.offset!) : 0;
+  const starts = [{ offset: preface, title: path, key: '', anchorId: null as string | null }];
+  const slugger = new GithubSlugger();
+  const chain: string[] = [];
+  const occurrences = new Map<string, number>();
+  visit(tree, 'heading', node => {
+    const full = toString(node, { includeHtml: false }).replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim();
+    const title = Array.from(full).slice(0, 256).join('');
+    chain.length = node.depth - 1;
+    chain.push(title);
+    const key = JSON.stringify(chain);
+    const count = (occurrences.get(key) ?? 0) + 1;
+    occurrences.set(key, count);
+    const slug = slugger.slug(full);
+    starts.push({ offset: at(node.position!.start.offset!), title: title || path, key: `${key}:${count}`,
+      anchorId: slug ? sha256Hex(slug) : null });
+    bound('Section records', 'items', starts.length - 1, 4096);
+  });
+  return starts;
 }
 
 export function extractDocument(file: SourceFile, text: string): ExtractedFile {
-  const { starts, links } = sectionStarts(text, file.path);
+  const bom = text.startsWith('\uFEFF') ? 1 : 0;
+  const input = text.slice(bom);
+  const tree = markdown.parse(input);
+  const offsets = byteOffsets(text);
+  const at = (index: number) => offsets(index + bom);
   const bytes = Buffer.from(text);
-  const searchable = Buffer.from(maskDestinations(text));
+  const searchable = Buffer.from(bytes);
+  const links = mask(tree, input, searchable, at);
+  const starts = sections(tree, file.path, at);
   const result: ExtractedFile = { file, records: [], links };
-  for (const [index, section] of starts.entries()) {
+  for (const [index, { offset, title, key, anchorId }] of starts.entries()) {
     const stop = starts[index + 1]?.offset ?? bytes.length;
-    let start = section.offset;
-    while (start < stop) {
+    if (/^[\s*_#=+>`~-]*$/u.test(searchable.subarray(offset, stop).toString())) continue;
+    for (let start = offset; start < stop;) {
       let end = Math.min(stop, start + 4096);
       while (end < stop && (bytes[end]! & 0xc0) === 0x80) end--;
-      const input = searchable.subarray(start, end).toString();
-      const ids = evidenceIds(file.path, section.key, file.blob, start, end);
-      result.records.push({ ...ids, title: section.title, kind: 'section', start, end, terms: terms(input) });
+      const terms = proseTerms(searchable.subarray(start, end).toString());
+      const ids = evidenceIds(file.path, key, file.blob, start, end);
+      result.records.push({ ...ids, title, anchorId, kind: 'section', start, end, ...lexical(terms) });
+      bound('Section records', 'items', result.records.length, 4096);
       start = end;
     }
   }
   return result;
 }
 
-export function referenceKeys({ file, links }: ExtractedFile, allowed: (path: string) => boolean) {
-  return links.flatMap(link => {
-    const [relative, anchor] = link.split('#');
-    const path = relative ? posix.join(posix.dirname(file.path), relative) : file.path;
-    return allowed(path) ? [{ pathId: sha256Hex(path), anchorId: anchor ? sha256Hex(anchor.toLowerCase()) : null }] : [];
-  });
-}
-
-export function resolveReferences(files: readonly {
-  file: SourceFile; records: EvidenceRecord[]; links: ReturnType<typeof referenceKeys>;
-}[]) {
-  const paths = new Map(files.map(entry => [sha256Hex(entry.file.path), entry]));
-  const inbound = new Map<string, number>();
-  const edges = files.map(({ links }) => links.map(({ pathId, anchorId }) => {
-    const dest = paths.get(pathId);
-    if (!dest) return { state: 'missing' as const, target: null };
-    const hits = anchorId ? dest.records.filter((record, i) => {
-      if (record.kind === 'section' && record.sourceId === dest.records[i - 1]?.sourceId) return false;
-      return sha256Hex(terms(record.title).join('-')) === anchorId;
-    }) : [];
-    if (anchorId && hits.length !== 1) {
-      return { state: hits.length ? 'ambiguous' as const : 'missing' as const, target: null };
+export function referenceKeys({ file, links }: ExtractedFile, allowed: (path: string) => boolean): AnalyzedFile['links'] {
+  return links.flatMap(({ url, ...origin }) => {
+    const [relative, anchor, extra] = url.split('#');
+    if (extra !== undefined) return [];
+    try {
+      const decoded = decodeURIComponent(relative!);
+      if (/^\/|[\\?:\x00-\x1f]/u.test(decoded)) return [];
+      const path = decoded ? posix.join(posix.dirname(file.path), decoded) : file.path;
+      if (!allowed(path)) return [];
+      const name = anchor ? decodeURIComponent(anchor) : '';
+      const anchorId = name ? sha256Hex(/\.md$/iu.test(path) ? name.toLowerCase() : name) : null;
+      return [{ ...origin, pathId: sha256Hex(path), anchorId }];
+    } catch (error) {
+      if (error instanceof URIError) return [];
+      throw error;
     }
-    inbound.set(pathId, (inbound.get(pathId) ?? 0) + 1);
-    return { state: 'resolved' as const, target: hits[0]?.id ?? pathId };
-  }));
-  return files.map((entry, i) => ({ edges: edges[i]!, inbound: inbound.get(sha256Hex(entry.file.path)) ?? 0 }));
+  });
 }

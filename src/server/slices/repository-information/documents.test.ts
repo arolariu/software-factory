@@ -1,16 +1,49 @@
 import { expect, it } from 'vitest';
 import { extractDeclarations } from './declarations.js';
-import { extractDocument, referenceKeys, resolveReferences } from './documents.js';
+import { extractDocument, referenceKeys } from './documents.js';
+import { resolveGraph } from './graph.js';
+import { proseTerms, tokens } from './lexical.js';
 
 function extract(path: string, text: string) {
   return extractDocument({ path, size: Buffer.byteLength(text), blob: 'a'.repeat(40) }, text);
 }
 
+it('keeps unspaced Han, mixed identifiers and original byte spans', () => {
+  expect(proseTerms('测量'.repeat(34)).length).toBeGreaterThan(0);
+  expect(tokens('readHTTP_测量42')).toEqual(expect.arrayContaining(['readHTTP_测量42', 'read', 'http', '测量', '42']));
+  expect(proseTerms('測量温度を記録する การวัดอุณหภูมิ')).toEqual(expect.arrayContaining(['測量', '記録', 'วัด']));
+  expect(proseTerms('가'.repeat(90))).toContain('가가');
+  const meta = '\uFEFF---\r\nmeta: excludedCanary\r\n---\r\n';
+  const first = '# Café 🚀\r\n测量测量\r\n';
+  const next = '# Déjà\r\n[Label](a.md)\r\n';
+  const text = meta + first + next;
+  const { records } = extract('doc.md', text);
+  expect(records.map(({ start, end }) => Buffer.from(text).subarray(start, end).toString())).toEqual([first, next]);
+  expect(records[0]).toMatchObject({ terms: ['café', '测量'], frequencies: [1, 2], length: 3 });
+  expect(JSON.stringify(records)).not.toMatch(/excludedcanary|meta/iu);
+  expect(extract('empty.md', '+++\nkey="not evidence"\n+++\n').records).toEqual([]);
+  expect(extract('empty.md', '[ref]: private.md').records).toEqual([]);
+});
+
+it('keeps exact identifiers even when Unicode compatibility expansion contains spaces', () => {
+  const terms = tokens('ﷺ_Value');
+  expect(terms).toContain('ﷺ_Value');
+  expect(terms.some(term => /\s/u.test(term))).toBe(false);
+});
+
+it('never indexes autolinks, URL titles, HTML attributes, unused definitions or malformed paths', () => {
+  const text = '# Start <https://hidden.example.org>\n[Visible](a.md "hidden") <img src="hidden">\n' +
+    '[Invalid](a%GG.md) [Absolute](%2Fa.md) [Query](a%3Fb.md)\n\n[unused]: hidden.md';
+  const doc = extract('index.md', text);
+  expect(doc.records[0]).toMatchObject({ title: 'Start', terms: ['start', 'visible', 'invalid', 'absolute', 'query'] });
+  expect(referenceKeys(doc, () => true)).toHaveLength(1);
+});
+
 it('keeps link labels and original spans but excludes destination names from lexical evidence', () => {
   const first = '# [Guide](<資料/)hidden.md>)\r\n[Details](\nelsewhere/\\)hidden.md) after\r\n';
   const text = first + '# Next\r\n[Note]:\r\n  elsewhere/hidden.md';
   const { records } = extract('guide.md', text);
-  expect(records[0]).toMatchObject({ title: '[Guide]', terms: ['guide', 'details', 'after'], end: Buffer.byteLength(first) });
+  expect(records[0]).toMatchObject({ title: 'Guide', terms: ['guide', 'details', 'after'], end: Buffer.byteLength(first) });
   expect(records[1]).toMatchObject({ title: 'Next', terms: ['next'], start: Buffer.byteLength(first) });
 });
 
@@ -19,10 +52,10 @@ it('masks nested definitions and destinations without hiding visible prose or li
   const next = '# [Read][ref]\r\n[More][other] and [![diagram](imagecanary.md)](linkcanary.md) after\r\n' +
     '`[visible](example.md)`\r\n\r\n    [literal]: sample.md\r\n';
   const doc = extract('guide.md', first + next);
-  expect(doc.records.map(r => r.terms)).toEqual([['café'], ['read', 'ref', 'more', 'other', 'and', 'diagram',
+  expect(doc.records.map(r => r.terms)).toEqual([['café'], ['read', 'more', 'and', 'diagram',
     'after', 'visible', 'example', 'md', 'literal', 'sample']]);
   expect(doc.records.map(r => Buffer.from(first + next).subarray(r.start, r.end).toString())).toEqual([first, next]);
-  expect(doc.links).toContain('omitted/privatecanary.md');
+  expect(doc.links.map(link => link.url)).toContain('omitted/privatecanary.md');
   expect(referenceKeys(doc, () => false)).toEqual([]);
 });
 
@@ -34,8 +67,8 @@ it('pins duplicate headings and resolves only repository links', () => {
   expect(new Set(guide.records.map(r => r.id)).size).toBe(2);
   expect(new Set(guide.records.map(r => r.sourceId)).size).toBe(2);
   expect(guide.records.map(r => Buffer.from(text).subarray(r.start, r.end).toString())).toEqual([first, '# Intro\r\nSecond']);
-  const graph = resolveReferences([home, guide].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) })));
-  expect(graph[0]!.edges.map(edge => edge.state)).toEqual(['resolved', 'missing', 'ambiguous']);
+  const graph = resolveGraph([home, guide].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) })));
+  expect(graph.entries[0]!.edges.slice(1).map(edge => edge.state)).toEqual(['resolved', 'missing', 'resolved']);
   expect(extract('docs/a.md', text)).toEqual(guide);
 });
 
@@ -51,14 +84,14 @@ it('splits long Unicode evidence without breaking characters or repeating source
   expect(changed.records[0]!.sourceId).toBe(result.records[0]!.sourceId);
   expect(changed.records[0]!.id).not.toBe(result.records[0]!.id);
   const home = extract('README.md', '[guide](docs/guide.md#guide)');
-  const [links] = resolveReferences([home, result].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) })));
-  expect(links!.edges).toEqual([{ state: 'resolved', target: result.records[0]!.id }]);
+  const [links] = resolveGraph([home, result].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) }))).entries;
+  expect(links!.edges.slice(1)).toMatchObject([{ state: 'resolved', target: result.records[0]!.id }]);
 });
 
 it('does not mistake distinct declarations for continuations of one section', async () => {
   const text = 'declare function run(): string;\ndeclare function run(): number;';
   const api = await extractDeclarations({ path: 'Api.ts', blob: 'f'.repeat(40), size: text.length }, text);
   const home = extract('README.md', '[run](Api.ts#run)');
-  const [links] = resolveReferences([home, api].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) })));
-  expect(links!.edges).toEqual([{ state: 'ambiguous', target: null }]);
+  const [links] = resolveGraph([home, api].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) }))).entries;
+  expect(links!.edges.slice(1)).toMatchObject([{ state: 'ambiguous', target: null }]);
 });

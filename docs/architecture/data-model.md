@@ -240,7 +240,20 @@ hex group digests. Each group digest is SHA-256 of the JSON pair
 `[directory, format]`. This includes groups with no usable records. It does
 not include a list of paths, a connection identifier or a consent revision.
 `schema.json` describes the version 2 manifest and records. Each numbered JSON shard
-represents one file with blob-relative byte ranges, terms and links.
+represents one approved file with blob-relative UTF-8 ranges, compact parallel
+term and frequency arrays, lexical length, and typed edges with source spans.
+The index stores sanitized signatures, not method bodies or document passages.
+File identities hash repository-relative paths; explicit anchor lookups stay
+within the target file. Readers recompute the graph, inbound counts and profile
+from the shards before accepting them.
+
+The manifest records the lexical recipe and ICU version separately from parser,
+chunker and graph versions. ICU segments prose; words longer than 64 UTF-16 units
+fall back to overlapping Unicode code-point bigrams. Identifier evidence retains
+original names apart from normalized and split aliases. These terms are not model
+tokens. The profile counts approved files by format, identifier styles, passages,
+total and distinct terms, and letters by script in the weighted lexical terms
+(including aliases). It contains no vocabulary list or source text.
 Before publication and when reading version 2, the factory checks that
 `schema.json`, `manifest.json` and all record shards together occupy at most
 64 MiB of UTF-8 text. The version 1 recognizer retains its original
@@ -266,7 +279,7 @@ the verified tree digest and a compatible snapshot. After failed narrowing, the 
 for an explicit clean rebuild but is out of date even if the source did not move.
 A compatible version 2 head without current consent can be verified again
 on a read-only connection. A locally verified version 1 head or an older
-version 2 head without `selectionDigest` allows only a clean rebuild. Reconciliation
+version 2 head with or without `selectionDigest` allows only a clean rebuild. Reconciliation
 can settle an earlier generation’s write without transferring its trust or scope.
 
 ## Files and backups

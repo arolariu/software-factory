@@ -35,7 +35,8 @@
     FAILED: 'Indexing failed. Check repository access and recheck the branch.',
   };
   const labels = { adopt: 'Verify and adopt', index: 'Index repository', reindex: 'Re-index repository' };
-  const formats = { markdown: 'Markdown', typescript: 'TypeScript', tsx: 'TSX', csharp: 'C#' };
+  const formats = { markdown: 'Markdown', typescript: 'TypeScript', tsx: 'TSX', csharp: 'C#',
+    javascript: 'JavaScript', python: 'Python', go: 'Go', rust: 'Rust', java: 'Java' };
   type Group = InformationDiscoveryDto['groups'][number];
   let review = $state.raw<InformationDiscoveryDto>();
   let loading = $state.raw<AbortController>();
@@ -272,7 +273,10 @@
     {/if}
     {#if status.counts && !review}
       <p>{status.counts.files} files, {status.counts.sections} sections, {status.counts.symbols} declarations,
-        {status.counts.references} links, {status.counts.skipped} skipped</p>
+        {status.counts.references} links{#if status.counts.coverage}
+          ({status.counts.coverage.resolved} resolved, {status.counts.coverage.missing} missing,
+          {status.counts.coverage.ambiguous} ambiguous){/if}, {status.counts.skipped} skipped{#if status.counts.coverage}
+          ({status.counts.coverage.malformed} malformed){/if}</p>
     {/if}
   {/if}
   {#if review && !loading}

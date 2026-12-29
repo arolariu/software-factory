@@ -4,6 +4,26 @@ import { extractDeclarations } from './declarations.js';
 const extract = (path: string, text: string) =>
   extractDeclarations({ path, size: Buffer.byteLength(text), blob: 'b'.repeat(40) }, text);
 
+it.each([
+  ['a.js', 'class A { readData(x) { function hiddenCanary() {} } }', ['A', 'A.readData']],
+  ['a.py', 'class A:\n  @decorator\n  def read_data(self, x):\n    def hiddenCanary(): pass', ['A', 'A.read_data']],
+  ['a.go', 'package lib\ntype A struct {}\nfunc (a *A) Read() { hiddenCanary() }\nfunc Data() {}', ['A', 'A.Read', 'Data']],
+  ['a.rs', 'struct A {} impl A { pub fn read(&self) { fn hiddenCanary() {} } }', ['A', 'A.read']],
+  ['A.java', 'class A { public void read(int x) { hiddenCanary(); } }', ['A', 'A.read']],
+] as const)('uses the real grammar without indexing implementation bodies in %s', async (path, text, names) => {
+  const result = await extract(path, text);
+  expect(result.records.map(r => r.title)).toEqual(names);
+  if (path.endsWith('.js')) expect(result.records[0]).toMatchObject({ language: 'javascript' });
+  expect(JSON.stringify(result)).not.toContain('hiddenCanary');
+});
+
+it('slices original UTF-8 identifiers after astral characters and CRLF, apart from normalized aliases', async () => {
+  const text = '// 🚀\r\nexport function Café測量() {}';
+  const [record] = (await extract('api.ts', text)).records;
+  expect(Buffer.from(text).subarray(record!.start, record!.end).toString()).toBe('Café測量');
+  expect(record?.terms).toEqual(expect.arrayContaining(['Café測量', 'café', '測量']));
+});
+
 it('distinguishes overloads in partial classes without comments, bodies or defaults', async () => {
   const result = await extract('Order.cs', `namespace Shop;
     public partial class Order {

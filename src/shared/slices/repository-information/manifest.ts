@@ -38,9 +38,31 @@ export const unscopedManifest = strictObject({
   ...provenance,
   indexMetadata: strictObject({ ...processing, counts: strictObject({ ...coverage, skipped: count }), shards }),
 });
-export const informationManifest = strictObject({
+export const scopedManifest = strictObject({
   ...unscopedManifest.properties,
   selectionDigest: Type.String({ pattern: '^[a-f0-9]{64}$' }),
+});
+const languages = { typescript: version, tsx: version, csharp: version, javascript: version,
+  python: version, go: version, rust: version, java: version };
+export const referenceCoverage = strictObject({ resolved: count, missing: count, ambiguous: count, malformed: count });
+const statistic = Type.Integer({ minimum: 0, maximum: 1_000_000_000 });
+const profile = strictObject({
+  formats: strictObject({ markdown: count, typescript: count, tsx: count, csharp: count, javascript: count,
+    python: count, go: count, rust: count, java: count }),
+  scripts: strictObject({ latin: statistic, han: statistic, kana: statistic, hangul: statistic,
+    thai: statistic, cyrillic: statistic, arabic: statistic, other: statistic }),
+  identifiers: strictObject({ camel: count, pascal: count, snake: count, other: count }),
+  passages: count, terms: statistic, distinct: statistic,
+});
+export const informationManifest = strictObject({
+  ...scopedManifest.properties,
+  indexMetadata: strictObject({
+    policyVersion: version, chunkerVersion: version, graphVersion: version,
+    lexicalVersion: version, icuVersion: Type.String({ pattern: '^[0-9]+(?:\\.[0-9]+){1,3}$', maxLength: 32 }),
+    parserVersions: strictObject({ markdown: version, ...languages }),
+    counts: strictObject({ ...coverage, skipped: count, coverage: referenceCoverage }),
+    profile, shards,
+  }),
 });
 export type InformationManifestDto = Static<typeof informationManifest>;
 
@@ -76,11 +98,13 @@ export function parseInformationManifest(value: unknown): InformationManifestDto
   if (!Value.Check(informationManifest, value) || !validManifest(value)) {
     throw new Error('Invalid repository information manifest');
   }
+  const { references, skipped, coverage: { resolved, missing, ambiguous, malformed } } = value.indexMetadata.counts;
+  if (references !== resolved + missing + ambiguous || malformed > skipped) throw new Error('Invalid repository information manifest');
   return value;
 }
 
-export function parseUnscopedManifest(value: unknown) {
-  if (!Value.Check(unscopedManifest, value) || !validManifest(value)) {
+export function parsePreviousManifest(value: unknown, scoped: boolean) {
+  if (!Value.Check(scoped ? scopedManifest : unscopedManifest, value) || !validManifest(value)) {
     throw new Error('Invalid repository information manifest');
   }
   return value;

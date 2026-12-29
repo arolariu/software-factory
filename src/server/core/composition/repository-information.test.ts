@@ -13,6 +13,25 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('publishes the same multilingual profile inputs and scoped structural facts on both configured connectors', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Café 🚀\n测量测量 [File](A.java) [Other](omit/secretly.md)'],
+    ['A.java', 'class A {}'], ['B.py', 'class B: pass'], ['c.go', 'package c\nfunc Read() {}'],
+    ['d.rs', 'pub fn read() {}'], ['e.js', 'import "./f.ts"; export class E {}'], ['f.ts', 'export class F {}'],
+    ['g.tsx', 'export function View() { return <div/>; }'], ['H.cs', 'class H {}'],
+    ['omit/secretly.md', '# Unselected'], ['.gitignore', 'ignored.js'], ['ignored.js', 'class Ignored {}']]));
+  const results = [];
+  for (const { module, owner, id, index } of [pair.classic, pair.github]) {
+    const review = await module.discover(owner, id, new AbortController().signal);
+    const root = review.groups.filter(g => g.directory === '.');
+    expect(root.map(g => g.format)).toEqual(['csharp', 'go', 'java', 'javascript', 'markdown', 'python', 'rust', 'tsx', 'typescript']);
+    const { records } = await index(root.map(g => g.position));
+    expect((await module.status(owner, id)).counts).toMatchObject({ files: 9, symbols: 8, references: 2, coverage: { resolved: 2 } });
+    expect(JSON.stringify(records)).not.toMatch(/secretly|Unselected|Ignored/iu);
+    results.push(records);
+  }
+  expect(results[0]).toEqual(results[1]);
+});
+
 it('requires the connector’s own reviewed inventory and publishes only selected groups on both connectors', async () => {
   const pair = await pairedRepositories(new Map([['README.md', '# Root'], ['資料/章.md', '# Guide'],
     ['資料/inner/x.md', '# Guide'], ['資料/api.ts', 'export class Api {}'], ['vendor/denied.md', 'denied']]));

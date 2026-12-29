@@ -15,7 +15,8 @@ const source = { ref: 'refs/heads/trunk', commit: 'a'.repeat(40) };
 const status: InformationStatusDto = {
   generation: 1, source, state: 'stale', head: 'b'.repeat(40), reason: null, operationId: null,
   audit: { source: { ...source, commit: 'c'.repeat(40) }, lastIndexedAt: '2026-01-01T00:00:00.000Z', lastIndexedBy: { name: 'Fixture' } },
-  phase: 'idle', done: 0, total: 0, counts: { sections: 1, symbols: 2, files: 3, references: 4, skipped: 1 },
+  phase: 'idle', done: 0, total: 0, counts: { sections: 1, symbols: 2, files: 3, references: 4, skipped: 1,
+    coverage: { resolved: 2, missing: 1, ambiguous: 1, malformed: 1 } },
 };
 
 function render(confirm: () => Promise<boolean>, item: ConnectionItemDto = connection, width?: number) {
@@ -392,7 +393,7 @@ it('rechecks an uncertain response and never retries the initial write automatic
     await expect.element(page.getByRole('status')).toMatchTextContent(/unconfirmed/);
     await recheck();
     await expect.element(page.getByRole('status')).toMatchTextContent(/Out of date/);
-    expect(document.body.textContent).toContain('4 links');
+    expect(document.body.textContent).toMatch(/4 links.*2 resolved.*1 missing.*1 ambiguous.*1 malformed/su);
     expect(starts).toBe(1);
   } finally { await dispose(); }
 });

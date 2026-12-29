@@ -41,8 +41,14 @@ export type EvidenceRecord = IndexedFile['records'][number];
 export interface ExtractedFile {
   file: SourceFile;
   records: EvidenceRecord[];
-  links: string[];
+  links: { kind: 'link' | 'import'; url: string; start: number; end: number }[];
   parseFailed?: boolean;
+}
+
+export type AnalyzedFile = Pick<IndexedFile, 'file' | 'records' | 'links'>;
+export interface ResolvedGraph {
+  entries: Pick<IndexedFile, 'edges' | 'inbound'>[];
+  coverage: Omit<InformationManifestDto['indexMetadata']['counts']['coverage'], 'malformed'>;
 }
 
 export type SnapshotTree = ReadonlyMap<string, string>;

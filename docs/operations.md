@@ -534,8 +534,10 @@ stop indexing; no branch deletion or schema downgrade is needed. This release
 does not change Create New Issue.
 
 The [source policy](../src/server/slices/repository-information/policy.ts)
-recognizes Markdown (`.md`), TypeScript (`.ts`), TSX (`.tsx`) and C# (`.cs`)
-in any eligible folder. Only regular files qualify. Committed ignore rules,
+recognizes Markdown (`.md`), TypeScript (`.ts`), TSX (`.tsx`), C# (`.cs`),
+JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), Python (`.py`), Go (`.go`),
+Rust (`.rs`) and Java (`.java`) in any eligible folder.
+Only regular files qualify. Committed ignore rules,
 hidden paths, generated and vendor exclusions and sensitive names narrow the
 list before review. Unsupported and excluded entries contribute to the
 skipped count, not to the choices. Text and secret checks run after selection.
@@ -543,14 +545,20 @@ A skipped file is not evidence. The parser does not execute
 the project. The bundled Tree-sitter grammars parse declarations locally.
 Structural indexing needs no model. Markdown sections longer than 4,096
 UTF-8 bytes are split into exact byte ranges and counted as one section.
+The index reports links to approved targets separately from declarations.
+**Resolved** means one verified destination, **missing** means an unknown
+fragment, and **ambiguous** means more than one match. Neither missing nor
+ambiguous links select a record. Malformed code files count as skipped.
+See [what each parser recognizes](architecture/README.md#structural-index-capabilities).
 
 Indexing skips source files larger than 512 KiB. It allows up to 100,000
 tree entries and 256 ignore files (1 MiB total). Choose at most 5,000
 groups covering at most 5,000 files (64 MiB total). Classic Git and cached GitHub count entries as Git lists
 them. The source listing can occupy up to 320,000,000 bytes, including
 paths and Git metadata.
-The index can hold 4,096 shards, each with up to 4,096 records and at most
-4 MiB. The complete version 2 index, including its schema and manifest, must
+The index can hold 4,096 shards, each with up to 4,096 records, 4,096
+references and at most 4 MiB. A record holds up to 512 distinct lexical terms.
+The complete version 2 index, including its schema and manifest, must
 fit in 64 MiB of UTF-8 JSON. The factory checks the sizes of an existing
 index before reading its blobs. If these limits are exceeded, Settings shows
 the measured count or byte size and the limit, without naming a source file.
@@ -586,9 +594,9 @@ object store and an isolated index, never the checkout or an upstream.
   contents in those groups at the reviewed revision.
   If it is stale, re-index after adoption. Unsupported formats, mismatched
   contents and unexpected branches are not overwritten.
-- A version 1 index, or a version 2 index without a selection digest or with
-  the previous source policy or Markdown parser, appears **Out of date** if
-  already verified on this connection.
+- A locally verified index appears **Out of date** after a change to ICU
+  word segmentation. The same applies to version 1 and earlier version 2
+  layouts, including those without a selection digest.
   Choose **Re-index repository** to rebuild from committed files. An unfamiliar
   index in one of these formats cannot be adopted. Rebuild it on the original installation
   first. For a newer format, update the factory instead of downgrading the branch.

@@ -3,9 +3,17 @@ import { parseInformationManifest } from './manifest.js';
 
 const shard = { kind: 'records', path: 'records/0000.json', bytes: 128, digest: 'c'.repeat(64) };
 const indexMetadata = {
-  policyVersion: 1, parserVersions: { markdown: 1, typescript: 1, csharp: 1 },
-  chunkerVersion: 1,
-  counts: { files: 1, sections: 1, symbols: 0, references: 0, skipped: 0 },
+  policyVersion: 3, parserVersions: { markdown: 4, typescript: 3, tsx: 3, javascript: 1,
+    csharp: 3, python: 1, go: 1, rust: 1, java: 1 },
+  chunkerVersion: 3, lexicalVersion: 1, graphVersion: 1, icuVersion: '78.3',
+  counts: { files: 1, sections: 1, symbols: 0, references: 0, skipped: 0,
+    coverage: { resolved: 0, ambiguous: 0, missing: 0, malformed: 0 } },
+  profile: {
+    formats: { markdown: 1, typescript: 0, tsx: 0, javascript: 0, csharp: 0, python: 0, go: 0, rust: 0, java: 0 },
+    identifiers: { camel: 0, pascal: 0, snake: 0, other: 0 },
+    scripts: { han: 0, latin: 1, cyrillic: 0, arabic: 0, kana: 0, hangul: 0, thai: 0, other: 0 },
+    terms: 1, distinct: 1, passages: 1,
+  },
   shards: [shard],
 };
 const manifest = {
@@ -36,6 +44,8 @@ it.each([
   { source: { ...manifest.source, commit: 'a'.repeat(41) } },
   { indexMetadata: { ...indexMetadata, embedding: {} } },
   { indexMetadata: { ...indexMetadata, rankingVersion: 1 } },
+  { indexMetadata: { ...indexMetadata, icuVersion: 'not-a-version' } },
+  { indexMetadata: { ...indexMetadata, counts: { ...indexMetadata.counts, references: 1 } } },
   { indexMetadata: { ...indexMetadata, counts: { ...indexMetadata.counts, files: 2 } } },
   { indexMetadata: { ...indexMetadata, counts: { ...indexMetadata.counts, vectors: 2 } } },
   { indexMetadata: { ...indexMetadata, shards: [shard, shard] } },

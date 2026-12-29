@@ -9,7 +9,7 @@ const file = (path: string, text = '') => ({ path, blob: 'f'.repeat(40), size: B
 const files = [
   file('README.md'), file('src/Order.cs'), file('src/Other.cs'), file('.gitignore','*.tmp.ts'),
   file('src/.gitignore','Other.cs'), file('src/a.tmp.ts'), file('vendor/test.cs'),
-  file('docs/skip.md', 'a'.repeat(2 ** 20)), file('a.generated.ts'), file('unsupported.js'),
+  file('docs/skip.md', 'a'.repeat(2 ** 20)), file('a.generated.ts'), file('unsupported.txt'),
 ];
 const reader = {
   pin: async () => pin,
@@ -57,7 +57,7 @@ it('does not inherit approval by ancestry, format or blob', async () => {
 it('discloses only supported folder and format counts after hard and nested exclusions', async () => {
   const preload = vi.fn();
   const list = ['a/.gitignore', 'a/Other.cs', 'a/visible.md', 'bin/x.md', 'vendor/x.md', 'x.generated.ts',
-    '.hidden/a.md', 'credentials/inner/x.md', 'a/secrets.md', 'Private-Key/a.md', 'x.js', 'x.md/../x.md',
+    '.hidden/a.md', 'credentials/inner/x.md', 'a/secrets.md', 'Private-Key/a.md', 'x.min.js', 'x.md/../x.md',
     'a/\u202ereversed.md', 'a/\ud800.md', 'C:/x/a.md', '/absolute/a.md', 'a\\path/b.md'];
   const inventory = await collectInventory({ ...reader, preload, list: async () => list.map(path =>
     file(path, path.endsWith('.gitignore') ? 'Other.cs' : 'x')) }, pin, signal);

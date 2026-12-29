@@ -253,7 +253,8 @@ async function describe(deps: InformationDeps, store: Store, ctx: Context, job?:
     const { lastIndexedAt, lastIndexedBy, indexMetadata } = manifest;
     status.audit = { lastIndexedAt, lastIndexedBy, source: manifest.source };
     const { files, sections, symbols, references, skipped } = indexMetadata.counts;
-    status.counts = { files, sections, symbols, references, skipped };
+    status.counts = 'coverage' in indexMetadata.counts
+      ? indexMetadata.counts : { files, sections, symbols, references, skipped };
     if (verify) return { ...status, reason: 'ADOPTION_REQUIRED' };
     status.state = admitted ? freshness(manifest, source) : 'stale';
     if (!ctx.writable) status.reason = 'ACCESS_DENIED';
