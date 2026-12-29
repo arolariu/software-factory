@@ -278,6 +278,52 @@ it('refuses to reconcile local snapshots and evicts both sources on tracker drif
   expect(inspect).not.toHaveBeenCalled();
 });
 
+it('coalesces two visible queues without a second pass and honors per-source retry advice', async () => {
+  const api = service();
+  const due = (source: 'work_items' | 'pull_requests' = 'work_items') =>
+    api.refreshSnapshot(requester, 'conn', { generation: 1, source });
+  expect(due()).toEqual({ state: 'not_synced', checkAfterMs: null });
+  api.sync(requester, 'conn');
+  await api.runNextOperation();
+  clock--;
+  expect(due).toThrow('ACCESS_UNVERIFIED');
+  clock += 300_000;
+  expect(due()).toEqual({ state: 'current', checkAfterMs: 1 });
+  expect(issues).toHaveBeenCalledTimes(1);
+  clock++;
+  const queued = due();
+  expect(queued.state).toBe('queued');
+  const joined = { ...queued, state: 'joined' };
+  expect(due('pull_requests')).toEqual(joined);
+  const pending = Promise.withResolvers<never>();
+  issues.mockReturnValueOnce(pending.promise);
+  const running = api.runNextOperation();
+  expect(due()).toEqual(joined);
+  clock += 10_000;
+  pending.reject(new ApiFailure('PROVIDER_ERROR', 90));
+  await running;
+  expect(await api.runNextOperation()).toBe(false);
+  expect(due()).toEqual({ state: 'deferred', checkAfterMs: 90_000 });
+  expect(due('pull_requests')).toEqual({ state: 'current', checkAfterMs: 300_000 });
+  clock += 589_999;
+  expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('stale');
+  clock++;
+  expect(() => api.issues(requester, 'conn', { state: 'open' })).toThrow('ACCESS_UNVERIFIED');
+  expect(due().state).toBe('queued');
+});
+
+it('guards admission even with passive Sync disabled', () => {
+  const api = service(undefined, { enabled: false, cooldownMs: 10 });
+  const due = (generation = 1, owner = requester) => api.refreshSnapshot(owner, 'conn', { generation, source: 'work_items' });
+  expect(due()).toEqual({ state: 'disabled', checkAfterMs: null });
+  expect(() => due(2)).toThrow('ACCESS_UNVERIFIED');
+  expect(() => due(1, { id: 'other' })).toThrow('NOT_FOUND');
+  grant = 'unverified';
+  expect(() => due()).toThrow('ACCESS_UNVERIFIED');
+  grant = 'denied';
+  expect(() => due()).toThrow('ACCESS_DENIED');
+});
+
 it('defaults automatic Sync to enabled with a positive cooldown and accepts explicit configuration', () => {
   expect(parseRepositoryAutoSyncPolicy({})).toEqual(defaultRepositoryAutoSyncPolicy);
   expect(parseRepositoryAutoSyncPolicy({

@@ -347,6 +347,19 @@ through this list on each system, with an installed package and test data.
 
 ## Updates and releases
 
+### Refresh Issues and Pull Requests
+
+The visible queue reads authorized SQLite snapshots first. After five minutes
+it asks the server to refresh both lists for a due repository. Tabs share one
+in-flight Sync; hidden tabs stop asking. An unchanged list advances the fetch
+time and cursor revision without rewriting rows. Failed reads may leave the
+last success visible as stale, but never past 15 minutes or after access loss.
+Cooldown and provider retry delays are process-local.
+
+Passive Classic Git checks read a pinned tracker commit. They do not publish,
+provision branches, advance runs or settle pending writes. Use **Sync** for
+recovery or to check immediately, regardless of age.
+
 ### Update the app
 
 An installation that runs an old version tells the owner. About 30 seconds after the server
@@ -471,7 +484,7 @@ reads share the pending Sync for that connection generation.
 
 | [Recovery setting](../src/server/slices/repositories/sync.ts) | Default | Meaning |
 |---|---|---|
-| `FACTORY_REPOSITORY_AUTO_SYNC` | `1` | `0` or `false` turns off the server's automatic recovery. Manual Sync remains available, and the Issues page still retries a failed read. |
+| `FACTORY_REPOSITORY_AUTO_SYNC` | `1` | `0` or `false` turns off automatic recovery and visible queue refresh. Manual Sync and the Issues page's one-time retry for ordinary failed reads remain available. |
 | `FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS` | `60000` | Positive integer milliseconds between automatic attempts for the connection. |
 
 Connecting a writable GitHub repository **also** creates its

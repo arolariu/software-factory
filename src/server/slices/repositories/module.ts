@@ -180,6 +180,7 @@ export function createRepositoriesModule(options: RepositoriesModuleOptions): Re
   }
 
   const routesPort: RepositoryRoutesPort = {
+    refreshSnapshot: service.refreshSnapshot,
     connections,
     checkAccess,
     sync,

@@ -67,6 +67,7 @@ describe('repositories slice HTTP routes and module composition', () => {
     return {
       connections: vi.fn(() => ({ items: [sampleConnection] })),
       checkAccess: vi.fn(() => ({ items: [sampleConnection] })),
+      refreshSnapshot: vi.fn(() => ({ state: 'current' as const, checkAfterMs: 100 })),
       sync: vi.fn(() => ({ operationId: 'op:sync-1' })),
       read: vi.fn(
         (principal, id): OperationDto => ({
@@ -79,6 +80,23 @@ describe('repositories slice HTTP routes and module composition', () => {
       ...overrides,
     };
   }
+
+  it('requires an owner, origin, CSRF and a strict generation-bound snapshot request', async () => {
+    const port = makePort();
+    const server = await buildRoutesApp(port);
+    const input = { generation: 1, source: 'work_items' };
+    const post = (payload: object, headers: Record<string, string>) =>
+      server.inject({ method: 'POST', url: '/api/connections/c/snapshot-refresh', payload, headers });
+    expect((await post(input, {})).statusCode).toBe(401);
+    expect((await post(input, authHeaders)).statusCode).toBe(403);
+    expect((await post(input, { ...writeHeaders, origin: 'https://other.example' })).statusCode).toBe(403);
+    for (const field of [{ generation: 0 }, { source: 'sessions' }, { trigger: 'manual' }]) {
+      expect((await post({ ...input, ...field }, writeHeaders)).statusCode).toBe(400);
+    }
+    expect(port.refreshSnapshot).not.toHaveBeenCalled();
+    expect((await post(input, writeHeaders)).json()).toEqual({ state: 'current', checkAfterMs: 100 });
+    expect(port.refreshSnapshot).toHaveBeenCalledWith(requester, 'c', input);
+  });
 
   it('serves GET /api/connections with auth, no-store headers, HEAD suppression, and 503 when unconfigured', async () => {
     const port = makePort();

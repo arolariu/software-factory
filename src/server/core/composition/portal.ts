@@ -471,6 +471,7 @@ export function createConfiguredPortal(
       },
       repositories: {
         connections: connectionsWithArtifacts,
+        refreshSnapshot: repositoriesModule.service.refreshSnapshot,
         checkAccess,
         sync: (requester, id, options?: { provisionArtifactBranch?: boolean }) =>
           repositoriesModule.sync(requester, id, options),

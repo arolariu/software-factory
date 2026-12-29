@@ -8,10 +8,17 @@ import {
   ConnectionsResponse,
   OperationAcceptedResponse,
   OperationResponse,
+  SnapshotRefreshResponse,
   SyncRequestSchema,
 } from './schemas.js';
 
 describe('repositories & pull-requests shared TypeBox schemas', () => {
+  it('does not accept a made-up receipt or an immediate retry loop', () => {
+    expect(Value.Check(SnapshotRefreshResponse, { state: 'queued', operationId: 'job' })).toBe(true);
+    expect(Value.Check(SnapshotRefreshResponse, { state: 'queued', checkAfterMs: null })).toBe(false);
+    expect(Value.Check(SnapshotRefreshResponse, { state: 'deferred', checkAfterMs: 0 })).toBe(false);
+    expect(Value.Check(SnapshotRefreshResponse, { state: 'disabled', checkAfterMs: null })).toBe(true);
+  });
   it('accepts a local portal destination, never a directory or a local OAuth profile', () => {
     const local = {
       id: 'connection', repoId: 'repo', provider: 'local_git', host: 'local', name: 'Example',

@@ -204,6 +204,7 @@ function fixtures() {
   const repositories = {
     connections: vi.fn(() => ({ items: [] })),
     checkAccess: vi.fn(() => ({ items: [] })),
+    refreshSnapshot: vi.fn(() => ({ state: 'not_synced' as const, checkAfterMs: null })),
     sync: vi.fn(() => ({ operationId: 'sync-one' })),
     read: vi.fn((): OperationDto => ({
       id: 'sync-one', kind: 'sync_connection', state: 'completed', problemCode: null,

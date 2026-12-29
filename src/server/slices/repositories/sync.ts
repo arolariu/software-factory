@@ -11,7 +11,9 @@ import type {
   IssueUpdatedDto,
   UpdateIssueDto,
 } from '../../../shared/slices/issues/schemas.js';
-import type { OperationAcceptedDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
+import type {
+  OperationAcceptedDto, OperationDto, SnapshotRefreshRequestDto, SnapshotRefreshResponseDto,
+} from '../../../shared/slices/repositories/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { PullRequestsResponse, type PullRequestRowDto, type PullRequestsQueryDto, type PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
@@ -25,6 +27,7 @@ import {
   REPOSITORY_SYNC_CATALOG,
   SESSIONS_UNAVAILABLE_SOURCE,
   SNAPSHOT_FRESHNESS_WINDOW_MS,
+  SNAPSHOT_REFRESH_AFTER_MS,
 } from './constants.js';
 import { createCursorCodec } from './cursors.js';
 import { createSnapshotStore } from './snapshot-store.js';
@@ -244,6 +247,7 @@ export function parseRepositoryAutoSyncPolicy(
 
 /** Public domain service surface returned by {@link createRepositoryService}. */
 export interface RepositoryService {
+  refreshSnapshot(requester: Requester, id: string, input: SnapshotRefreshRequestDto): SnapshotRefreshResponseDto;
   inspectAccess(connection: RepositoryAccess, requester: Requester): Promise<void>;
   readonly automaticSyncPolicy: RepositoryAutoSyncPolicy;
   issues(requester: Requester, id: string, query: IssueQueryDto): IssuesSnapshotDto;
@@ -299,7 +303,14 @@ export function createRepositoryService({
   const { encode: cursor, decode: position } = createCursorCodec(cursorKey);
   const followUpSyncs = new Set<string>();
   const automaticJobs = new Set<string>();
-  const automaticTriggers = new Map<string, number>();
+  const nextAttempt = new Map<string, number>();
+
+  function backOff(job: Job, error: unknown) {
+    const delay = error instanceof ApiFailure && error.retryAfter ? error.retryAfter * 1000 : 0;
+    if (!job.snapshot_only && !delay) return;
+    const key = `${job.connection_id}:${job.generation}`;
+    nextAttempt.set(key, Math.max(nextAttempt.get(key) ?? 0, now() + Math.max(automaticSync.cooldownMs, delay)));
+  }
 
   function connection(id: string, requester: Requester, cached = false) {
     const found = access.resolve(id, requester);
@@ -359,21 +370,45 @@ export function createRepositoryService({
       .immediate();
   }
 
-  function recoverAutomatically(requester: Requester, id: string) {
+  const admit = db.transaction((requester: Requester, id: string, input: SnapshotRefreshRequestDto): SnapshotRefreshResponseDto => {
+    const { found } = connection(id, requester, true);
+    if (found.generation !== input.generation) throw new ApiFailure('ACCESS_UNVERIFIED');
+    if (!automaticSync.enabled || (found.provider !== 'github' && found.provider !== 'local_git')) {
+      return { state: 'disabled', checkAfterMs: null };
+    }
+    const running = activeJob.get(id, found.generation);
+    if (running) return { state: 'joined', operationId: running.id };
+    const fetched = snapshots.meta(id, input.source, found.generation)?.fetched_at;
+    if (fetched == null) return { state: 'not_synced', checkAfterMs: null };
+    const at = now();
+    const age = at - fetched;
+    if (age < 0) throw new ApiFailure('ACCESS_UNVERIFIED');
+    if (age < SNAPSHOT_REFRESH_AFTER_MS) return { state: 'current', checkAfterMs: SNAPSHOT_REFRESH_AFTER_MS - age };
+    const key = `${id}:${found.generation}`;
+    const wait = (nextAttempt.get(key) ?? 0) - at;
+    if (wait > 0) return { state: 'deferred', checkAfterMs: wait };
+    const { operationId } = queueSync(requester, id, { snapshotOnly: true });
+    nextAttempt.set(key, at + automaticSync.cooldownMs);
+    automaticJobs.add(operationId);
+    return { state: 'queued', operationId };
+  });
+
+  function recoverAutomatically(requester: Requester, id: string, generation: number) {
     if (!automaticSync.enabled) return;
-    const triggeredAt = automaticTriggers.get(id);
-    if (triggeredAt !== undefined && now() - triggeredAt < automaticSync.cooldownMs) return;
+    const key = `${id}:${generation}`;
+    if ((nextAttempt.get(key) ?? 0) > now()) return;
     void Promise.resolve().then(() => {
-      const retriggeredAt = automaticTriggers.get(id);
-      if (retriggeredAt !== undefined && now() - retriggeredAt < automaticSync.cooldownMs) return;
+      if ((nextAttempt.get(key) ?? 0) > now()) return;
       try {
+        const { found } = connection(id, requester, true);
+        if (found.generation !== generation) return;
         const queued = queueSync(requester, id, {
           followUp: false,
-          snapshotOnly: access.resolve(id, requester)?.grantId === null,
+          snapshotOnly: found.grantId === null,
           provisionArtifactBranch: false,
         });
         if (!queued.created) return;
-        automaticTriggers.set(id, now());
+        nextAttempt.set(key, now() + automaticSync.cooldownMs);
         automaticJobs.add(queued.operationId);
         logEvent('info', 'AUTOMATIC_REPOSITORY_SYNC_QUEUED', {
           'connection.id': id,
@@ -382,7 +417,7 @@ export function createRepositoryService({
           reasonCode: AUTOMATIC_SYNC_REASON,
         });
       } catch {
-        automaticTriggers.set(id, now());
+        nextAttempt.set(key, now() + automaticSync.cooldownMs);
         recordSafeFailure('AUTOMATIC_REPOSITORY_SYNC_QUEUE_FAILED', 'error', {
           'connection.id': id,
         });
@@ -404,7 +439,7 @@ export function createRepositoryService({
         return { freshness: 'syncing', items: null, fetchedAt: null, nextCursor: null };
       }
       const freshness = meta?.failed ? 'unavailable' : 'not_synced';
-      if (freshness === 'unavailable') recoverAutomatically(requester, id);
+      if (freshness === 'unavailable') recoverAutomatically(requester, id, found.generation);
       return { freshness, items: null, fetchedAt: null, nextCursor: null };
     }
     if (now() - meta.fetched_at >= SNAPSHOT_FRESHNESS_WINDOW_MS || now() < meta.fetched_at) {
@@ -551,6 +586,7 @@ export function createRepositoryService({
             completed++;
             outcomes.push({ name: kind, state: 'updated' });
           } else {
+            backOff(job, result.status === 'rejected' ? result.reason : undefined);
             outcomes.push(failSource(active, kind));
           }
         }
@@ -607,6 +643,7 @@ export function createRepositoryService({
 
   return {
     automaticSyncPolicy: automaticSync,
+    refreshSnapshot: admit.immediate,
     async inspectAccess(connection, requester) {
       if (connection.grantId !== null) return access.verify(connection, requester);
       if (!inspectLocal) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
@@ -825,6 +862,7 @@ export function createRepositoryService({
           } catch (error) {
             if (signal?.aborted) return true;
             const code = errorCode(error);
+            backOff(job, error);
             const outcome = failJob(job, requester, original, code);
             markActiveDomainFailure();
             reportAutomaticOutcome(job, outcome.state, outcome.terminal, code);
