@@ -6,6 +6,7 @@ import { connectedFixture, localFixture } from './fixtures.test-helper.js';
 import { createLocalSelections } from './selection.js';
 import { jsonEntry } from './tracker.js';
 import * as trackerReads from './tracker.js';
+import * as refs from './refs.js';
 
 // Each test starts many Git processes, which is slow on Windows.
 vi.setConfig({ testTimeout: 300_000 });
@@ -23,11 +24,31 @@ it('retries an observation after a confirmed concurrent tracker advancement', as
   } finally { spy.mockRestore(); }
 });
 
+it('distinguishes a concurrent prepared ref update from confirmed tracker drift', async () => {
+  const { db, connector, owner, connectionId, binding, git } = await connectedFixture();
+  await connector.workItems(connectionId, owner).create({ title: 'Race', requestId: 'race' });
+  const original = refs.branchHead;
+  const spy = vi.spyOn(refs, 'branchHead').mockImplementationOnce(async (...args) => {
+    db.exec(`DROP TRIGGER local_git_operations_confirmed_final;
+      UPDATE local_git_operations SET state='prepared' WHERE request_id='issue:race'`);
+    db.prepare('UPDATE local_git_bindings SET head=? WHERE connection_id=?').run(binding.head, connectionId);
+    return original(...args);
+  });
+  try {
+    await expect(connector.inspectSnapshot(connectionId, owner)).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY' });
+    expect(connector.list(owner)[0]?.access).toBe('checked');
+  } finally { spy.mockRestore(); }
+  await connector.verify(connectionId, owner);
+  git('update-ref', `refs/heads/${binding.artifactBranch}`, binding.head);
+  await expect(connector.inspectSnapshot(connectionId, owner)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  expect(connector.list(owner)[0]?.access).toBe('unchecked');
+});
+
 it('observes a prepared local operation without settling it or writing refs', async () => {
   const { db, connector, owner, connectionId, binding, git } = await connectedFixture();
   await connector.workItems(connectionId, owner).create({ title: 'Published', requestId: 'pending' });
-  const refs = () => git('show-ref');
-  const before = refs();
+  const showRefs = () => git('show-ref');
+  const before = showRefs();
   const [issues, pulls] = await connector.readSnapshot(connectionId, owner);
   expect(issues).toMatchObject({ status: 'fulfilled', value: [{ title: 'Published' }] });
   expect(pulls).toEqual({ status: 'fulfilled', value: [] });
@@ -36,18 +57,18 @@ it('observes a prepared local operation without settling it or writing refs', as
   const pending = () => db.prepare("SELECT state FROM local_git_operations WHERE request_id='issue:pending'").pluck().get();
   await expect(connector.readSnapshot(connectionId, owner)).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY' });
   expect(pending()).toBe('prepared');
-  expect(refs()).toBe(before);
+  expect(showRefs()).toBe(before);
   git('update-ref', `refs/heads/${binding.artifactBranch}`, binding.head);
   db.prepare('UPDATE local_git_bindings SET head=? WHERE connection_id=?').run(binding.head, connectionId);
-  const prior = refs();
+  const prior = showRefs();
   await expect(connector.inspectSnapshot(connectionId, owner)).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY' });
-  expect(refs()).toBe(prior);
+  expect(showRefs()).toBe(prior);
   expect(pending()).toBe('prepared');
   git('update-ref', `refs/heads/${binding.artifactBranch}`,
     db.prepare("SELECT intended_head FROM local_git_operations WHERE request_id='issue:pending'").pluck().get() as string);
   await connector.verify(connectionId, owner);
   expect(pending()).toBe('confirmed');
-  expect(refs()).toBe(before);
+  expect(showRefs()).toBe(before);
 });
 
 it('keeps stable identity and alias across a move, and does not replace its pinned lineage with a different copy', async () => {

@@ -81,18 +81,20 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     return binding;
   }
 
+  function checkHead(binding: LocalBinding, observed: string | null) {
+    if (observed === binding.head) return observed;
+    branches.markDrifted(binding.connectionId, {
+      observedHeadSha: observed, reasonCode: observed ? 'EXTERNAL_COMMITS_DETECTED' : 'BRANCH_DELETED',
+    });
+    throw new ApiFailure('LOCAL_GIT_DRIFT');
+  }
+
   async function verify(id: string, requester: Requester) {
     const current = requireBinding(id, requester);
     await checkLocalConfig(current.root, 'source');
     await tracker(current).reconcile();
     const binding = requireBinding(id, requester);
-    const observed = await branchHead(binding, binding.artifactBranch);
-    if (observed !== binding.head) {
-      branches.markDrifted(id, {
-        observedHeadSha: observed, reasonCode: observed ? 'EXTERNAL_COMMITS_DETECTED' : 'BRANCH_DELETED',
-      });
-      throw new ApiFailure('LOCAL_GIT_DRIFT');
-    }
+    const observed = checkHead(binding, await branchHead(binding, binding.artifactBranch));
     if (!await branchHead(binding, binding.targetBranch)) throw new ApiFailure('LOCAL_GIT_CHANGED');
     branches.recordVerification(id, { observedHeadSha: observed });
     return binding;
@@ -103,7 +105,16 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     await checkLocalConfig(binding.root, 'source');
     if (store.pending(requester.id, binding.repositoryId)) throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
     if (!await branchHead(binding, binding.targetBranch)) throw new ApiFailure('LOCAL_GIT_CHANGED');
-    return tracker(binding).currentHead();
+    const observed = await branchHead(binding, binding.artifactBranch);
+    const latest = requireBinding(id, requester);
+    if (latest.generation !== binding.generation || latest.identity !== binding.identity ||
+      latest.repositoryId !== binding.repositoryId || latest.artifactBranch !== binding.artifactBranch) {
+      throw new ApiFailure('LOCAL_GIT_CHANGED');
+    }
+    // A writer may be between its conditional ref update and receipt confirmation.
+    if (store.pending(requester.id, binding.repositoryId)) throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    if (latest.head !== binding.head && observed !== latest.head) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+    return checkHead(latest, observed);
   }
 
   async function readSnapshot(id: string, requester: Requester) {
