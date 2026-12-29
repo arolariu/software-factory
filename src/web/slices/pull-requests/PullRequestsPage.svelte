@@ -86,6 +86,7 @@
   const continuation = createContinuation();
 
   let expandedKey = $state<string | null>(saved?.expandedKey ?? null);
+  let openLinkedReview = $state(true);
 
   function loadRuns(signal: AbortSignal) {
     if (runsRead !== null || signal.aborted) return;
@@ -131,6 +132,7 @@
         remainingTruncated = null;
       },
       onBeforeLoad: (cause) => {
+        openLinkedReview = cause !== 'poll';
         if (cause !== 'poll') background.depth.clear();
         continuation.reset();
         if (cause === 'poll') return;
@@ -404,10 +406,12 @@
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {#if notice}<p class="notice" role="status">{notice}</p>{/if}
-    {#if linkedKey && /^[1-9]\d{0,15}$/.test(linkedKey) && linkedRepo && !linkedEntry && loader.currentAccess}
+    {#if linkedKey && /^[1-9]\d{0,15}$/.test(linkedKey) && linkedRepo && !linkedEntry && (loader.currentAccess || linkedEditor?.dirty())}
       {#key linkedRepo.generation}
-        <PullPanel bind:this={linkedEditor} connections={[linkedRepo]} pullKey={linkedKey} linked changed={refreshPull}
-          expired={background.expired.has(linkedRepo.id)} />
+        <div hidden={!loader.currentAccess} inert={!loader.currentAccess}>
+          <PullPanel bind:this={linkedEditor} connections={[linkedRepo]} pullKey={linkedKey} linked={openLinkedReview} changed={refreshPull}
+            expired={background.expired.has(linkedRepo.id)} />
+        </div>
       {/key}
     {/if}
     {#if creating && composerTargets.length && (loader.currentAccess || composer?.dirty())}
@@ -584,9 +588,11 @@
                   <tr class="detail-row">
                     <td colspan={shell.scope === null ? 10 : 9}>
                       <div class="detail-panel roomy" id={`${uid}-pr-${key}`}>
-                        {#if !run && !pull.url.startsWith('/runs/') && loader.currentAccess && (expired || writable.some(c => c.id === entry.connection.id))}
+                        {#if !run && !pull.url.startsWith('/runs/') && (loader.currentAccess || editor?.dirty()) && (expired || writable.some(c => c.id === entry.connection.id))}
                           {#key entry.connection.generation}
-                            <PullPanel bind:this={editor} connections={[entry.connection]} pullKey={pull.key} changed={refreshPull} {expired} />
+                            <div hidden={!loader.currentAccess} inert={!loader.currentAccess}>
+                              <PullPanel bind:this={editor} connections={[entry.connection]} pullKey={pull.key} changed={refreshPull} {expired} />
+                            </div>
                           {/key}
                         {/if}
                         {#if !expired}

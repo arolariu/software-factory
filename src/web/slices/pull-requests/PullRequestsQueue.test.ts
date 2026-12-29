@@ -295,6 +295,60 @@ it('rechecks a draft PR after navigation without storing private fields or posti
   expect(writes.slice(1)).toEqual([evidence, evidence]);
 });
 
+it('does not open a recovery-capable linked review after a passive list failure', async () => {
+  const previous = location.href;
+  const url = '/pull-requests?repo=r1&pull=84';
+  let reads = 0, details = 0;
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path === '/api/connections') return Response.json({ items: [{ ...connections[0], provider: 'local_git', host: 'local', generation: 1 }] });
+    if (path.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (path.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (path.includes('/pull-requests?')) return ++reads > 1 ? new Response(null, { status: 503 }) :
+      Response.json({ freshness: 'current', fetchedAt: new Date().toISOString(), items: [{ ...samplePull, url }], nextCursor: null });
+    if (path.endsWith('/pull-requests/84')) details++;
+    return Response.json({ runs: [] });
+  });
+  try {
+    history.replaceState(null, '', url);
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+    await expect.element(page.getByRole('button', { name: 'Review changes' })).toBeVisible();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.element(page.getByRole('button', { name: samplePull.title })).not.toBeInTheDocument();
+    expect(details).toBe(0);
+  } finally { history.replaceState(null, '', previous); }
+});
+
+it.each([true, false])('retains a PR edit started during a failed passive read (linked: %s)', async linked => {
+  const previous = location.href;
+  const late = Promise.withResolvers<Response>();
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return ++reads === 2 ? late.promise :
+      Response.json({ items: [{ ...connections[0], provider: 'local_git', host: 'local', generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', fetchedAt: new Date().toISOString(),
+      items: linked ? [] : [{ ...samplePull, url: '/pull-requests?repo=r1&pull=84' }], nextCursor: null });
+    if (url.endsWith('/pull-requests/84')) return Response.json({ key: '84', title: 'Change', source: 'topic',
+      target: 'main', head: 'a'.repeat(40), base: 'b'.repeat(40), state: 'open', complete: true, body: '', diff: '+history' });
+    return Response.json({ runs: [] });
+  });
+  try {
+    history.replaceState(null, '', '/pull-requests?repo=r1&pull=84');
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+    if (!linked) await page.getByRole('button', { name: 'Review changes' }).click();
+    await page.getByRole('button', { name: 'Edit pull request' }).click();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.poll(() => reads).toBe(2);
+    await page.getByLabelText('PR title').fill('Retained');
+    late.resolve(new Response(null, { status: 503 }));
+    await expect.element(page.getByRole('button', { name: 'New pull request' })).not.toBeInTheDocument();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.poll(() => reads).toBe(3);
+    await expect.element(page.getByLabelText('PR title')).toHaveValue('Retained');
+  } finally { history.replaceState(null, '', previous); }
+});
+
 it('does not discard a linked edit outside the snapshot on a tab switch', async () => {
   const previous = location.href;
   const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
