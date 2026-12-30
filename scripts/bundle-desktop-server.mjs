@@ -6,10 +6,9 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { rolldown } from 'rolldown';
 import { pruneInference } from './prune-inference.mjs';
-import { stageModel } from './stage-model.mjs';
 
 // Native packages have files of their own. Telemetry loads its packages by name, where a bundler can't see it.
-const OUTSIDE = /^(better-sqlite3|koffi|sharp|@huggingface\/transformers|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
+const OUTSIDE = /^(better-sqlite3|koffi|sharp|@huggingface\/tokenizers|onnxruntime-node|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
 // Leaves out scripts, such as cytoscape's license-update.mjs.
 const LICENSE_FILE = /^(?:licen[cs]e|copying|notice)(?!.*\.(?:[cm]?[jt]s|json)$)/i;
 export const RULE = '='.repeat(80);
@@ -144,7 +143,7 @@ if (import.meta.main) {
     outDir: join(stage, 'dist/server/core/composition'),
     sql: ['schema', 'migrations'].map((folder) => join(server, 'core/persistence', folder)),
   });
-  await stageModel(join(server, 'models/granite'), join(stage, 'dist/server/models/granite'));
+  cpSync(join(server, 'INFERENCE-NOTICES.txt'), join(stage, 'dist/server/INFERENCE-NOTICES.txt'));
   // The isolated runtime lives beside dist/server, never in the production npm install.
   const parser = '@vscode/tree-sitter-wasm';
   if (!outside.includes(parser)) throw new Error('Missing external Tree-sitter runtime');

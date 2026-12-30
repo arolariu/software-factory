@@ -15,9 +15,6 @@ RUN apt-get update \
 RUN --mount=type=secret,id=npm_config,required=true \
     NPM_CONFIG_USERCONFIG=/run/secrets/npm_config \
     npm ci --include=dev --ignore-scripts --strict-peer-deps --no-audit --no-fund
-COPY scripts/prepare-model.mjs ./scripts/
-COPY src/server/slices/repository-information/model-assets.ts ./src/server/slices/repository-information/
-RUN npm run model:prepare -- --fetch
 COPY . .
 ARG BUILD_REVISION=
 ARG BUILD_TIMESTAMP=
@@ -52,8 +49,9 @@ RUN --network=none --mount=type=bind,from=build,source=/app/scripts,target=/buil
     node /build-scripts/verify-parser-runtime.mjs dist
 COPY scripts/healthcheck.sh ./healthcheck.sh
 USER node
-RUN --network=none --mount=type=bind,source=scripts/smoke-embedding.mjs,target=/app/smoke-embedding.mjs \
-    node smoke-embedding.mjs dist/server/slices/repository-information/embeddings.js /app
+RUN --network=none --mount=type=bind,source=scripts/smoke-embedding.mjs,target=/app/scripts/smoke-embedding.mjs \
+    --mount=type=bind,source=src/server/slices/repository-information/fixture-model.test-helper.ts,target=/app/src/server/slices/repository-information/fixture-model.test-helper.ts \
+    node scripts/smoke-embedding.mjs dist/server/slices/repository-information/embeddings.js /app
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s \
     CMD ["timeout","2","bash","/app/healthcheck.sh"]

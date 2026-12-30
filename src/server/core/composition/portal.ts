@@ -60,7 +60,8 @@ export function createConfiguredPortal(
     registry: Registry;
     localSelections?: ReturnType<typeof createLocalSelections>;
     repositoriesRoot?: string;
-    embedding?: typeof localEmbedding;
+    embedding?: ReturnType<typeof localEmbedding>;
+    modelForConnection?: (id: string) => string;
     packsRoot?: string;
     keepSignedIn?: ManagementOptions['keepSignedIn'];
   },
@@ -171,11 +172,12 @@ export function createConfiguredPortal(
   function cleanCaches() {
     void sweep().catch(error => logEvent('warn', 'REPOSITORY_CLEANUP_FAILED', {}, error));
   }
-  const embedding = setup.embedding ?? localEmbedding;
+  const packs = setup.packsRoot ? packStore(setup.packsRoot, fetcher) : undefined;
+  const embedding = setup.embedding ?? localEmbedding(packs, setup.modelForConnection);
   const repositoryInformation = createRepositoryInformationModule({
     db, embedding,
     sessionOwner: session => identity.resolveRequester(session),
-    ...(setup.packsRoot && { packs: packStore(setup.packsRoot, fetcher) }),
+    ...(packs && { packs }),
     localGeneration(owner, id) {
       return repositoryAccess(id, owner) === 'valid' ? resolveRepository(id, owner)?.generation : undefined;
     },

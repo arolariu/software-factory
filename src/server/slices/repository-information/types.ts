@@ -16,19 +16,16 @@ export interface PassageBudget {
 }
 
 export interface PassageEncoder {
-  descriptor: EmbeddingModel['descriptor'];
+  descriptor: Readonly<InformationManifestDto['indexMetadata']['embedding']>;
   budget: PassageBudget;
-  encode: EmbeddingModel['embed'];
+  /** One file per call: dynamic quantization makes the batch part of the recipe. */
+  encode(texts: readonly string[], signal: AbortSignal): Promise<readonly Float32Array[]>;
 }
 
-export interface EmbeddingModel {
-  readonly descriptor: Readonly<InformationManifestDto['indexMetadata']['embedding']>;
-  readonly maxPassageTokens: number;
-  countPassageTokens(text: string): number;
-  /** One file per call: dynamic quantization makes the batch part of the recipe. */
-  embed(texts: readonly string[], signal: AbortSignal): Promise<readonly Float32Array[]>;
+export interface EmbeddingLease extends PassageEncoder {
   query(text: string, signal: AbortSignal): Promise<Float32Array>;
   similarity(a: Float32Array, b: Float32Array): number;
+  release(): Promise<void>;
 }
 
 export interface SourceObservation {
@@ -40,7 +37,9 @@ export interface InformationDeps {
   db: SQLite.Database;
   embedding: {
     descriptor: PassageEncoder['descriptor'];
-    open(signal: AbortSignal): Promise<PassageEncoder>;
+    pack?: EmbeddingRecipe;
+    forConnection?(id: string): InformationDeps['embedding'];
+    open(signal: AbortSignal): Promise<PassageEncoder & { release?(): Promise<void> }>;
     close?(): Promise<void>;
   };
   packs?: ReturnType<typeof packStore>;
@@ -90,7 +89,7 @@ export interface EmbeddingRecipe extends Pack {
   readonly passagePrefix: string;
   readonly maxTokens: number;
   readonly batch: number;
-  readonly notice: { bytes: number; sha256: string };
+  readonly notice: { bytes: number; sha256: string; copyright: string };
 }
 
 export interface Pack {

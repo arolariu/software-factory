@@ -256,7 +256,8 @@ passage and declaration vector counts. The manifest binds the model and
 revision, tokenizer, input recipe, pooling, normalization, quantization and
 asset digest. Matching dimensions alone do not permit reuse.
 Neither the weights nor the tokenizer live in Git, the database or a repository
-cache. They belong to the installed server under `dist/server/models/granite`.
+cache. The instance keeps approved files by SHA-256 under `packs/`, separate
+from the installed server. A repository cannot select a model or its source.
 Cancellation or model failure before publication leaves the previous Git
 head intact but does not revert the locally confirmed selection.
 

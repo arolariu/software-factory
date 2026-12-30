@@ -1,8 +1,37 @@
+import { locks } from 'node:worker_threads';
+import { onTestFinished } from 'vitest';
 import { sha256Hex } from '../../core/security/digest.js';
+import { createEmbeddingRuntime } from './embeddings.js';
+import { fixtureBytes, fixtureModel } from './fixture-model.test-helper.js';
 import type { EmbeddingBatch, PassageEncoder } from './types.js';
 
-// Valid int64 tensor shapes, but Granite's vocabulary ends at token 179999.
-export const invalidTokenBatch: EmbeddingBatch = { input_ids: [[180000]], attention_mask: [[1]] };
+// The weight-free Concat graph requires the same token and mask lengths.
+export const invalidTokenBatch: EmbeddingBatch = { input_ids: [[3, 4]], attention_mask: [[1]] };
+
+// Parallel Vitest isolates share one native library. Match the portal's one-encoder lifetime.
+export async function reserveCpu() {
+  const ready = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  const lock = locks.request('factory-test-onnx', () => {
+    ready.resolve();
+    return done.promise;
+  });
+  await ready.promise;
+  onTestFinished(async () => { done.resolve(); await lock; });
+}
+
+export async function cpuFixture() {
+  await reserveCpu();
+  const pack = fixtureModel('mean');
+  const runtime = createEmbeddingRuntime({
+    async lease(file) {
+      const bytes = Buffer.alloc(file.bytes);
+      fixtureBytes.get(file.name)!.copy(bytes);
+      return { bytes, release() {} };
+    },
+  });
+  return { descriptor: pack.descriptor, open: (signal: AbortSignal) => runtime.open(pack, signal), close: runtime.close };
+}
 
 export function syntheticEncoder(dimensions = 384): PassageEncoder {
   return {

@@ -54,9 +54,9 @@ status. The server sends the HTML shell only for page navigations.
 ## Linux container
 
 The [Containerfile](../Containerfile) builds the portal and server.
-The build fetches the [pinned IBM Granite files](../CONTRIBUTING.md#work-locally)
-separately over HTTPS. The final image checks the parser runtime and tests
-the installed offline encoder as the non-root user with networking disabled.
+The build needs no model files. The final image checks the parser runtime
+and tests the installed CPU encoder with a weight-free graph as the non-root
+user with networking disabled.
 The image build runs the full server and shared suite with two test workers
 to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
@@ -221,7 +221,7 @@ without one.
 | Apple Silicon | `aarch64-apple-darwin` | DMG | Keychain |
 
 Use the [native CI prerequisites](../.github/workflows/desktop-ci.yml) and
-[install the JS dependencies and prepare the model](../CONTRIBUTING.md#work-locally). Run
+[install the JS dependencies](../CONTRIBUTING.md#work-locally). Run
 `npm run desktop:dev` to develop, `npm run desktop:smoke -- <target>` to exercise
 the staged product and `npm run desktop:package` to build the current host's
 package under `src-tauri/target/desktop-package`. To specify the target and a new
@@ -392,24 +392,16 @@ comes back even after **Later**. An open page asks the server again every hour.
     install the release by hand over the app. Your data and the vault key are outside the app's
     folder, and the installer doesn't touch them.
 - **Web checkout.** **Show command** reveals the steps. Stop the server.
-  For the **first upgrade from a release without the encoder**, the old script
-  builds the new release in a clean worktree. It cannot see a model in your
-  checkout. In a separate checkout of the target release,
-  [prepare and verify its model](../CONTRIBUTING.md#work-locally) or obtain
-  the already prepared `granite` directory offline. Keep it outside the old
-  checkout. In the old checkout, give the update command its absolute path:
+  Run the update command with the new tag, for example:
 
   ```bash
-  SF_BUILD_MODEL_DIR="/path/to/prepared/.models/granite" bash scripts/update.sh v0.4.0
+  bash scripts/update.sh v0.4.0
   ```
 
-  On Windows use a drive-qualified path such as `C:/models/granite` in Git Bash.
-  The build verifies the exact files against the target release's pins. It
-  never downloads the model. The usual Git and npm access is still required.
-  For **later upgrades**, run `bash scripts/update.sh v0.4.0` with the new tag.
-  The script uses `.models/granite` or, only when absent, the installed
-  `dist/server/models/granite`. If the pins change or files are damaged,
-  supply the new verified directory explicitly as above.
+  The update uses Git and npm but does not download or copy model weights.
+  Before updating from a version that bundled Granite, you can keep a
+  separate copy of `dist/server/models/granite` for [offline seeding](#provision-language-packs-offline).
+  The new release checks the full inventory before accepting it.
 
   Restart the server after the update. The
   [script](../scripts/update.sh) refuses local changes, a tag that isn't on `origin` and a tag
@@ -550,7 +542,7 @@ changes. If either revision, the saved selection or the connection changes,
 or the review expires, recheck and review again.
 
 With nothing selected, there is no publication. For GitHub and Classic Git,
-review checks selected language files locally. Opening Settings, selecting
+review checks the required language and model files locally. Opening Settings, selecting
 groups and retrying a review never download them. Check the pack versions,
 delivery hosts, license status, bytes to reuse and download, and extra disk
 space. Allow another 64 MiB free. A first install can take a few minutes.
@@ -568,7 +560,8 @@ owner and active operation locally. Verified files stay available. **Retry revie
 again without repeating the operation. If a download fails, check outbound
 HTTPS to the hosts below or [provision offline](#provision-language-packs-offline).
 For a busy store, wait for active transfers. For a full store, check the
-64 MiB payload limit and free space. For verification or storage failures,
+1,088 MiB payload limit (including up to 64 MiB of language files) and free space.
+For verification or storage failures,
 stop the factory and check access to `packs/` in its data directory. Restore
 a known-good copy or move the damaged store aside and provision again.
 Do not edit files in place. Confirmed folder choices persist even on failure.
@@ -601,7 +594,10 @@ skipped count, not to the choices. Text and secret checks run after selection.
 A skipped file is not evidence. The parser does not execute
 the project. Code requires [verified language packs](adr/0046-verify-release-pinned-index-packs.md)
 in this factory's store. Markdown needs no language pack download.
-Publication requires the [offline encoder](architecture/README.md#offline-embedding).
+Even Markdown publication requires the [offline encoder](architecture/README.md#offline-embedding).
+The default is Granite 97M Multilingual R2. Review the model, version, costs
+and possible download hosts before confirming. The branch cannot select
+another model. There is no automatic download during extraction or inference.
 Markdown sections are split into exact byte ranges of at most 4,096 UTF-8
 bytes and 512 model tokens including special tokens. A split section counts
 once, with a vector for each passage. Declaration vectors use only sanitized
@@ -617,9 +613,8 @@ install or repair the current [Microsoft Visual C++ v14 Redistributable (x64)](h
 from Microsoft, then quit and restart the factory. The CPU encoder needs
 these system libraries even without a GPU. The factory neither bundles nor
 installs them. You don't need them for ordinary issue drafting.
-If the model is still unavailable, or on another platform, repair or
-reinstall the complete package, not just the weights.
-For a checkout, verify `npm run model:prepare`, rebuild, and restart the server.
+If the model is still unavailable, or on another platform, check the
+pack store and repair or reinstall the application and CPU libraries.
 Then review the folders and formats again and confirm a fresh operation.
 Rechecking status alone does not retry a write. Ordinary issue drafting
 does not open this encoder.
@@ -633,11 +628,11 @@ from the old revision. Review the new revisions before trying again.
 If the model fails during adoption, the command reports the failure.
 Recheck the index to review and verify the existing branch again.
 
-Allow about 124 MB per copy of the verified model plus the native runtime
-and working memory. Source builds keep both the prepared and installed
-copies. See [measured costs and limitations](architecture/README.md#offline-embedding).
-When rolling back, restore the complete matching application, libraries and
-model together. Do not point an old installation at a newer index to rewrite
+Allow about 124 MB for the default model plus the native runtime and working
+memory. Files shared across repositories use one copy in the data directory.
+See [measured costs and limitations](architecture/README.md#offline-embedding).
+When rolling back, restore the matching application, libraries and pack store
+together. Do not point an old installation at a newer index to rewrite
 it. Leave its Git history intact and use a compatible version to refresh it.
 
 The index reports explicit links and supported relative imports separately
@@ -706,7 +701,9 @@ object store and an isolated index, never the checkout or an upstream.
   contents in those groups at the reviewed revision.
   Version 4 verification needs no model. The adopted index stays **Out of date**
   until you approve a separate re-index to add vectors. Version 5 verification
-  requires a compatible installation that reproduces every vector byte.
+  requires the matching selected recipe and a compatible installation that
+  reproduces every vector byte. A trusted previous recipe, including the
+  former bundled Granite, requires an explicit re-index to change recipes.
   Even a one-bit difference blocks adoption. Check the branch for unexpected
   changes, then verify on the original installation or one with a compatible
   Factory version, model and CPU runtime. Different CPUs can produce different
@@ -724,6 +721,24 @@ object store and an isolated index, never the checkout or an upstream.
   Removing content from the latest index does not erase prior commits.
 
 ### Provision language packs offline
+
+The same command provisions a model, separately from language files. Use
+one [catalog ID](../src/server/slices/repository-information/model-catalog.ts):
+`granite` (default), `granite311`, `bekko8` or `bekko25`. Obtain only the
+five pinned files from the exact revision at `huggingface.co`, preserving
+the `onnx/` subdirectory. Downloads may redirect to `huggingface.co`,
+`cas-bridge.xethub.hf.co`, `cdn-lfs.hf.co` or `cdn-lfs-us-1.hf.co`.
+For Granite, use `node_modules/@huggingface/tokenizers/LICENSE` with one
+leading LF added as `LICENSE.txt`. For Bekko, use `scripts/licenses/MIT.txt`
+with LF endings and `<year> <copyright holders>` replaced by `hotchpotch`.
+The old prepared `granite` directory with its original `assets.json` is
+also accepted. Stop the factory and use absolute paths, for example:
+
+```sh
+node scripts/seed-language-packs.mjs /srv/factory/data /media/offline/granite granite
+```
+
+Seeding verifies and installs files. It does not switch the selected model.
 
 The parser runtime ships with the factory. Code grammars come from the MIT
 package `@vscode/tree-sitter-wasm` 0.3.1 on `cdn.jsdelivr.net`. Capture rules

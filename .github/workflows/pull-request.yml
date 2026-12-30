@@ -25,7 +25,6 @@ jobs:
             run: |
               npm run eval -- --dry
               npm run eval -- --smoke
-              npm run model:prepare -- --fetch
               # Keep the full-size Git publication and 64 MiB snapshot cases within their normal deadlines.
               TMPDIR=/dev/shm npm run coverage:server -- --maxWorkers=2
           - name: Portal tests
@@ -35,7 +34,6 @@ jobs:
             browser: true
             run: |
               npm run check
-              npm run model:prepare -- --fetch
               node scripts/verify-language-packs.mjs --offline
               npm run build
               node scripts/verify-parser-runtime.mjs dist --fixture

@@ -379,7 +379,7 @@ records the exact choices with the receipt before staging. Only those groups
 start checked on a later review of the same binding, ref and policy.
 
 `POST /api/connections/:id/repository-information/plan` takes the discovery
-fingerprint, action and selected positions. It checks language files locally. Each
+fingerprint, action and selected positions. It checks model and language files locally. Each
 review keeps one current pack plan, bound to the session, selection, action and encoder recipe.
 Starting another inspection of that review supersedes an earlier confirmation
 even while it checks local files. An observed change in access, repository
@@ -460,6 +460,12 @@ writing to Git. No search or ranking API is exposed.
 
 One lazy CPU session takes a single query or up to 64 passages from one
 file. Both use unprefixed text and at most 512 tokens including special tokens.
+The server selects a [release recipe](../../src/server/slices/repository-information/model-catalog.ts)
+for the connection, never from the information branch. A lease holds that recipe
+and its verified files until work drains. Up to eight opens can wait. A change
+of recipe disposes the old worker before loading the next. A locally trusted
+head on a known older recipe can be rebuilt only by explicit re-indexing;
+an untrusted version 5 must match the selected recipe for verification.
 The server uses one tokenizer for synchronous counting and for padding inputs.
 Markdown splits prefer word boundaries and recheck the actual token count.
 Version 5 chooses splits without trailing section whitespace so copies keep
@@ -477,13 +483,17 @@ An active batch finishes, but the server discards its result and sends no
 further batches for that call. Closing drains the queue before disposing of
 the encoder. If the worker exits, the next open starts a fresh session.
 
-The encoder returns 384 finite, L2-normalized float32 values from the
-first token of the attention-masked output. The [asset pins](../../src/server/slices/repository-information/model-assets.ts)
-and recipe identify the vector space, not just its dimensions.
+The encoder returns 384 finite, L2-normalized float32 values. The Granite
+97M default uses the first token. Granite 311M uses the first 384 of that
+token's 768 coordinates before normalization. Bekko A8M and A25M use the
+mean of unmasked tokens. The full recipe and file pins identify the vector
+space, not just its dimensions. See `evals/README.md` in the source tree
+for the independent nine-direction comparison with the English control.
 
-The [stager](../../scripts/stage-model.mjs) verifies the model before and
-after copying it. The seven files including the manifest and Apache-2.0 text
-total 123,576,866 bytes. The model is beside the server, not a browser asset.
+Builds ship the generic tokenizer and CPU runtime, not weights or vocabulary.
+The [store](../../src/server/slices/repository-information/packs.ts) verifies
+each file on installation and every open. The graph bytes are transferred
+directly to the worker, not reopened by path.
 The container and desktop [keep only the host's CPU runtime](../../scripts/prune-inference.mjs)
 and omit the browser distribution and Windows DirectML, DXCompiler and DXIL
 libraries. Before signing or compression, the installed ONNX Runtime binaries
@@ -493,9 +503,9 @@ cover the binding and companion libraries, not just the JavaScript version.
 Packaging and cold opens verify the files; the encoder worker also checks
 which libraries the operating system loaded. The desktop bundle places the
 adapter and worker beside the sidecar. [Build checks](../../scripts/smoke-embedding.mjs)
-run real local inference separately from server startup.
+run local inference on a weight-free graph separately from server startup.
 
-**Why IBM Granite Embedding 97M Multilingual R2?** On two frozen synthetic
+**Why IBM Granite Embedding 97M Multilingual R2?** In the original evaluation on two frozen synthetic
 sets of 81 queries each, nine for every English, French and Chinese query/target
 pair, the first-party quint8 graph recovered all targets in the first eight
 places. The English BGE-small control recovered 41 of 81 in each set. We ranked
@@ -512,7 +522,7 @@ declarations reduced section MRR by .0093. The five files total 123,564,497
 bytes. Windows x64 measurements including repeats peaked at 557,816 KiB RSS
 and 2,467 ms for a cold process to verify and load. These are not portability,
 mixed-batch or arbitrary repository quality guarantees. The
-[permanent controls](../../src/server/slices/repository-information/embedding-evaluation.test.ts)
+[permanent controls](../../src/server/slices/repository-information/evaluation.test-helper.ts)
 cover all six cross-language directions without shared query terms.
 
 #### Structural index capabilities
@@ -523,7 +533,7 @@ Before reading selected blobs, the [adapter](../../src/server/slices/repository-
 leases each required grammar and capture document from the verified pack
 store. It checks the grammar ABI and turns closed JSON mappings into fixed
 queries. Extraction runs offline, without builds, project plugins, repository
-code execution or inferred calls. Markdown requires no external assets.
+code execution or inferred calls. Markdown syntax needs no grammar pack.
 Records identify declarations by their original identifier byte span, not a body.
 File-scoped names use validated identifier components, not intervening text.
 If a scope is unrecognized, its declarations cannot become unqualified targets.

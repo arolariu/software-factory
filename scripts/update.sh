@@ -114,12 +114,6 @@ main() {
   (
     cd -- "$scratch/new" || exit 1
     npm ci --include=dev --ignore-scripts --strict-peer-deps || exit 1
-    if [[ -f scripts/prepare-model.mjs && -z ${SF_BUILD_MODEL_DIR+x} ]]; then
-      # An earlier updater installed only dist and node_modules, not the source cache.
-      local model="$repo/.models/granite"
-      if [[ ! -e $model && ! -L $model ]]; then model="$repo/dist/server/models/granite"; fi
-      npm run model:prepare -- --from "$model" || exit 1
-    fi
     npm run build || exit 1
     npm prune --omit=dev --offline --ignore-scripts --strict-peer-deps --no-audit --no-fund || exit 1
     node scripts/verify-parser-runtime.mjs dist

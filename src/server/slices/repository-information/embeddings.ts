@@ -1,55 +1,60 @@
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { isFloat32Array } from 'node:util/types';
 import { Worker } from 'node:worker_threads';
 import pLimit from 'p-limit';
-import { loadTokenizer, transformers } from './embedding-runtime.js';
-import { assetDigest, assets, graph, modelDirectory, verifyModelAssets } from './model-assets.js';
-import { runtime } from './native-runtime.js';
-import type { EmbeddingBatch, EmbeddingModel } from './types.js';
-
-const maxPassageTokens = 512;
-const batchSize = 16;
-export const descriptor = Object.freeze({
-  modelId: assets.model,
-  modelRevision: assets.revision,
-  tokenizerVersion: `transformers.js@${transformers}:${assets.files['tokenizer.json'].sha256}`,
-  dimensions: 384,
-  inputRecipe: `no-prefix:query-single:passage-file-batch${batchSize}:specials-included:max${maxPassageTokens}`,
-  pooling: 'cls',
-  normalization: 'l2',
-  quantization: `${graph}:onnxruntime-node@${runtime}:cpu`,
-  assetDigest,
-});
+import { tokenizerVersion } from './model-catalog.js';
+import type { packStore } from './packs.js';
+import type { EmbeddingBatch, EmbeddingLease, EmbeddingRecipe } from './types.js';
 
 function unavailable() {
   return Object.assign(new Error('MODEL_UNAVAILABLE'), { code: 'MODEL_UNAVAILABLE' });
 }
 
-// ONNX Runtime Node wraps a blocking native call in setImmediate. Only the worker runs it.
-async function startWorker() {
+function object(bytes: Buffer) {
+  const value: unknown = JSON.parse(bytes.toString());
+  if (!value || typeof value !== 'object') throw unavailable();
+  return value;
+}
+
+async function loadTokenizer(files: Map<string, Buffer>) {
+  const require = createRequire(import.meta.url);
+  const folder = dirname(require.resolve('@huggingface/tokenizers'));
+  const manifest = object(await readFile(join(folder, '../package.json')));
+  if (!('version' in manifest) || manifest.version !== tokenizerVersion) throw unavailable();
+  const { Tokenizer } = require('@huggingface/tokenizers') as {
+    Tokenizer: new (tokenizer: object, config: object) => {
+      encode(text: string, options: { add_special_tokens: true }): { ids: number[] };
+    };
+  };
+  const tokenizer = new Tokenizer(object(files.get('tokenizer.json')!), object(files.get('tokenizer_config.json')!));
+  return (text: string) => {
+    try { return tokenizer.encode(text, { add_special_tokens: true }).ids; }
+    catch { throw unavailable(); }
+  };
+}
+
+// Only the worker can run blocking native calls. Transfer the verified graph; never reopen a path.
+async function startWorker(recipe: EmbeddingRecipe, graph: Buffer) {
   const { entry, execArgv } = import.meta.url.endsWith('.ts')
     ? { entry: './inference-worker.ts', execArgv: ['--import', new URL('../../../../scripts/ts-loader.mjs', import.meta.url).href] }
     : { entry: './inference-worker.js', execArgv: [] };
   const worker = new Worker(new URL(entry, import.meta.url), {
-    env: {}, execArgv,
-    // Don't forward diagnostics or read the streams: reading refs a second port even when idle.
-    stdout: true, stderr: true,
+    env: {}, execArgv, workerData: { recipe, graph }, transferList: [graph.buffer as ArrayBuffer], stdout: true, stderr: true,
   });
   const stopped = new AbortController();
-  const stop = () => {
-    stopped.abort();
-    if (session?.worker === worker) session = undefined;
-  };
+  const stop = () => stopped.abort();
   worker.on('error', stop).on('exit', stop).on('messageerror', stop);
-
-  // The shared lane permits just one outstanding reply, including startup and disposal.
   async function exchange(request?: EmbeddingBatch | 'dispose') {
     worker.ref();
     const timeout = setTimeout(stop, 120_000);
     try {
+      stopped.signal.throwIfAborted();
       if (request) worker.postMessage(request);
       const [reply] = await once(worker, 'message', { signal: stopped.signal }) as [true | null | { data: unknown; dims: number[] }];
-      if (!reply) throw unavailable();
+      if (!reply || (typeof request === 'object') === (reply === true)) throw unavailable();
       return reply;
     } catch {
       stop();
@@ -62,49 +67,46 @@ async function startWorker() {
   }
   await exchange();
   async function dispose() {
-    await exchange('dispose');
-    await worker.terminate();
+    try { if (!stopped.signal.aborted) await exchange('dispose'); }
+    finally { await worker.terminate(); }
   }
-  return { worker, exchange, dispose };
+  return { exchange, dispose, stopped: stopped.signal };
 }
 
-async function load() {
-  await verifyModelAssets(modelDirectory);
-  const tokenizer = await loadTokenizer();
-  const { worker, exchange, dispose } = await startWorker();
-  return { model: createModel(tokenizer, exchange), worker, dispose };
-}
+type Session = Awaited<ReturnType<typeof startWorker>> & {
+  recipe: EmbeddingRecipe;
+  tokens: Awaited<ReturnType<typeof loadTokenizer>>;
+};
 
-type Exchange = Awaited<ReturnType<typeof startWorker>>['exchange'];
-
-async function encode(exchange: Exchange, batch: EmbeddingBatch, signal: AbortSignal) {
-  signal.throwIfAborted();
-  const reply = await exchange(batch);
+async function encode(session: Session, rows: number[][], signal: AbortSignal) {
+  const { recipe } = session;
+  const length = Math.max(...rows.map(row => row.length));
+  if (length > recipe.maxTokens) throw new Error('LIMIT_EXCEEDED');
+  const reply = await session.exchange({
+    input_ids: rows.map(row => Array.from({ length }, (_, i) => row[i] ?? recipe.pad)),
+    attention_mask: rows.map(row => Array.from({ length }, (_, i) => Number(i < row.length))),
+  });
   signal.throwIfAborted();
   if (reply === true) throw unavailable();
   const { data, dims } = reply;
-  const width = descriptor.dimensions;
-  if (!Array.isArray(dims) || dims.length !== 2 || dims[0] !== batch.input_ids.length || dims[1] !== width ||
-      !isFloat32Array(data) || data.length !== width * batch.input_ids.length) throw unavailable();
-  return batch.input_ids.map((_, i) => {
+  const width = recipe.descriptor.dimensions;
+  if (!Array.isArray(dims) || dims.length !== 2 || dims[0] !== rows.length || dims[1] !== width ||
+      !isFloat32Array(data) || data.length !== width * rows.length) throw unavailable();
+  return rows.map((_, i) => {
     const vector = data.slice(i * width, (i + 1) * width);
     if (!vector.every(Number.isFinite) || Math.abs(Math.hypot(...vector) - 1) > 1e-5) throw unavailable();
     return vector;
   });
 }
 
-// Opening, inference and disposal share a lane. Shutdown cannot release a running native session.
-const run = pLimit(1);
-let session: Awaited<ReturnType<typeof load>> | undefined;
-
-// Reject immediately while queued. Once started, keep the lane until the native call settles.
-async function enqueue<T>(signal: AbortSignal | undefined, task: () => Promise<T>) {
-  if (!signal) return run(task);
+// Reject queued work immediately, but keep the lane until a dispatched native call drains.
+async function enqueue<T>(lane: ReturnType<typeof pLimit>, signal: AbortSignal, task: () => Promise<T>) {
   signal.throwIfAborted();
+  if (lane.pendingCount >= 8) throw unavailable();
   const cancelled = Promise.withResolvers<never>();
   const abort = () => cancelled.reject(signal.reason);
   signal.addEventListener('abort', abort, { once: true });
-  const work = run(() => {
+  const work = lane(() => {
     signal.removeEventListener('abort', abort);
     signal.throwIfAborted();
     return task();
@@ -112,59 +114,101 @@ async function enqueue<T>(signal: AbortSignal | undefined, task: () => Promise<T
   return Promise.race([work, cancelled.promise]);
 }
 
-function createModel({ tokenizer, similarity }: Awaited<ReturnType<typeof loadTokenizer>>, exchange: Exchange): EmbeddingModel {
-  function countPassageTokens(text: string) {
-    if (session?.model !== model) throw unavailable();
-    try {
-      return tokenizer.encode(text).length;
-    } catch {
-      throw unavailable();
-    }
+function lease(session: Session, owner: AbortSignal, finish: () => void): EmbeddingLease {
+  const { recipe, tokens } = session;
+  const lane = pLimit(1);
+  const released = new AbortController();
+  const lifetime = AbortSignal.any([owner, released.signal]);
+  let cleanup: Promise<void> | undefined;
+  const abort = () => { void release(); };
+  function release() {
+    released.abort(unavailable());
+    owner.removeEventListener('abort', abort);
+    return cleanup ??= lane(finish);
   }
-  function tokenize(inputs: readonly string[]) {
-    if (session?.model !== model) throw unavailable();
-    const batches: EmbeddingBatch[] = [];
-    for (let i = 0; i < inputs.length; i += batchSize) {
-      let batch: EmbeddingBatch;
-      try {
-        batch = tokenizer(inputs.slice(i, i + batchSize), { padding: true, truncation: false, return_tensor: false });
-      } catch {
-        throw unavailable();
-      }
-      if (batch.input_ids.some(row => row.length > maxPassageTokens)) throw new Error('LIMIT_EXCEEDED');
-      batches.push({ input_ids: batch.input_ids, attention_mask: batch.attention_mask });
-    }
-    return batches;
+  owner.addEventListener('abort', abort, { once: true });
+  function countTokens(text: string) {
+    lifetime.throwIfAborted();
+    if (session.stopped.aborted) throw unavailable();
+    return tokens(recipe.passagePrefix + text).length;
   }
-  async function embed(texts: readonly string[], signal: AbortSignal) {
-    signal.throwIfAborted();
+  async function embed(texts: readonly string[], prefix: string, signal: AbortSignal) {
     if (texts.length > 64) throw new Error('LIMIT_EXCEEDED');
     const inputs = texts.slice();
-    return enqueue(signal, async () => {
+    const combined = AbortSignal.any([lifetime, signal]);
+    return enqueue(lane, combined, async () => {
       const vectors: Float32Array[] = [];
-      for (const batch of tokenize(inputs)) vectors.push(...await encode(exchange, batch, signal));
+      for (let i = 0; i < inputs.length; i += recipe.batch) {
+        const rows = inputs.slice(i, i + recipe.batch).map(text => tokens(prefix + text));
+        vectors.push(...await encode(session, rows, combined));
+      }
       return vectors;
     });
   }
-  const model: EmbeddingModel = {
-    descriptor, maxPassageTokens, countPassageTokens, embed, similarity,
-    query: async (text, signal) => (await embed([text], signal))[0]!,
+  return {
+    descriptor: recipe.descriptor, budget: { maxTokens: recipe.maxTokens, countTokens }, release,
+    encode: (texts, signal) => embed(texts, recipe.passagePrefix, signal),
+    query: async (text, signal) => (await embed([text], recipe.queryPrefix, signal))[0]!,
+    similarity: (a, b) => a.reduce((sum, value, i) => sum + value * b[i]!, 0) / (Math.hypot(...a) * Math.hypot(...b)),
   };
-  return model;
 }
 
-export function openLocalModel(signal?: AbortSignal): Promise<EmbeddingModel> {
-  return enqueue(signal, async () => {
-    session ??= await load().catch(() => { throw unavailable(); });
-    signal?.throwIfAborted();
-    return session.model;
-  });
-}
-
-export function closeLocalModel(): Promise<void> {
-  return run(async () => {
-    const active = session;
+export function createEmbeddingRuntime(store: Pick<ReturnType<typeof packStore>, 'lease'> | undefined) {
+  const lane = pLimit(1);
+  const stopped = new AbortController();
+  let session: Session | undefined;
+  async function dispose() {
+    const previous = session;
     session = undefined;
-    await active?.dispose().catch(() => { throw unavailable(); });
-  });
+    await previous?.dispose();
+  }
+  async function open(recipe: EmbeddingRecipe, signal: AbortSignal) {
+    const owner = AbortSignal.any([signal, stopped.signal]);
+    const issued = Promise.withResolvers<EmbeddingLease>();
+    const work = enqueue(lane, owner, async () => {
+      const pins: (() => void)[] = [];
+      const files = new Map<string, Buffer>();
+      try {
+        if (!store) throw unavailable();
+        if (session?.recipe !== recipe || session.stopped.aborted) await dispose();
+        for (const file of recipe.files) {
+          const { bytes, release } = await store.lease(file, owner, !session);
+          pins.push(release);
+          files.set(file.name, bytes);
+        }
+        owner.throwIfAborted();
+        if (!session) {
+          // Let native graph construction finish before allocating the tokenizer's vocabulary.
+          const worker = await startWorker(recipe, files.get(recipe.graph)!);
+          try {
+            owner.throwIfAborted();
+            session = { recipe, tokens: await loadTokenizer(files), ...worker };
+          } catch (error) {
+            await worker.dispose();
+            throw error;
+          }
+        }
+        files.clear();
+        owner.throwIfAborted();
+        const held = Promise.withResolvers<void>();
+        issued.resolve(lease(session, owner, () => {
+          for (const release of pins.splice(0)) release();
+          held.resolve();
+        }));
+        await held.promise;
+      } catch {
+        owner.throwIfAborted();
+        throw unavailable();
+      } finally {
+        for (const release of pins) release();
+      }
+    });
+    void work.catch(issued.reject);
+    return issued.promise;
+  }
+  function close() {
+    stopped.abort(unavailable());
+    return lane(dispose);
+  }
+  return { open, close };
 }

@@ -129,7 +129,8 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
         }
       }
     },
-    async discover(ctx: Binding & { reader: SourceReader }, signal: AbortSignal, page?: InformationPageDto): Promise<InformationDiscoveryDto> {
+    async discover(ctx: Binding & { reader: SourceReader; requiresModel?: boolean },
+      signal: AbortSignal, page?: InformationPageDto): Promise<InformationDiscoveryDto> {
       const review = page ? current(ctx, page.fingerprint) : await create(ctx, signal);
       const { groups, skipped, oversized } = review.inventory;
       const offset = page?.offset ?? 0;
@@ -144,7 +145,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
         ...(oversized.count > 0 && { oversized: { ...oversized } }),
         nextOffset: end < groups.length ? end : null, groups: groups.slice(offset, end).map(group => {
           const pack = review.inventory.catalog.find(pack => pack.id === group.format)!;
-          return { ...group, label: pack.label, requiresPack: pack.files.length > 0 };
+          return { ...group, label: pack.label, requiresPack: ctx.requiresModel || pack.files.length > 0 };
         }),
       };
     },

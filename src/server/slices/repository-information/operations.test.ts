@@ -1,5 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -7,7 +9,7 @@ import * as logger from '../../core/telemetry/logger.js';
 import { BeforeDispatchFailure, ProviderFailure } from '../artifacts/module.js';
 import { informationStatus } from '../../../shared/slices/repository-information/schemas.js';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
-import { createRepositoryInformationModule } from './module.js';
+import { createRepositoryInformationModule, localEmbedding } from './module.js';
 import { corpusV1, evaluationFixture, reviewAll } from './evaluation.test-helper.js';
 import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { collectInventory, IndexLimit, selectInventory } from './inventory.js';
@@ -19,8 +21,114 @@ import { githubPublication } from './github-publication.js';
 import { legacySchemaText } from './legacy.js';
 import { v2SchemaText, v3SchemaText } from './historical.js';
 import { policyVersion as currentPolicy } from './policy.js';
+import { defaultRecipe, selectedRecipe } from './model-catalog.js';
+import { packStore } from './packs.js';
+import { fixtureModel, fixtureBytes } from './fixture-model.test-helper.js';
 
 vi.setConfig({ testTimeout: 300_000 });
+
+it('requires reviewed model bytes even for Markdown and releases the lease on a failed file', async () => {
+  const { service, owner, connectionId: id, deps, state, index } = await evaluationFixture(new Map([['home.md', 'Text']]));
+  const root = await mkdtemp(join(tmpdir(), 'model-'));
+  const recipe = fixtureModel('cls');
+  const request = vi.fn(async (url: string | URL | Request) =>
+    new Response(new Uint8Array(fixtureBytes.get(recipe.files.find(file => file.url === url)!.name)!)));
+  const encoder = syntheticEncoder(2);
+  encoder.descriptor = recipe.descriptor;
+  const release = vi.fn();
+  const open = vi.fn(async () => ({ ...encoder, release }));
+  const { languagePacks } = await import('./catalog.js');
+  deps.packs = packStore(root, request, [...languagePacks, recipe]);
+  deps.embedding = { descriptor: recipe.descriptor, pack: recipe, open };
+  try {
+    const page = await service.discover(owner, id, new AbortController().signal);
+    expect(page.groups[0]!.requiresPack).toBe(true);
+    expect((await index()).reason).toBe('PACK_MISSING');
+    const selection = { action: 'index' as const, discovery: page.fingerprint, selected: [0] };
+    const view = await service.plan(owner, id, selection);
+    if ('reason' in view) throw new Error(view.reason);
+    expect(view.files.map(file => file.name)).toContain('onnx/model.onnx');
+    expect(request).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    vi.spyOn(encoder, 'encode').mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+    expect(await service.start(owner, id, { ...selection, requestId: 'approved', expectedHead: null, expectedSource: page.source,
+      generation: page.generation, planDigest: view.digest })).toMatchObject({ reason: 'MODEL_UNAVAILABLE' });
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(release).toHaveBeenCalledOnce();
+    expect(state.writes).toBe(0);
+    expect((await index()).state).toBe('current');
+    expect(state.writes).toBe(1);
+    state.head = 'c'.repeat(40);
+    const adopt = { ...await reviewAll(service, owner, id), action: 'adopt' as const };
+    const plan = await service.plan(owner, id, adopt);
+    if ('reason' in plan) throw new Error(plan.reason);
+    expect(plan.files.every(file => file.installed)).toBe(true);
+    expect((await service.start(owner, id, { ...adopt, requestId: 'adopt', expectedHead: state.head, expectedSource: page.source,
+      generation: page.generation, planDigest: plan.digest })).state).toBe('current');
+    expect(state.writes).toBe(1);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(release).toHaveBeenCalledTimes(3);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('requires a matching cold v5 recipe but permits an explicit local rebuild without old vectors', async () => {
+  const original = syntheticEncoder();
+  original.descriptor = defaultRecipe.descriptor;
+  const { deps, index, state, service, owner, connectionId: id } =
+    await evaluationFixture(new Map([['guide.md', 'a']]), syntheticEmbedding(original));
+  expect((await index()).state).toBe('current');
+  const head = state.head;
+  const next = syntheticEncoder();
+  next.descriptor = selectedRecipe('bekko25').descriptor;
+  const encode = vi.spyOn(next, 'encode');
+  deps.embedding = syntheticEmbedding(next);
+  expect((await service.status(owner, id)).state).toBe('stale');
+  state.head = 'c'.repeat(40);
+  expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');
+  expect(state.writes).toBe(1);
+  expect(encode).not.toHaveBeenCalled();
+  state.head = head;
+  expect((await index()).state).toBe('current');
+  expect(encode).toHaveBeenCalledOnce();
+  expect(state.writes).toBe(2);
+  expect(validateSnapshot(state.tree).manifest.indexMetadata.embedding).toEqual(next.descriptor);
+});
+
+it('retires model consent when a connection changes recipe before the transfer', async () => {
+  const { service, owner, deps, state, connectionId: id } = await evaluationFixture(new Map([['guide.md', 'a']]));
+  const root = await mkdtemp(join(tmpdir(), 'approval-'));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const request = vi.fn<typeof fetch>();
+  deps.packs = packStore(root, request);
+  let selected = 'bekko8';
+  deps.embedding = localEmbedding(deps.packs, () => selected);
+  const selection = { ...await reviewAll(service, owner, id), action: 'index' as const };
+  const plan = await service.plan(owner, id, selection);
+  if ('reason' in plan) throw new Error(plan.reason);
+  expect(plan.packs.some(pack => pack.id === selected)).toBe(true);
+  const { generation, source } = await service.status(owner, id);
+  const command = { ...selection, requestId: 'old', planDigest: plan.digest, generation, expectedHead: null, expectedSource: source! };
+  selected = 'granite311';
+  await expect(service.start(owner, id, command)).rejects.toThrow('ACTION_UNAVAILABLE');
+  selected = 'bekko8';
+  await expect(service.start(owner, id, command)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(state.writes).toBe(0);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('revokes a staged publication if the selected recipe changes at the dispatch boundary', async () => {
+  const { deps, owner, state, connectionId: id, index } = await evaluationFixture(new Map([['guide.md', 'a']]));
+  const { git } = await deps.access(owner, id);
+  const write = git.write.bind(git);
+  vi.spyOn(git, 'write').mockImplementationOnce((...args) => {
+    const other = syntheticEncoder();
+    other.descriptor = selectedRecipe('bekko25').descriptor;
+    deps.embedding = syntheticEmbedding(other);
+    return write(...args);
+  });
+  expect((await index()).reason).toBe('PACK_REVIEW_CHANGED');
+  expect(state.writes).toBe(0);
+});
 
 it('verifies cold v4 bytes without an encoder or write, then upgrades only on separate approval', async () => {
   const texts = new Map([['home.md', '![**bold**](hidden) [empty](empty.md)\n' + 'word '.repeat(830)], ['empty.md', ' ']]);
@@ -36,6 +144,9 @@ it('verifies cold v4 bytes without an encoder or write, then upgrades only on se
   expect(sha256Hex(tree.get('records/0000.json')!)).toBe('cb7a4ffc0fc96f619a2ab00de7d8094d251e5d4d21a87a663b5dffd2e9ca99f6');
   state.tree = new Map(tree);
   state.head = 'a'.repeat(40);
+  const offline = createRepositoryInformationModule({ ...deps, embedding: localEmbedding(deps.packs) });
+  const review = await reviewAll(offline, owner, id);
+  expect(await offline.plan(owner, id, { ...review, action: 'adopt' })).toMatchObject({ files: [], missingBytes: 0 });
   const adopt = async (requestId: string) => {
     const selection = { ...await reviewAll(service, owner, id), action: 'adopt' as const };
     const plan = await service.plan(owner, id, selection);
@@ -55,6 +166,23 @@ it('verifies cold v4 bytes without an encoder or write, then upgrades only on se
   expect(state.writes).toBe(1);
   expect(validateSnapshot(state.tree).manifest).toMatchObject({ schemaVersion: 5,
     indexMetadata: { embedding: deps.embedding.descriptor, prunedReferences: [0, 1] } });
+});
+
+it('offers only a guarded rebuild to the original owner of a pre-pack v5 Granite head', async () => {
+  const old = syntheticEncoder();
+  old.descriptor = { ...defaultRecipe.descriptor,
+    tokenizerVersion: 'transformers.js@4.3.2:4f2842d568e2724370aec203652a42ac783c7937f8347a1a2cc7506d71f1582f',
+    inputRecipe: 'no-prefix:query-single:passage-file-batch16:specials-included:max512',
+    quantization: 'model_quint8_avx2:onnxruntime-node@1.30.0:cpu',
+    assetDigest: 'fbdac4c1249bd587500f4b6c953c1ffa6e93bb60846fd00682ab562cf403e8d6' };
+  const { service, owner, deps, connectionId: id, index, state } =
+    await evaluationFixture(new Map([['guide.md', 'old']]), syntheticEmbedding(old));
+  expect((await index()).state).toBe('current');
+  deps.embedding = localEmbedding(deps.packs);
+  expect((await service.status(owner, id)).state).toBe('stale');
+  state.head = 'e'.repeat(40);
+  expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');
+  expect(state.writes).toBe(1);
 });
 
 it('invalidates an approved language plan before opening a different recipe at equal dimensions', async () => {

@@ -69,31 +69,20 @@ describe('tooling scripts', () => {
     while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
   });
 
-  it('stages only verified Granite files and carries the model and native notices', async () => {
+  it('stages pinned model and CPU notices without creating a model directory', async () => {
     const root = mkdtempSync(join(tmpdir(), 'sf-model-'));
     tempDirs.push(root);
-    const script = pathToFileURL(resolve(repoRoot, 'scripts/stage-model.mjs')).href;
-    const { stageModel } = await import(script) as {
-      stageModel: (source: string, destination: string) => Promise<void>;
-    };
-    const cache = join(repoRoot, '.models/granite');
-    const staged = join(root, 'models/granite');
-    const next = join(root, 'second/granite');
-    await stageModel(cache, staged);
-    const inventory = (folder: string) => readdirSync(folder, { recursive: true, encoding: 'utf8' }).sort();
-    expect(inventory(staged)).toEqual(inventory(cache));
-    const notice = readFileSync(join(root, 'models/NOTICE.txt'), 'utf8');
+    execFileSync(process.execPath, [join(repoRoot, 'scripts/inference-notices.mjs'), root]);
+    expect(readdirSync(root)).toEqual(['INFERENCE-NOTICES.txt']);
+    const notice = readFileSync(join(root, 'INFERENCE-NOTICES.txt'), 'utf8');
     expect(notice).toContain('IBM');
     expect(notice).toContain('ibm-granite/granite-embedding-97m-multilingual-r2');
     expect(notice).toContain('Microsoft Corporation');
     expect(notice).toContain('Permission is hereby granted');
-    writeFileSync(join(staged, 'untrusted.json'), '{}');
-    await expect(stageModel(staged, next)).rejects.toThrow();
-    expect(existsSync(next)).toBe(false);
-    rmSync(join(staged, 'untrusted.json'));
-    writeFileSync(join(staged, 'LICENSE.txt'), 'modified');
-    await expect(stageModel(staged, next)).rejects.toThrow();
-    expect(existsSync(next)).toBe(false);
+    expect(notice).toContain('granite-embedding-311m');
+    expect(notice).toContain('bekko-embedding-v1-a8m');
+    expect(notice).toContain('bekko-embedding-v1-a25m');
+    expect(notice).toContain('Copyright (c) hotchpotch');
   });
 
   it('verifies both CPU binaries before pruning other platforms, the GPU stack and browser binaries', async () => {
@@ -838,42 +827,40 @@ describe('desktop server bundle', () => {
   });
 
   it('ships the inference worker without a compiler or loading it on startup', async () => {
-    install({ typescript: ['@typescript/old'], '@typescript/old': [], '@huggingface/transformers': [], unused: [] });
+    install({ typescript: ['@typescript/old'], '@typescript/old': [], 'onnxruntime-node': [], '@huggingface/tokenizers': [], unused: [] });
     const input = join(root, 'desktop-sidecar.js');
     const encoder = join(root, 'inference-worker.js');
     writeFileSync(input, 'console.log("idle");');
-    writeFileSync(encoder, 'import runtime from "@huggingface/transformers"; console.log(runtime());');
+    writeFileSync(encoder, 'import runtime from "onnxruntime-node"; import "@huggingface/tokenizers"; console.log(runtime());');
     const loaded = await bundleDesktopServer({ input, workers: [encoder], outDir, sql });
     keepOnlyPackages(nodeModules, loaded);
-    expect(installed()).toEqual(['@huggingface/transformers']);
+    expect(installed()).toEqual(['@huggingface/tokenizers', 'onnxruntime-node']);
     expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('idle\n');
-    expect(run(process.execPath, [join(outDir, 'inference-worker.js')])).toBe('@huggingface/transformers\n');
+    expect(run(process.execPath, [join(outDir, 'inference-worker.js')])).toBe('onnxruntime-node\n');
   });
 
   it('runs the offline JS encoder and its bundled desktop worker, but rejects a damaged package', async () => {
-    const fixture = mkdtempSync(join(repoRoot, '.models', 'package test '));
+    mkdirSync(join(repoRoot, '.tsbuildinfo'), { recursive: true });
+    const fixture = mkdtempSync(join(repoRoot, '.tsbuildinfo', 'package test '));
     try {
-      const script = pathToFileURL(resolve(repoRoot, 'scripts/stage-model.mjs')).href;
-      const { stageModel } = await import(script) as { stageModel: (source: string, destination: string) => Promise<void> };
       const modules = join(fixture, 'node_modules');
       for (const name of [nativeTarget, 'onnxruntime-node/dist', 'onnxruntime-node/package.json',
-        '@huggingface/transformers/package.json', '@huggingface/transformers/dist/transformers.node.mjs']) {
+        '@huggingface/tokenizers']) {
         cpSync(join(repoRoot, 'node_modules', name), join(modules, name), { recursive: true });
       }
       mkdirSync(join(modules, 'onnxruntime-web/dist'), { recursive: true });
       await pruneInference(modules);
       const server = join(fixture, 'dist/server');
-      const model = join(server, 'models/granite');
-      await stageModel(join(repoRoot, '.models/granite'), model);
       const js = join(server, 'slices/repository-information');
       const bundled = join(server, 'core/composition');
       mkdirSync(js, { recursive: true });
-      for (const name of ['embeddings', 'inference-worker', 'embedding-runtime', 'model-assets', 'native-runtime']) {
+      execFileSync(process.execPath, [join(repoRoot, 'scripts/inference-notices.mjs'), server]);
+      for (const name of ['embeddings', 'inference-worker', 'embedding-runtime', 'model-catalog', 'native-runtime']) {
         const ts = readFileSync(join(repoRoot, `src/server/slices/repository-information/${name}.ts`), 'utf8');
         writeFileSync(join(js, `${name}.js`), stripTypeScriptTypes(ts));
       }
       const input = join(js, 'desktop-sidecar.js');
-      writeFileSync(input, 'import { descriptor } from "./embeddings.js"; console.log(descriptor.dimensions);');
+      writeFileSync(input, 'import { defaultRecipe } from "./model-catalog.js"; console.log(defaultRecipe.descriptor.dimensions);');
       await bundleDesktopServer({ input, workers: [join(js, 'inference-worker.js'), join(js, 'embeddings.js')], outDir: bundled, sql });
       const smoke = (folder: string, stage = repoRoot, args: string[] = []) => execFileSync(process.execPath,
         [...args, join(repoRoot, 'scripts/smoke-embedding.mjs'), join(folder, 'embeddings.js'), stage], { stdio: 'pipe', timeout: 45_000 });
@@ -887,9 +874,13 @@ describe('desktop server bundle', () => {
       writeFileSync(worker, `await fetch('data:text/plain,fixture');\n${source}`);
       expect(() => smoke(js)).toThrow();
       writeFileSync(worker, source);
-      writeFileSync(join(js, 'embeddings.js'), 'import "@huggingface/transformers";\n', { flag: 'a' });
+      writeFileSync(join(js, 'embeddings.js'), 'import "onnxruntime-node";\n', { flag: 'a' });
       expect(() => smoke(js)).toThrow(); // Importing the server must not initialize native dependencies.
-      writeFileSync(join(model, 'config.json'), '{}');
+      mkdirSync(join(server, 'models'));
+      writeFileSync(join(server, 'models', 'unexpected.onnx'), 'weights');
+      expect(() => smoke(bundled)).toThrow();
+      rmSync(join(server, 'models'), { recursive: true });
+      writeFileSync(join(modules, nativeTarget, binding), 'damaged');
       expect(() => smoke(bundled)).toThrow();
       expect(run(process.execPath, [join(bundled, 'desktop-sidecar.js')])).toBe('384\n');
     } finally {

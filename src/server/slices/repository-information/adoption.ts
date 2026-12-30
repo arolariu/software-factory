@@ -2,9 +2,19 @@ import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { collectInventory, groupId, selectionDigest, selectInventory } from './inventory.js';
 import { checkLegacyHead, legacySchemaText } from './legacy.js';
 import { checkHistoricalHead, v2SchemaText, v3SchemaText } from './historical.js';
+import { defaultRecipe, recipes } from './model-catalog.js';
 import { structuralSchemaText, validateStructure } from './shards.js';
 import { buildSnapshot, compatible, reproduceStructure, validateSnapshot } from './snapshot.js';
 import type { BuildResult, PassageEncoder, SnapshotTree, SourcePin } from './types.js';
+
+// The former bundled encoder is recognized only for a locally trusted, explicit rebuild.
+const previousGranite = {
+  ...defaultRecipe.descriptor,
+  tokenizerVersion: 'transformers.js@4.3.2:4f2842d568e2724370aec203652a42ac783c7937f8347a1a2cc7506d71f1582f',
+  inputRecipe: 'no-prefix:query-single:passage-file-batch16:specials-included:max512',
+  quantization: 'model_quint8_avx2:onnxruntime-node@1.30.0:cpu',
+  assetDigest: 'fbdac4c1249bd587500f4b6c953c1ffa6e93bb60846fd00682ab562cf403e8d6',
+};
 
 function readHead(tree: SnapshotTree, trusted: boolean) {
   const schema = tree.get('schema.json');
@@ -28,7 +38,9 @@ export function inspectTree(tree: SnapshotTree, pin: SourcePin, author: string, 
     manifest.lastIndexedBy.name !== author) throw new Error('FOREIGN_BRANCH');
   const supported = prior ?? structure;
   if (supported && !compatible(supported.manifest, descriptor)) {
-    if (trusted && compatible(supported.manifest, descriptor, 'rebuild')) return { manifest, prior: null };
+    if (trusted && (compatible(supported.manifest, descriptor, 'rebuild') ||
+      compatible(supported.manifest, previousGranite, 'rebuild') ||
+      recipes.some(recipe => compatible(supported.manifest, recipe.descriptor, 'rebuild')))) return { manifest, prior: null };
     throw new Error('INCOMPATIBLE');
   }
   return { manifest, prior, structure };

@@ -3,8 +3,8 @@ import { runtime } from './native-runtime.js';
 import type { EmbeddingRecipe } from './types.js';
 
 export const tokenizerVersion = '0.2.0';
-const processing = { tokenizer: tokenizerVersion, onnx: runtime, batch: 16, maxTokens: 512,
-  intraOpNumThreads: 2, interOpNumThreads: 1, normalization: 'l2', passagePrefix: '' } as const;
+export const processing = Object.freeze({ tokenizer: tokenizerVersion, onnx: runtime, batch: 16, maxTokens: 512,
+  intraOpNumThreads: 2, interOpNumThreads: 1, normalization: 'l2', passagePrefix: '' } as const);
 const apache = { bytes: 11358, sha256: 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30' };
 const mit = { bytes: 1062, sha256: 'f87bf79dbeaee9d114a85516816c606f3647729c67563c523209156ec1c31eab' };
 const bekkoTokenizer = {
@@ -14,7 +14,7 @@ const bekkoTokenizer = {
 };
 
 // License texts are release notices, not files offered by the upstream snapshots.
-function recipe(id: string, label: string, recipe: {
+function recipe(id: string, label: string, copyright: string, recipe: {
   model: string; revision: string; license: 'apache-2.0' | 'mit'; graph: string; pooling: 'cls' | 'mean';
   hidden: number; dimensions: number; queryPrefix: string; pad: number; files: Record<string, typeof apache>;
 }): EmbeddingRecipe {
@@ -31,10 +31,10 @@ function recipe(id: string, label: string, recipe: {
     quantization: `${graph}:onnxruntime-node@${runtime}:cpu`, assetDigest: hash('sha256', JSON.stringify(recipe.files)),
   });
   return Object.freeze({ id, label, version: 1, descriptor, graph, hidden, pooling, pad, queryPrefix,
-    passagePrefix, maxTokens, batch, files: Object.freeze(files), notice: Object.freeze(notice!) });
+    passagePrefix, maxTokens, batch, files: Object.freeze(files), notice: Object.freeze({ ...notice!, copyright }) });
 }
 
-export const defaultRecipe = recipe('granite', 'Granite 97M Multilingual R2', {
+export const defaultRecipe = recipe('granite', 'Granite 97M Multilingual R2', 'IBM', {
   model: 'ibm-granite/granite-embedding-97m-multilingual-r2', revision: 'd0638e6c9b1f30388df3fd3187951b547c422883',
   license: 'apache-2.0', graph: 'onnx/model_quint8_avx2.onnx', pooling: 'cls', hidden: 384, dimensions: 384,
   queryPrefix: '', pad: 179935,
@@ -50,7 +50,7 @@ export const defaultRecipe = recipe('granite', 'Granite 97M Multilingual R2', {
 
 export const recipes = Object.freeze([
   defaultRecipe,
-  recipe('granite311', 'Granite 311M Multilingual R2', {
+  recipe('granite311', 'Granite 311M Multilingual R2', 'IBM', {
     model: 'ibm-granite/granite-embedding-311m-multilingual-r2', revision: '44399559930365213510b1ee2eb15ded83374f0e',
     license: 'apache-2.0', graph: 'onnx/model_quint8_avx2.onnx', pooling: 'cls', hidden: 768, dimensions: 384,
     queryPrefix: '', pad: 0,
@@ -63,7 +63,7 @@ export const recipes = Object.freeze([
       'onnx/model_quint8_avx2.onnx': { bytes: 313421909, sha256: 'f1fdd44e7e1ac51f12ab7957c7bd092e064d596c288513bf9d326842f669edee' },
     },
   }),
-  recipe('bekko8', 'Bekko A8M', {
+  recipe('bekko8', 'Bekko A8M', 'hotchpotch', {
     model: 'hotchpotch/bekko-embedding-v1-a8m', revision: 'c721113d59a1d91b447450324f51c4b3332c924a',
     license: 'mit', graph: 'onnx/model.onnx', pooling: 'mean', hidden: 384, dimensions: 384,
     queryPrefix: '', pad: 0,
@@ -74,7 +74,7 @@ export const recipes = Object.freeze([
       'onnx/model.onnx': { bytes: 130099079, sha256: '96d8cc6199e96357b21b2fb12f6d7ffd2d4abc7b182fe94b5468fbd6dc819af7' },
     },
   }),
-  recipe('bekko25', 'Bekko A25M', {
+  recipe('bekko25', 'Bekko A25M', 'hotchpotch', {
     model: 'hotchpotch/bekko-embedding-v1-a25m', revision: '44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c',
     license: 'mit', graph: 'onnx/model.onnx', pooling: 'mean', hidden: 384, dimensions: 384,
     queryPrefix: '', pad: 0,

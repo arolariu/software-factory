@@ -1,90 +1,98 @@
 import { on } from 'node:events';
-import { basename, dirname, sep } from 'node:path';
+import { isFloat32Array } from 'node:util/types';
 import type { MessagePort } from 'node:worker_threads';
-import { graph, modelDirectory } from './model-assets.js';
+import { processing } from './model-catalog.js';
 import { runtime, verifyInstalledNative, verifyLoadedNative } from './native-runtime.js';
-import type { EmbeddingBatch, EmbeddingModel } from './types.js';
+import type { EmbeddingBatch, EmbeddingRecipe } from './types.js';
 
-export const transformers = '4.3.2';
-
-// The upstream declarations include browser-only APIs. Describe just the CPU recipe.
-interface Tokenizer {
-  encode(text: string): number[];
-  (texts: readonly string[], options: { padding: true; truncation: false; return_tensor: false }): EmbeddingBatch;
+// The package declarations also require browser-only WebGL and ImageData globals.
+interface TensorInfo { isTensor: boolean; type: string; shape: (number | string)[] }
+interface CpuSession {
+  inputNames: string[];
+  outputNames: string[];
+  inputMetadata: TensorInfo[];
+  outputMetadata: TensorInfo[];
+  run(feeds: Record<string, unknown>): Promise<Record<string, { type: string; data: unknown; dims: number[] }>>;
+  release(): Promise<void>;
 }
 
-interface Encoder {
-  (inputs: { input_ids: unknown; attention_mask: unknown }): Promise<{
-    last_hidden_state: { slice(rows: null, token: 0): { normalize(p: 2, dim: -1): { data: unknown; dims: number[] } } };
-  }>;
-  dispose(): Promise<void>;
+function check(valid: boolean): asserts valid {
+  if (!valid) throw new Error('MODEL_UNAVAILABLE');
 }
 
-async function localTransformers() {
-  const folder = await verifyInstalledNative();
-  const name = '@huggingface/transformers';
-  const library = await import(name) as {
-    env: {
-      version: string; backends: { onnx: { versions: { node: string } } };
-      allowRemoteModels: boolean; useFSCache: boolean; localModelPath: string; logLevel: number;
-    };
-    LogLevel: { NONE: number };
-    AutoTokenizer: { from_pretrained(model: string, options: { local_files_only: true }): Promise<Tokenizer> };
-    AutoModel: { from_pretrained(model: string, options: {
-      model_file_name: string; device: 'cpu'; local_files_only: true;
-      session_options: { intraOpNumThreads: number; interOpNumThreads: number; executionProviders: ['cpu'] };
-    }): Promise<Encoder> };
-    Tensor: new (type: 'int64', data: BigInt64Array, dims: number[]) => unknown;
-    cos_sim: EmbeddingModel['similarity'];
-  };
-  const { env, LogLevel } = library;
-  if (env.version !== transformers || env.backends.onnx.versions.node !== runtime) throw new Error('MODEL_UNAVAILABLE');
-  env.allowRemoteModels = false;
-  env.useFSCache = false;
-  env.localModelPath = dirname(modelDirectory) + sep;
-  env.logLevel = LogLevel.NONE;
-  return { library, folder };
+function checkGraph(session: CpuSession, hidden: number) {
+  const { inputNames, outputNames, inputMetadata, outputMetadata } = session;
+  check(inputNames.length === 2 && inputNames[0] === 'input_ids' && inputNames[1] === 'attention_mask' &&
+    outputNames.length === 1 && outputNames[0] === 'last_hidden_state');
+  check(inputMetadata.length === 2 && inputMetadata.every(input =>
+    input.isTensor && input.type === 'int64' && input.shape.length === 2));
+  const output = outputMetadata[0]!;
+  check(output.isTensor && output.type === 'float32' && output.shape.length === 3 &&
+    (typeof output.shape[2] === 'string' || output.shape[2] === hidden));
 }
 
-export async function loadTokenizer() {
-  const { library: { AutoTokenizer, cos_sim } } = await localTransformers();
-  const tokenizer = await AutoTokenizer.from_pretrained(basename(modelDirectory), { local_files_only: true });
-  return { tokenizer, similarity: cos_sim };
-}
-
-async function loadEncoder() {
-  const { library: { AutoModel, Tensor }, folder } = await localTransformers();
-  await verifyLoadedNative(folder);
-  const model = await AutoModel.from_pretrained(basename(modelDirectory), {
-    model_file_name: graph, device: 'cpu', local_files_only: true,
-    session_options: { intraOpNumThreads: 2, interOpNumThreads: 1, executionProviders: ['cpu'] },
-  });
-  function tensor(rows: number[][]) {
-    return new Tensor('int64', BigInt64Array.from(rows.flat(), BigInt), [rows.length, rows[0]!.length]);
+export function pool(recipe: EmbeddingRecipe, mask: number[][], data: unknown, dims: readonly number[]) {
+  const { hidden, descriptor: { dimensions }, pooling } = recipe;
+  const rows = mask.length, length = mask[0]!.length;
+  check(dims.length === 3 && dims[0] === rows && dims[1] === length && dims[2] === hidden && hidden >= dimensions);
+  check(isFloat32Array(data) && data.length === rows * length * hidden && data.every(Number.isFinite));
+  const output = new Float32Array(rows * dimensions);
+  for (const [row, tokens] of mask.entries()) {
+    check(tokens.length === length && tokens[0] === 1);
+    const sum = new Float64Array(dimensions);
+    const count = pooling === 'cls' ? 1 : tokens.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < (pooling === 'cls' ? 1 : length); i++) {
+      if (!tokens[i]) continue;
+      const offset = (row * length + i) * hidden;
+      for (let j = 0; j < dimensions; j++) sum[j] = sum[j]! + data[offset + j]!;
+    }
+    const projected = Float32Array.from(sum, n => n / count);
+    const norm = Math.hypot(...projected);
+    check(Number.isFinite(norm) && norm > 0);
+    output.set(projected.map(n => n / norm), row * dimensions);
   }
-  async function infer({ input_ids, attention_mask }: EmbeddingBatch) {
-    const output = await model({ input_ids: tensor(input_ids), attention_mask: tensor(attention_mask) });
-    const { data, dims } = output.last_hidden_state.slice(null, 0).normalize(2, -1);
-    return { data, dims };
-  }
-  return { infer, dispose: () => model.dispose() };
+  return { data: output, dims: [rows, dimensions] };
 }
 
-export async function serveEncoder(port: MessagePort) {
+async function run(port: MessagePort, recipe: EmbeddingRecipe, session: CpuSession,
+  tensor: (rows: number[][]) => unknown) {
+  checkGraph(session, recipe.hidden);
+  port.postMessage(true);
+  for await (const [request] of on(port, 'message', { close: ['close'] })) {
+    if (request === 'dispose') break;
+    const { input_ids, attention_mask }: EmbeddingBatch = request;
+    const output = await session.run({ input_ids: tensor(input_ids), attention_mask: tensor(attention_mask) });
+    const state = output['last_hidden_state']!;
+    check(state.type === 'float32');
+    port.postMessage(pool(recipe, attention_mask, state.data, state.dims));
+  }
+}
+
+export async function serveEncoder(port: MessagePort, input: { recipe: EmbeddingRecipe; graph: Uint8Array }) {
   try {
-    const encoder = await loadEncoder();
+    const folder = await verifyInstalledNative();
+    const name = 'onnxruntime-node';
+    const { Tensor, InferenceSession, env } = await import(name) as {
+      Tensor: new (type: 'int64', data: BigInt64Array, dims: number[]) => unknown;
+      InferenceSession: { create(bytes: Uint8Array, options: object): Promise<CpuSession> };
+      env: { versions: { node: string } };
+    };
+    check(env.versions.node === runtime);
+    await verifyLoadedNative(folder);
+    const { intraOpNumThreads, interOpNumThreads } = processing;
+    const session = await InferenceSession.create(input.graph, {
+      executionProviders: ['cpu'], intraOpNumThreads, interOpNumThreads, logSeverityLevel: 4,
+    });
+    input.graph = new Uint8Array();
     try {
-      port.postMessage(true);
-      for await (const [request] of on(port, 'message', { close: ['close'] })) {
-        if (request === 'dispose') break;
-        port.postMessage(await encoder.infer(request));
-      }
+      await run(port, input.recipe, session, rows =>
+        new Tensor('int64', BigInt64Array.from(rows.flat(), BigInt), [rows.length, rows[0]!.length]));
     } finally {
-      await encoder.dispose();
+      await session.release();
     }
     port.postMessage(true);
   } catch {
-    // Native diagnostics can contain inputs. Only the failure marker crosses the port.
+    // Never forward native diagnostics or inputs to the server.
     port.postMessage(null);
   } finally {
     port.close();

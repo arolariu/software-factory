@@ -43,6 +43,11 @@ function advance(job: Job, phase: Progress['phase']) {
   job.phase = phase;
 }
 
+function selectionFor(deps: InformationDeps, id: string) {
+  const embedding = deps.embedding.forConnection?.(id) ?? deps.embedding;
+  return { embedding, requiresModel: !!embedding.pack, recipe: sha256Hex(canonicalJson(embedding.descriptor)) };
+}
+
 function createObserver(deps: InformationDeps, retry: { clear(id: string): void }, reviews: ReturnType<typeof discoveryCache>) {
   return async (owner: Requester, id: string, signal = AbortSignal.timeout(30_000), session?: string) => {
     try {
@@ -63,7 +68,7 @@ function createObserver(deps: InformationDeps, retry: { clear(id: string): void 
       const head = await git.head();
       const source = { ref: pin.ref, commit: pin.commit };
       const ctx = { ...pinned, head, source, id, owner, reviews, packs: deps.packs, session: deps.sessionOwner && session,
-        embedding: deps.embedding, recipe: sha256Hex(canonicalJson(deps.embedding.descriptor)) };
+        ...selectionFor(deps, id) };
       reviews.retire(owner, id, { fresh: ctx });
       return ctx;
     } catch (error) {
@@ -224,14 +229,17 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
   }
   advance(job, 'embedding');
   const encoder = await ctx.embedding.open(signal);
-  check();
-  if (sha256Hex(canonicalJson(encoder.descriptor)) !== ctx.recipe) throw new Error('MODEL_UNAVAILABLE');
-  if (action === 'adopt') {
-    if (!prior) throw new Error('INCOMPATIBLE');
-    await rebuildImported(prior, { ...input, encoder }, signal, check);
-    return { verifiedDigest: treeDigest(previous) };
-  }
-  const result = await buildSnapshot({ ...input, encoder }, signal);
+  let result;
+  try {
+    check();
+    if (sha256Hex(canonicalJson(encoder.descriptor)) !== ctx.recipe) throw new Error('MODEL_UNAVAILABLE');
+    if (action === 'adopt') {
+      if (!prior) throw new Error('INCOMPATIBLE');
+      await rebuildImported(prior, { ...input, encoder }, signal, check);
+      return { verifiedDigest: treeDigest(previous) };
+    }
+    result = await buildSnapshot({ ...input, encoder }, signal);
+  } finally { await encoder.release?.(); }
   signal.throwIfAborted();
   const old = new Set(prior?.manifest.indexMetadata.shards.map(shard => shard.digest));
   const { counts, shards } = result.manifest.indexMetadata;
@@ -287,14 +295,26 @@ function retryBuffer() {
   };
 }
 
-async function localPlan(ctx: { packs?: InformationDeps['packs'] }, reviewed: Pick<Reviewed, 'inventory'>, selection: InformationSelectionDto) {
+async function localPlan(ctx: { packs?: InformationDeps['packs'] }, reviewed: Pick<Reviewed, 'inventory'>,
+  selection: InformationSelectionDto, model?: InformationDeps['embedding']['pack']) {
   if (!ctx.packs) return { reason: 'PACK_MISSING' } as const;
   try {
     const inventory = selectInventory(reviewed.inventory, selection.selected);
-    return await ctx.packs.plan(inventory.packs);
+    return await ctx.packs.plan(model ? [...inventory.packs, model] : inventory.packs);
   } catch (error) {
     if (error instanceof IndexLimit) return { reason: 'LIMIT_EXCEEDED', limit: error.limit } as const;
     return { reason: packFailure(error) };
+  }
+}
+
+async function planModel(store: Store, ctx: Context, action: InformationSelectionDto['action']) {
+  if (!ctx.embedding.pack || !ctx.head) return ctx.embedding.pack;
+  // Inspect the pinned head before authorizing any transfer, never select a model from it.
+  try {
+    const { structure } = await previousSnapshot(store, ctx, action);
+    return action === 'adopt' && structure ? undefined : ctx.embedding.pack;
+  } catch {
+    throw new ApiFailure('ACTION_UNAVAILABLE');
   }
 }
 
@@ -321,7 +341,9 @@ async function checkPacks(job: Job, command: InformationCommandDto, reviewed: Re
     check();
     reviewed.check();
   });
-  const live = await localPlan(job.context, reviewed, command);
+  const model = job.context.embedding.pack;
+  const live = await localPlan(job.context, reviewed, command,
+    model && approved.packs.some(pack => pack.id === model.id) ? model : undefined);
   if ('reason' in live) throw new Error(live.reason);
   const expected = { ...approved, digest: live.digest, files: approved.files.map(file => ({ ...file, installed: true })),
     missingBytes: 0, storageBytes: 0 };
@@ -336,7 +358,8 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
   function check() {
     job.controller.signal.throwIfAborted();
     requireBinding(deps, ctx);
-    if (store.pending(ctx.key)?.sequence !== row.sequence || scopeOf(store, ctx).digest !== row.scopeDigest) {
+    if (store.pending(ctx.key)?.sequence !== row.sequence || scopeOf(store, ctx).digest !== row.scopeDigest ||
+      selectionFor(deps, ctx.id).recipe !== ctx.recipe) {
       throw new Error('PACK_REVIEW_CHANGED');
     }
   }
@@ -463,7 +486,7 @@ export function operations(deps: InformationDeps, store: Store) {
     const reviewed = reviews.reviewed(ctx, selection);
     requireAction(store, ctx, selection.action, reviewed);
     const issue = reviewed.inspect(ticket);
-    const view = await localPlan(ctx, reviewed, selection);
+    const view = await localPlan(ctx, reviewed, selection, await planModel(store, ctx, selection.action));
     const fresh = await observe(owner, id, undefined, session);
     requireBinding(deps, fresh);
     requireAction(store, fresh, selection.action, reviewed);
@@ -525,7 +548,7 @@ export function operations(deps: InformationDeps, store: Store) {
     return { ...baseStatus(ctx, job), source: null, head: null };
   }
   function installedOnly(owner: Requester, id: string, command: InformationCommandDto, session?: string) {
-    if (command.planDigest) return;
+    if (command.planDigest || deps.embedding.pack) return;
     const local = reviews.localFiles(owner, id, deps.sessionOwner && session, command);
     if (!local || store.previous(id, local.generation, command.requestId)) return;
     requireBinding(deps, { owner, id, generation: local.generation, session: deps.sessionOwner && session, reviews });
@@ -534,10 +557,11 @@ export function operations(deps: InformationDeps, store: Store) {
       plan: 'reason' in view || !view.missingBytes ? view : { reason: 'PACK_MISSING' as const },
     }));
   }
-  async function preflight(ctx: Context, reviewed: Reviewed, command: InformationCommandDto, digest: string) {
-    const approved = reviewed.consume(digest);
-    const view = await localPlan(ctx, reviewed, command);
+  async function preflight(ctx: Context, reviewed: Reviewed, command: InformationCommandDto) {
+    const approved = command.planDigest && reviewed.consume(command.planDigest);
+    const view = await localPlan(ctx, reviewed, command, await planModel(store, ctx, command.action));
     if ('reason' in view) return view;
+    if (!approved) return view.missingBytes ? { reason: 'PACK_MISSING' as const } : view;
     if (approved.digest !== view.digest) throw new ApiFailure('ACTION_UNAVAILABLE');
     return approved;
   }
@@ -559,8 +583,7 @@ export function operations(deps: InformationDeps, store: Store) {
   async function start(owner: Requester, id: string, command: InformationCommandDto, session?: string): Promise<InformationStatusDto> {
     const startedIn = epoch;
     // A digestless inspection only hashes local release files. Check live authority and both refs after it.
-    const local = installedOnly(owner, id, command, session);
-    const inspected = local && await local;
+    const inspected = await installedOnly(owner, id, command, session);
     let ctx = await observe(owner, id, undefined, session);
     if (startedIn !== epoch) return { ...baseStatus(ctx), reason: 'CANCELLED' };
     requireBinding(deps, ctx);
@@ -569,8 +592,8 @@ export function operations(deps: InformationDeps, store: Store) {
     requireMatch(ctx, command);
     const reviewed = reviews.reviewed(ctx, command);
     let approved = inspected?.plan;
-    if (command.planDigest) {
-      approved = await preflight(ctx, reviewed, command, command.planDigest);
+    if (command.planDigest || ctx.requiresModel) {
+      approved = await preflight(ctx, reviewed, command);
       ctx = await observe(owner, id, undefined, session);
       requireBinding(deps, ctx);
       requireMatch(ctx, command);

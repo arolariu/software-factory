@@ -10,8 +10,7 @@ import { connectedFixture } from '../../slices/repo-connectors/local-git/fixture
 import { createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { createConfiguredPortal } from './portal.js';
 import { legacySchemaText } from '../../slices/repository-information/legacy.js';
-import { invalidTokenBatch, syntheticEmbedding, syntheticEncoder } from '../../slices/repository-information/encoder.test-helper.js';
-import { localEmbedding } from '../../slices/repository-information/module.js';
+import { cpuFixture, invalidTokenBatch, syntheticEmbedding, syntheticEncoder } from '../../slices/repository-information/encoder.test-helper.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -50,6 +49,7 @@ it('reports the declaration token limit without publishing partial vectors on ei
 });
 
 it.each(['classic', 'github'] as const)('does not dispatch after cancellation or a failed native batch on %s', async connector => {
+  const localEmbedding = await cpuFixture();
   const embedding = { ...localEmbedding };
   const pair = await pairedRepositories(new Map([['README.md', '# First']]), embedding);
   const { module, id, owner, costs, head, index, review } = pair[connector];

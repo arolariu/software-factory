@@ -60,7 +60,6 @@ jobs:
       - run: npm install --global npm@12.2.3
       - run: npm ci --ignore-scripts --strict-peer-deps
       - run: npm exec -- playwright install --with-deps chromium
-      - run: npm run model:prepare -- --fetch
       - run: npm run coverage
 
   package:
@@ -123,7 +122,7 @@ jobs:
         run: bash scripts/desktop-test-macos-keyring.sh
       - name: Build native package
         run: |
-          bash scripts/package-desktop-sidecar.sh --fetch-model \
+          bash scripts/package-desktop-sidecar.sh \
             "${{ matrix.target }}" \
             "$RUNNER_TEMP/desktop-package"
       - name: Test unpacked parser, offline encoder and sidecar lifecycle
