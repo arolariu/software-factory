@@ -294,17 +294,20 @@ The server has a private [pack store](../../src/server/slices/repository-informa
 under `packs/` in the instance data directory. No portal command uses it yet.
 A review is valid for five minutes in its issuing store. Its public fields
 and digest are not a source of URLs or repository authority. The caller must
-separately check the owner's approval and repository binding. The store checks
-the catalog and current files again before acquisition. Only another approved
-transfer already in flight can supply overlapping files without a new review.
+separately check the owner's approval and repository binding. The store rechecks
+each caller's review and current files when its turn starts. Overlapping plans
+can share a transfer by pinned digest, never another caller's approval. Cancellation
+stops a download only when no other caller needs it.
 
 [Downloads](../../src/server/slices/repository-information/pack-download.ts)
 use only the exact HTTPS paths in [ADR 0046](../adr/0046-verify-release-pinned-index-packs.md),
 without credentials or redirects. Hosts can observe the requester and asset
-choice. One writer admits up to eight jobs with eight waiters each and a
-two-minute deadline including queue time. The store allows 64 MiB of payload
-and requires another 64 MiB free. A grammar is at most 8 MiB and rules at most
-16 KiB. No automatic eviction. Offline seeds must contain exactly the selected
+choice. One writer admits up to eight plans with eight waiters each and a
+two-minute deadline including queue time. Shared download buffers are capped
+at 64 MiB in total. The store allows 64 MiB of payload and requires another
+64 MiB free. A grammar is at most 8 MiB and rules at most 16 KiB. There is no
+automatic eviction. Explicit removal of an idle file remains available over
+the cap, with the same path and link checks. Offline seeds must contain exactly the selected
 files under their catalog names. The store rejects links, verifies lengths and
 SHA-256 before publishing a batch by directory rename, and checks the bytes
 again on every lease. First use after restart clears interrupted staging.

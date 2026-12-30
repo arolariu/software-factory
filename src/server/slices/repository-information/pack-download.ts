@@ -103,7 +103,6 @@ export async function inventory(root: string, pins: ReadonlyMap<string, PackFile
       paths.set(key, path);
     }
   }
-  if (bytes > maxPackStorageBytes) throw new Error('PACK_FULL');
   return { paths, bytes };
 }
 
@@ -118,7 +117,7 @@ function checkResponse(response: Response, file: PackFile) {
   return response.body.getReader();
 }
 
-async function download(file: PackFile, path: string, fetcher: typeof fetch, signal: AbortSignal) {
+export async function download(file: PackFile, fetcher: typeof fetch, signal: AbortSignal) {
   const response = await fetcher(file.url, {
     signal, credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
     headers: { 'accept-encoding': 'identity' },
@@ -127,24 +126,21 @@ async function download(file: PackFile, path: string, fetcher: typeof fetch, sig
   const stop = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener('abort', stop, { once: true });
   try {
-    signal.throwIfAborted();
-    await directory(dirname(path));
-    const output = await open(path, 'wx', 0o600);
-    try {
-      let received = 0;
-      const digest = createHash('sha256');
-      for (;;) {
-        signal.throwIfAborted();
-        const { done, value } = await reader.read();
-        signal.throwIfAborted();
-        if (done) break;
-        received += value.byteLength;
-        requireValid(received <= file.bytes);
-        digest.update(value);
-        await output.writeFile(value);
-      }
-      requireValid(received === file.bytes && digest.digest('hex') === file.sha256);
-    } finally { await output.close(); }
+    const output = Buffer.alloc(file.bytes);
+    const digest = createHash('sha256');
+    let received = 0;
+    for (;;) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) break;
+      requireValid(received + value.byteLength <= file.bytes);
+      output.set(value, received);
+      received += value.byteLength;
+      digest.update(value);
+    }
+    requireValid(received === file.bytes && digest.digest('hex') === file.sha256);
+    return output;
   } finally {
     signal.removeEventListener('abort', stop);
     stop();
@@ -162,7 +158,7 @@ async function exact(folder: string, expected: string[]) {
 }
 
 /** Only a complete verified batch becomes visible, via a single same-volume rename. */
-export async function publishBatch(root: string, input: { fetcher: typeof fetch } | { source: string },
+export async function publishBatch(root: string, input: { acquire(file: PackFile): Promise<Buffer> } | { source: string },
   files: readonly PackFile[], current: Awaited<ReturnType<typeof inventory>>, signal: AbortSignal) {
   const missing = files.filter(file => !current.paths.has(file.sha256));
   if ('source' in input) {
@@ -181,12 +177,10 @@ export async function publishBatch(root: string, input: { fetcher: typeof fetch 
     for (const file of missing) {
       signal.throwIfAborted();
       const path = join(stage, file.sha256);
-      if ('fetcher' in input) await download(file, path, input.fetcher, signal);
-      else {
-        const data = await verified(join(input.source, file.name), file, signal);
-        await directory(stage);
-        await writeFile(path, data, { flag: 'wx', mode: 0o600, signal });
-      }
+      const data = 'acquire' in input ? await input.acquire(file) : await verified(join(input.source, file.name), file, signal);
+      signal.throwIfAborted();
+      await directory(stage);
+      await writeFile(path, data, { flag: 'wx', mode: 0o600, signal });
     }
     await exact(stage, missing.map(file => file.sha256));
     for (const file of files) {

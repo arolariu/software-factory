@@ -4,22 +4,22 @@ import { maxPackStorageBytes } from '../../../shared/slices/repository-informati
 import type { PackPlanDto } from '../../../shared/slices/repository-information/schemas.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { languagePacks } from './catalog.js';
-import { checkPin, inventory, prepareStorage, publishBatch, verified } from './pack-download.js';
+import { checkPin, download, inventory, prepareStorage, publishBatch, verified } from './pack-download.js';
 import type { Pack, PackFile } from './types.js';
 
 interface Review {
   packs: Pack[];
+  missing: PackFile[];
   digest: string;
-  key: string;
   display: string;
   expires: number;
 }
 
 interface Transfer {
   controller: AbortController;
-  started: boolean;
   waiters: number;
-  done: Promise<void>;
+  bytes: number;
+  result?: Promise<Buffer>;
 }
 
 function catalog(release: readonly Pack[]) {
@@ -80,45 +80,93 @@ async function inspect(packs: readonly Pack[], current: Awaited<ReturnType<typeo
   return { view, files: [...unique.values()] };
 }
 
-function wait(job: Transfer, signal: AbortSignal) {
-  job.waiters++;
-  return new Promise<void>((resolve, reject) => {
-    function cancel() {
-      job.waiters--;
-      if (job.waiters === 0) job.controller.abort(signal.reason);
-      if (job.waiters > 0 || !job.started) reject(signal.reason);
+/** Register interest before queuing, but only the writer can start a download. */
+function transfers(fetcher: typeof fetch) {
+  const pending = new Map<string, Transfer>();
+  let active: Transfer | undefined;
+  function start(file: PackFile, transfer: Transfer, deadline: AbortSignal) {
+    let held = 0;
+    for (const item of pending.values()) if (item.result) held += item.bytes;
+    if (held + file.bytes > maxPackStorageBytes) throw new Error('PACK_FULL');
+    return download(file, fetcher, AbortSignal.any([transfer.controller.signal, deadline]));
+  }
+
+  return (files: readonly PackFile[], signal: AbortSignal, deadline: AbortSignal) => {
+    const claims = new Map<string, Transfer>();
+    for (const { sha256, bytes } of files) {
+      const item = pending.get(sha256) ?? { controller: new AbortController(), waiters: 0, bytes };
+      item.waiters++;
+      pending.set(sha256, item);
+      claims.set(sha256, item);
     }
-    signal.addEventListener('abort', cancel, { once: true });
-    void job.done.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
-  });
+    return {
+      async acquire(file: PackFile) {
+        signal.throwIfAborted();
+        active = claims.get(file.sha256)!;
+        try {
+          active.result ??= start(file, active, deadline);
+          return await active.result;
+        } finally { active = undefined; }
+      },
+      release() {
+        let interest: 'shared' | 'last' | undefined;
+        for (const [key, item] of claims) {
+          if (item === active) interest = item.waiters > 1 ? 'shared' : 'last';
+          if (--item.waiters) continue;
+          pending.delete(key);
+          if (signal.aborted) item.controller.abort(signal.reason);
+        }
+        claims.clear();
+        return interest;
+      },
+    };
+  };
 }
 
-/** One writer per instance. Only the last waiter may interrupt a shared transfer. */
-function transfers() {
-  const jobs = new Map<string | symbol, Transfer>();
+/** Limit admission by plan, but dispatch and recheck every waiter's own approval. */
+function writer(fetcher: typeof fetch) {
+  const claim = transfers(fetcher);
+  const jobs = new Map<string | symbol, number>();
   let tail = Promise.resolve();
+  let writing: Promise<void>;
   return {
     busy: () => jobs.size > 0,
-    run(key: string | symbol, signal: AbortSignal, work: (signal: AbortSignal) => Promise<void>) {
+    run(review: Review | undefined, signal: AbortSignal,
+      work: (signal: AbortSignal, files: ReturnType<typeof claim>) => Promise<void>) {
       signal.throwIfAborted();
-      const active = jobs.get(key);
-      if (active) {
-        if (active.waiters >= 8 || active.controller.signal.aborted) throw new Error('PACK_BUSY');
-        return wait(active, signal);
-      }
-      if (jobs.size >= 8) throw new Error('PACK_BUSY');
-      const controller = new AbortController();
-      const bounded = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
+      const key = review?.digest ?? Symbol();
+      const count = jobs.get(key) ?? 0;
+      if (count >= 8 || (!count && jobs.size >= 8)) throw new Error('PACK_BUSY');
+      jobs.set(key, count + 1);
+      const deadline = AbortSignal.timeout(120_000);
+      const bounded = AbortSignal.any([signal, deadline]);
+      const files = claim(review?.missing ?? [], bounded, deadline);
+      let started = false;
       const done = tail.then(async () => {
         bounded.throwIfAborted();
-        job.started = true;
-        await work(bounded);
+        started = true;
+        writing = work(bounded, files);
+        await writing;
         bounded.throwIfAborted();
-      }).finally(() => { jobs.delete(key); });
+      }).finally(() => {
+        files.release();
+        const remaining = jobs.get(key)! - 1;
+        if (remaining) jobs.set(key, remaining);
+        else jobs.delete(key);
+      });
       tail = done.catch(() => {});
-      const job = { controller, started: false, waiters: 0, done };
-      jobs.set(key, job);
-      return wait(job, signal);
+      return new Promise<void>((resolve, reject) => {
+        function cancel() {
+          const interest = files.release();
+          // A queued waiter can inherit the last claim on the writer's active stream.
+          if (!started && interest === 'last') {
+            const cancelled = () => reject(bounded.reason);
+            void writing.then(cancelled, cancelled);
+          } else if (!started || interest === 'shared') reject(bounded.reason);
+        }
+        bounded.addEventListener('abort', cancel, { once: true });
+        void done.then(resolve, reject).finally(() => bounded.removeEventListener('abort', cancel));
+      });
     },
   };
 }
@@ -134,25 +182,27 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
   const authority = catalog(release);
   const reviews = new WeakMap<PackPlanDto, Review>();
   const live = new Map<string, number>();
-  const queue = transfers();
+  const queue = writer(fetcher);
   const acquired = new Map<string, number>();
   let sequence = 0;
   let ready: Promise<void> | undefined;
   let removing = false;
 
-  async function scan() {
+  async function scan(mode: 'read' | 'remove' = 'read') {
     await (ready ??= prepareStorage(root).catch(error => {
       ready = undefined;
       throw error;
     }));
-    return inventory(root, authority.pins);
+    const current = await inventory(root, authority.pins);
+    if (mode !== 'remove' && current.bytes > maxPackStorageBytes) throw new Error('PACK_FULL');
+    return current;
   }
 
   async function plan(input: readonly Pack[]): Promise<PackPlanDto> {
     const packs = authority.select(input);
     const { view, files } = await inspect(packs, await scan());
-    const key = files.map((file, i) => `${file.sha256}:${view.files[i]!.installed}`).sort().join(',');
-    reviews.set(view, { packs, digest: view.digest, key, display: canonicalJson(view), expires: Date.now() + 300_000 });
+    const missing = files.filter((_, i) => !view.files[i]!.installed);
+    reviews.set(view, { packs, missing, digest: view.digest, display: canonicalJson(view), expires: Date.now() + 300_000 });
     return view;
   }
 
@@ -162,12 +212,12 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
     if (removing) throw new Error('PACK_BUSY');
     const joined = sequence;
     try {
-      await queue.run(review.key, signal, async bounded => {
+      await queue.run(review, signal, async (bounded, files) => {
         const current = await scan();
         const checked = await inspect(review.packs, current, bounded, key => (acquired.get(key) ?? 0) > joined);
         requireApproval(review, view);
         if (checked.view.digest !== review.digest) throw new Error('PACK_REVIEW_CHANGED');
-        await publishBatch(root, { fetcher }, checked.files, current, bounded);
+        await publishBatch(root, files, checked.files, current, bounded);
         for (const { sha256 } of checked.files) {
           if (!current.paths.has(sha256)) acquired.set(sha256, ++sequence);
         }
@@ -178,7 +228,7 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
   async function seed(input: readonly Pack[], source: string, signal: AbortSignal) {
     if (removing) throw new Error('PACK_BUSY');
     const packs = authority.select(input);
-    await queue.run(Symbol(), signal, async bounded => {
+    await queue.run(undefined, signal, async bounded => {
       const current = await scan();
       const { files } = await inspect(packs, current, bounded);
       await publishBatch(root, { source }, files, current, bounded);
@@ -215,7 +265,7 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
     if (queue.busy() || removing || live.has(key)) throw new Error('PACK_BUSY');
     removing = true;
     try {
-      const { paths } = await scan();
+      const { paths } = await scan('remove');
       const path = paths.get(key);
       if (!path) return;
       await unlink(path);

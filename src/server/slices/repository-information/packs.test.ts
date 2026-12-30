@@ -107,6 +107,36 @@ it('installs once for concurrent waiters and verifies again on use', async () =>
   expect(request).toHaveBeenCalledTimes(1);
 });
 
+it.each(['cancelled', 'expired', 'valid'])('rechecks each queued approval when the first is %s', async mode => {
+  const started = Promise.withResolvers<void>(), response = Promise.withResolvers<Response>();
+  const { store, request } = fixture(async url => {
+    if (url !== shared.url) return new Response('defg');
+    started.resolve();
+    return response.promise;
+  });
+  const now = Date.now(), clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    const old = await store.plan([otherPack]);
+    clock.mockReturnValue(now + 299_999);
+    const fresh = await store.plan([otherPack]);
+    const blocker = store.install(await store.plan([firstPack]), signal);
+    await started.promise;
+    const controller = new AbortController();
+    const first = store.install(mode === 'expired' ? old : fresh, controller.signal);
+    const next = store.install(mode === 'expired' ? fresh : old, signal);
+    const results = Promise.allSettled([first, next]);
+    if (mode === 'cancelled') controller.abort();
+    clock.mockReturnValue(now + 300_001);
+    response.resolve(new Response('abc'));
+    await blocker;
+    const stale = { status: 'rejected', reason: new Error('PACK_REVIEW_CHANGED') };
+    const valid = { status: 'fulfilled', value: undefined };
+    const cancelled = { status: 'rejected', reason: controller.signal.reason };
+    expect(await results).toEqual(mode === 'cancelled' ? [cancelled, stale] : mode === 'expired' ? [stale, valid] : [valid, stale]);
+    expect(request).toHaveBeenCalledTimes(mode === 'cancelled' ? 1 : 2);
+  } finally { clock.mockRestore(); }
+});
+
 it('does not download a removed or damaged file, or any other file in the same stale review', async () => {
   const { store, source, installed, request } = fixture();
   writeFileSync(join(source, shared.name), 'abc');
@@ -310,6 +340,86 @@ it('shares a transfer across overlapping approvals without sending a second requ
   expect((await store.plan(release)).missingBytes).toBe(0);
 });
 
+it.each(['smaller', 'larger'])('keeps only the shared download when the %s plan cancels', async which => {
+  const smaller = which === 'smaller';
+  const started = Promise.withResolvers<void>(), response = Promise.withResolvers<Response>();
+  let initial = true;
+  const { store, request } = fixture(async (url, init) => {
+    if (url !== shared.url) return new Response('defg');
+    if (!initial) return new Response('abc');
+    initial = false;
+    init!.signal!.addEventListener('abort', () => response.reject(init!.signal!.reason), { once: true });
+    started.resolve();
+    return response.promise;
+  });
+  const small = await store.plan([firstPack]), large = await store.plan(release);
+  const controller = new AbortController();
+  const cancelled = store.install(smaller ? small : large, controller.signal);
+  await started.promise;
+  const survivor = store.install(smaller ? large : small, signal);
+  controller.abort();
+  await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+  response.resolve(new Response('abc'));
+  await survivor;
+  expect(request.mock.calls.map(([url]) => url)).toEqual(smaller ? [shared.url, second.url] : [shared.url]);
+  expect((await store.plan(release)).missingBytes).toBe(smaller ? 0 : 4);
+});
+
+it('cleans staging when the last overlapping waiter cancels a shared stream', async () => {
+  const reading = Promise.withResolvers<void>();
+  const { store, request, root } = fixture(async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(Buffer.from('a')); },
+    pull() { reading.resolve(); },
+  })));
+  const small = await store.plan([firstPack]), large = await store.plan(release);
+  const first = new AbortController(), last = new AbortController();
+  const work = store.install(small, first.signal);
+  await reading.promise;
+  const other = store.install(large, last.signal);
+  first.abort();
+  await expect(work).rejects.toMatchObject({ name: 'AbortError' });
+  last.abort();
+  await expect(other).rejects.toMatchObject({ name: 'AbortError' });
+  expect(readdirSync(root)).toEqual([]);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('shares verified staged bytes without publishing them if an unshared download fails', async () => {
+  const started = Promise.withResolvers<void>(), response = Promise.withResolvers<Response>();
+  const { store, request } = fixture(async url => {
+    if (url === shared.url) return new Response('abc');
+    started.resolve();
+    return response.promise;
+  });
+  const large = await store.plan(release), small = await store.plan([firstPack]);
+  const first = store.install(large, signal);
+  await started.promise;
+  const other = store.install(small, signal);
+  await expect(store.lease(shared)).rejects.toThrow('PACK_MISSING');
+  response.resolve(new Response('bad!'));
+  await expect(first).rejects.toThrow('INVALID_PACK');
+  await other;
+  expect(request.mock.calls.map(([url]) => url)).toEqual([shared.url, second.url]);
+  expect((await store.plan(release)).missingBytes).toBe(4);
+});
+
+it('shares a failed transfer without retrying or publishing an incomplete set', async () => {
+  const started = Promise.withResolvers<void>(), response = Promise.withResolvers<void>();
+  const { store, request, root } = fixture(async () => {
+    started.resolve();
+    await response.promise;
+    return new Response('bad');
+  });
+  const small = await store.plan([firstPack]), large = await store.plan(release);
+  const first = store.install(small, signal);
+  await started.promise;
+  const other = store.install(large, signal);
+  response.resolve();
+  await Promise.all([first, other].map(work => expect(work).rejects.toThrow('INVALID_PACK')));
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(readdirSync(root)).toEqual([]);
+});
+
 it('rejects an old review even if another installation could reduce the transfer', async () => {
   const { store, request } = fixture();
   const waiting = await store.plan(release);
@@ -375,8 +485,8 @@ it('rejects ambiguous catalog identities and duplicate pack choices', async () =
   expect(() => packStore(root, request, [{ ...firstPack, files }])).toThrow('INVALID_PACK');
 });
 
-it('bounds the proposed payload and refuses an oversized on-disk cache before downloading', async () => {
-  const { store, root, installed, request } = fixture();
+it('bounds the proposed payload and permits explicit removal from an oversized on-disk cache', async () => {
+  const { store, root, source, installed, request } = fixture();
   const files = Array.from({ length: 9 }, (_, i) => {
     const name = `tree-sitter-fixture-${i}.wasm`;
     return { name, source: '@vscode/tree-sitter-wasm', revision: '0.3.1', license: 'MIT',
@@ -389,6 +499,14 @@ it('bounds the proposed payload and refuses an oversized on-disk cache before do
   await store.install(await store.plan([firstPack]), signal);
   truncateSync(installed(), 64 * 1024 * 1024 + 1);
   await expect(store.plan(release)).rejects.toThrow('PACK_FULL');
+  const alias = join(source, 'alias');
+  linkSync(installed(), alias);
+  await expect(store.remove(shared)).rejects.toThrow('INVALID_PACK');
+  rmSync(alias);
+  await store.remove(shared);
+  expect(readdirSync(root)).toEqual([]);
+  expect((await store.plan(release)).missingBytes).toBe(7);
+  expect(request).toHaveBeenCalledTimes(1);
 });
 
 it('excludes overlapping mutations and reads until idle removal finishes', async () => {
