@@ -9,7 +9,7 @@ import type { InformationDeps } from './types.js';
 export { githubPublication };
 export { githubSource, githubSourceMetadata } from './github-source.js';
 export { EvidenceFailure } from './selection.js';
-export type { EvidenceSelection, ResolvedEvidence } from './types.js';
+export type { EvidenceQuery, EvidenceResult, EvidenceSelection, ResolvedEvidence } from './types.js';
 
 export const localEmbedding: InformationDeps['embedding'] = {
   descriptor,
@@ -24,5 +24,5 @@ export const localEmbedding: InformationDeps['embedding'] = {
 export function createRepositoryInformationModule(deps: InformationDeps) {
   const store = informationStore(deps.db);
   const reader = evidenceReader(deps, store);
-  return { ...operations(deps, store, reader), candidates: reader.candidates, resolve: reader.resolve };
+  return { ...operations(deps, store, reader), candidates: reader.candidates, search: reader.search, resolve: reader.resolve };
 }

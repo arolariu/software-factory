@@ -1,10 +1,12 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson } from '../../core/security/digest.js';
 import * as telemetry from '../../core/telemetry/logger.js';
+import { sanitizeAttributes } from '../../core/telemetry/sanitize.js';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
 import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture, reviewAll } from './evaluation.test-helper.js';
@@ -13,9 +15,10 @@ import { githubSource } from './github-source.js';
 import { createRepositoryInformationModule } from './module.js';
 import { operations } from './operations.js';
 import { treeDigest } from './publication.js';
+import * as ranking from './ranking.js';
 import { evidenceReader } from './reader.js';
 import * as retrieval from './retrieval.js';
-import { grantBytes } from './selection.js';
+import { EvidenceFailure, grantBytes } from './selection.js';
 import { validateSnapshot } from './snapshot.js';
 import { informationStore } from './store.js';
 import type { EvidenceSelection, InformationDeps } from './types.js';
@@ -61,6 +64,192 @@ function pauseTree(git: Awaited<ReturnType<InformationDeps['access']>>['git']) {
   });
   return { started: started.promise, resume: finish.resolve };
 }
+
+it('authorizes only selected hits from one checked search, not rejected or truncated candidates', async () => {
+  const files = new Map([
+    ['first.js', 'export function TrimSail(angle) {}'], ['second.js', 'export function Unfurl() {}'],
+    ['note.md', '# Ocean'], ['extra.js', 'export function Fold() {}'],
+  ]);
+  const encoder = syntheticEncoder(2);
+  encoder.encode = async inputs => inputs.map(() => Float32Array.of(1, 0));
+  encoder.query = async () => Float32Array.of(0, 1);
+  const { service, owner, connectionId: id, deps, index } = await evaluationFixture(files, syntheticEmbedding(encoder));
+  onTestFinished(service.stop);
+  await index();
+  const input = { text: 'TrimSail', expanded: ['Unfurl', 'Fold'], limit: 1 };
+  const all = await service.candidates(owner, id, input, signal);
+  expect(all.candidates.length).toBe(4);
+  const excluded = [all.candidates.find(item => item.title === 'Fold')!.sourceId];
+  using access = vi.spyOn(deps, 'access');
+  using retrieve = vi.spyOn(retrieval, 'retrieve');
+  using query = vi.spyOn(encoder, 'query');
+  await expect(service.search(owner, id, { ...input, limit: 0 }, signal)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(access.mock.calls.length).toBe(0);
+  const request = service.search(owner, id, { ...input, excluded }, signal);
+  input.expanded.length = 0;
+  const result = await request;
+  expect([access.mock.calls.length, retrieve.mock.calls.length, query.mock.calls.length]).toEqual([2, 1, 1]);
+  expect(result.reason).toBeNull();
+  expect([result.hits.length, result.rejected]).toEqual([1, 1]);
+  expect(result.hits[0]!.title === 'TrimSail').toBe(true);
+  const resolve = (entry: string, exclusions: string[] = []) =>
+    service.resolve(owner, id, { id: entry, snapshot: result.snapshot!, excluded: exclusions }, signal)
+      .then(() => null, (error: unknown) => error instanceof EvidenceFailure ? error.code : 'unexpected');
+  const selected = result.hits[0]!.id;
+  expect(await resolve(selected)).toBe('ACCESS_DENIED');
+  for (const candidate of all.candidates) {
+    expect(await resolve(candidate.id, excluded)).toBe(candidate.id === selected ? null : 'ACCESS_DENIED');
+  }
+  const partial = await service.search(owner, id, { text: '`TrimSail` `Fold`', excluded }, signal);
+  expect(partial.support).toBe('related');
+  expect(partial.warning).toBe('PARTIAL_EVIDENCE');
+  expect(partial.gaps).toEqual([{ start: 12, end: 16 }]);
+  const blocked = await service.search(owner, id, { ...input, excluded: all.candidates.map(item => item.id) }, signal);
+  expect(blocked.reason).toBe('NO_MATCH');
+  expect(blocked.snapshot).toBeNull();
+});
+
+it('distinguishes an empty search index from a missing one without opening the encoder', async () => {
+  const { service, owner, id, index, deps, state } = await fixture(new Map([['guide.md', ' ']]));
+  onTestFinished(service.stop);
+  const search = () => service.search(owner, id, { text: 'TrimSail' }, signal);
+  expect((await search()).reason).toBe('NOT_INDEXED');
+  await index();
+  using open = vi.spyOn(deps.embedding, 'open');
+  const empty = await search();
+  expect(empty.reason).toBe('EMPTY');
+  expect(empty.snapshot).toBeNull();
+  expect(open.mock.calls.length).toBe(0);
+  expect(state.writes).toBe(1);
+});
+
+it('distinguishes no candidates and below threshold from failed or cancelled searches and permits retry', async () => {
+  const { service, owner, id, index, deps, state } = await fixture(new Map([['helm.js', 'export function TrimSail(angle) {}']]));
+  onTestFinished(service.stop);
+  const query = (text: string, cancel = signal) => service.search(owner, id, { text }, cancel);
+  await index();
+  expect((await query(' ')).reason).toBe('NO_MATCH');
+  const model = await deps.embedding.open(signal);
+  using encode = vi.spyOn(model, 'query');
+  encode.mockImplementationOnce(async () => {
+    throw new Error('MODEL_UNAVAILABLE');
+  });
+  expect((await query('TrimSail')).reason).toBe('MODEL_UNAVAILABLE');
+  const controller = new AbortController();
+  encode.mockImplementationOnce(async () => {
+    controller.abort();
+    throw controller.signal.reason;
+  });
+  expect((await query('TrimSail', controller.signal)).reason).toBe('CANCELLED');
+  const low = await query('breakwater');
+  expect(low.reason).toBe('BELOW_THRESHOLD');
+  expect([low.hits.length, low.rejected]).toEqual([0, 1]);
+  expect(low.snapshot).toBeNull();
+  expect((await query('TrimSail')).support).toBe('direct');
+  expect(state.writes).toBe(1);
+});
+
+it('rechecks the information head after ranking no hits and access after a failed model call', async () => {
+  const { service, owner, id, index, state, deps } = await fixture();
+  onTestFinished(service.stop);
+  await index();
+  const search = () => service.search(owner, id, { text: '海温' }, signal);
+  const head = state.head;
+  const rank = ranking.rank;
+  using finish = vi.spyOn(ranking, 'rank');
+  finish.mockImplementationOnce((...args) => {
+    const ranked = rank(...args);
+    state.head = 'c'.repeat(40);
+    return ranked;
+  });
+  const changed = await service.search(owner, id, { text: ' ' }, signal);
+  expect(changed.reason).toBe('STALE');
+  expect(changed.snapshot).toBeNull();
+  state.head = head;
+  const old = await search();
+  const encoder = await deps.embedding.open(signal);
+  using encode = vi.spyOn(encoder, 'query');
+  encode.mockImplementationOnce(async () => {
+    state.allowed = false;
+    throw new Error('MODEL_UNAVAILABLE');
+  });
+  const failed = await search();
+  expect(failed.reason).toBe('ACCESS_DENIED');
+  expect(failed.snapshot).toBeNull();
+  expect([failed.hits.length, failed.rejected, failed.gaps.length]).toEqual([0, 0, 0]);
+  state.allowed = true;
+  await expect(service.resolve(owner, id, { snapshot: old.snapshot!, id: old.hits[0]!.id }, signal))
+    .rejects.toMatchObject({ code: 'UNVERIFIED' });
+});
+
+it('checks consent before releasing a ranking failure and never retries ranking on the error path', async () => {
+  const { service, owner, id, index, deps } = await fixture();
+  onTestFinished(service.stop);
+  await index();
+  using finish = vi.spyOn(ranking, 'rank').mockImplementationOnce(() => {
+    deps.db.prepare("UPDATE repository_information_scope SET revision='changed' WHERE connection_id=?").run(id);
+    throw new Error('private diagnostic');
+  });
+  const result = await service.search(owner, id, { text: '海温' }, signal);
+  expect(result.reason).toBe('UNVERIFIED');
+  expect(result.snapshot).toBeNull();
+  expect(result.hits.length).toBe(0);
+  expect(finish.mock.calls.length).toBe(1);
+});
+
+it('keeps only sanitized aggregate search metrics on success and failure', async () => {
+  const { service, owner, id, index, deps } = await fixture(new Map([
+    ['helm.js', 'export function TrimSail(angle) {}'], ['guide.md', '# Tide\n[details](helm.js#TrimSail)'],
+  ]));
+  onTestFinished(service.stop);
+  await index();
+  const encoder = await deps.embedding.open(signal);
+  using events = vi.spyOn(telemetry, 'logEvent');
+  const search = () => service.search(owner, id, { text: 'TrimSail' }, signal);
+  const result = await search();
+  expect(result.support).toBe('direct');
+  using encode = vi.spyOn(encoder, 'query');
+  encode.mockRejectedValueOnce(new Error('private diagnostic'));
+  const failed = await search();
+  expect(failed.reason).toBe('FAILED');
+  expect([failed.rejected, failed.hits.length, failed.gaps.length]).toEqual([0, 0, 0]);
+  const logs = events.mock.calls;
+  expect(logs.length).toBe(2);
+  for (const [i, [level, event, attrs, error]] of logs.entries()) {
+    expect(event === 'INFORMATION_SEARCH').toBe(true);
+    expect(level).toBe('debug');
+    expect(error === undefined).toBe(true);
+    expect(Number.isFinite(attrs?.['duration_ms'])).toBe(true);
+    const expected = {
+      duration_ms: attrs!['duration_ms'], outcome: i ? 'FAILED' : 'direct', count: i ? 0 : 2, selected: i ? 0 : 1,
+      'search.policy_version': result.queryPolicyVersion, 'search.rejected': i ? 0 : 1,
+      'search.exact': i ? 0 : 1, 'search.lexical': i ? 0 : 1, 'search.semantic': i ? 0 : 2, 'search.graph': i ? 0 : 1,
+    };
+    expect(isDeepStrictEqual(attrs, expected)).toBe(true);
+    expect(isDeepStrictEqual(sanitizeAttributes(attrs!), expected)).toBe(true);
+  }
+});
+
+it('keeps a new folder out of search until explicitly reviewed and indexed', async () => {
+  const files = new Map([['first.js', 'export function TrimSail(angle) {}']]);
+  const { service, owner, id, index, state } = await fixture(files);
+  onTestFinished(service.stop);
+  await index();
+  files.set('new/extra.js', 'export function Unfurl() {}');
+  state.source = 'e'.repeat(40);
+  const search = () => service.search(owner, id, { text: 'Unfurl' }, signal);
+  expect((await search()).reason).toBe('STALE');
+  const review = await service.discover(owner, id, signal);
+  expect(review.groups.find(group => group.directory === 'new')?.approved).toBe(false);
+  const refreshed = await service.start(owner, id, {
+    action: 'reindex', generation: state.generation, expectedHead: state.head, expectedSource: review.source,
+    requestId: 'keep-approved', discovery: review.fingerprint, selected: review.groups.filter(g => g.approved).map(g => g.position),
+  });
+  expect(refreshed.state).toBe('current');
+  expect((await search()).hits.length).toBe(0);
+  await index();
+  expect((await search()).support).toBe('direct');
+});
 
 it('resolves every permitted ID, rejects changed refs and narrowed permissions before release', async () => {
   const bytes = Buffer.from('# 第一\r\nUn.\r\n# 海洋\r\nTempérature 🌊.\r\n');

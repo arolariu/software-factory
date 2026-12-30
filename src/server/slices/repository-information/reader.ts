@@ -6,17 +6,35 @@ import { logEvent } from '../../core/telemetry/logger.js';
 import { snapshotCache } from './cache.js';
 import { bindingDigest } from './discovery.js';
 import { contextChange, failure, knownHead, observe, openEncoder, requireBinding, scopeOf } from './operations.js';
+import { rank } from './ranking.js';
 import { checkedExclusions, retrieve } from './retrieval.js';
 import { EvidenceFailure, readSelection, selected } from './selection.js';
 import type { informationStore } from './store.js';
 import {
-  SourceFailure, type CandidateResult, type Corpus, type EvidenceQuery, type EvidenceSelection, type InformationDeps,
-  type ResolvedEvidence, type SnapshotKey,
+  SourceFailure, type CandidateResult, type Corpus, type EvidenceCandidate, type EvidenceQuery, type EvidenceResult,
+  type EvidenceSelection, type InformationDeps, type ResolvedEvidence, type SnapshotKey,
 } from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>>;
 type Store = ReturnType<typeof informationStore>;
 type ActiveRead = { id: string; controller: AbortController; cacheKey?: SnapshotKey };
+
+// Use the ranker's policy version even when a read fails before discovery.
+const { queryPolicyVersion } = rank({ text: '' }, []);
+
+function reportSearch(start: number, matches: readonly EvidenceCandidate[], result: EvidenceResult) {
+  const counts = { exact: 0, lexical: 0, semantic: 0, graph: 0 };
+  for (const match of matches) {
+    for (const { channel } of match.observations) counts[channel]++;
+  }
+  logEvent('debug', 'INFORMATION_SEARCH', {
+    duration_ms: performance.now() - start, outcome: result.reason ?? result.support,
+    count: matches.length, selected: result.hits.length, 'search.rejected': result.rejected,
+    'search.policy_version': result.queryPolicyVersion, 'search.exact': counts.exact,
+    'search.lexical': counts.lexical, 'search.semantic': counts.semantic, 'search.graph': counts.graph,
+  });
+  return result;
+}
 
 function denied(error: unknown) {
   return failure(error) === 'ACCESS_DENIED' || (error instanceof ApiFailure &&
@@ -229,6 +247,30 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       logEvent('debug', 'INFORMATION_CANDIDATES', { count });
     }
   }
+  async function search(owner: Requester, id: string, input: EvidenceQuery, signal: AbortSignal): Promise<EvidenceResult> {
+    const query = checkedQuery(input);
+    const start = performance.now();
+    try {
+      using lease = await current(owner, id, signal);
+      // Don't abort the lease on a model or ranking error before checking for a newer denial or drift.
+      const result = await discover(lease.ctx, lease.corpus, query, lease.signal)
+        .then(matches => ({ matches, ranked: rank(query, matches) }))
+        .catch((error: unknown) => ({ error }));
+      await lease.verify();
+      lease.check();
+      if ('error' in result) return lease.failed(result.error);
+      const { matches, ranked } = result;
+      const reason = !lease.corpus.entries.length ? 'EMPTY' : !matches.length ? 'NO_MATCH' :
+        !ranked.hits.length ? 'BELOW_THRESHOLD' : null;
+      const snapshot = ranked.hits.length ? lease.grants.issue(ranked.hits, query.excluded) : null;
+      return reportSearch(start, matches, { ...ranked, reason, snapshot });
+    } catch (error) {
+      return reportSearch(start, [], {
+        reason: queryFailure(error, signal), snapshot: null, hits: [], support: 'none',
+        warning: null, gaps: [], rejected: 0, queryPolicyVersion,
+      });
+    }
+  }
   async function resolve(owner: Requester, id: string, input: EvidenceSelection, signal: AbortSignal): Promise<ResolvedEvidence> {
     const { snapshot, id: evidence } = input;
     if (typeof snapshot !== 'string' || snapshot.length !== 36) throw new ApiFailure('INVALID_REQUEST');
@@ -253,5 +295,5 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       logEvent('debug', 'INFORMATION_RESOLUTION', { count });
     }
   }
-  return { current, candidates, resolve, watch, clear, stop: () => clear() };
+  return { current, candidates, search, resolve, watch, clear, stop: () => clear() };
 }

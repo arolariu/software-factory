@@ -86,6 +86,18 @@ debug events report only `count`: the number of candidates returned or
 whether one selection was released (zero or one). A zero does not distinguish
 an empty result from a failure. Never include queries, exclusions, handles,
 evidence IDs, observations, links, source bytes or provider errors.
+
+`INFORMATION_SEARCH` is a separate server debug event for ranked reads.
+`duration_ms` includes authorization and final verification. `outcome` is
+`direct`, `related`, an empty-result reason (`EMPTY`, `NO_MATCH` or
+`BELOW_THRESHOLD`) or a fixed failure code. `search.policy_version` identifies
+the query policy, not the index format. `count` counts discovered candidates,
+`search.rejected` counts those below threshold and `selected` counts returned
+hits after duplicate, overlap and limit checks. `search.exact`, `search.lexical`,
+`search.semantic` and `search.graph` count discovery observations, not unique
+hits. A candidate can contribute to several channels or have several link
+origins. On failure all counts are zero. No per-hit details or raw errors are logged.
+
 The [synthetic evaluation](../src/server/slices/repository-information/evaluation.test.ts)
 checks which shards change on refresh and what remains after deletion.
 The [paired connector tests](../src/server/core/composition/repository-information.test.ts)

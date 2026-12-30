@@ -569,12 +569,18 @@ and ordinary issue drafting never publish an index. To stop using it,
 stop indexing; no branch deletion or schema downgrade is needed. This release
 does not change Create New Issue.
 
-Server-side [candidate discovery](architecture/README.md#candidate-discovery-and-resolution)
-can use an already approved, compatible version 3 index without rebuilding
-it. An empty index and a query with no candidates are distinct from an
-unavailable model or unverified index. Let an active build finish, recheck
-access and both branch tips, and review the selection before refreshing a
-stale index. Query exclusions do not change your approved folders. They
+Server-side [search](architecture/README.md#candidate-discovery-and-resolution)
+ranks evidence from an approved, compatible version 3 index without rebuilding
+it. This is not a portal search or a new drafting mode. An empty index
+(`EMPTY`), no candidates (`NO_MATCH`) and candidates too weak to return
+(`BELOW_THRESHOLD`) are distinct from an unavailable model or unverified
+index. A literal declaration match identifies a name, not its behavior.
+Related context alone carries a partial-evidence warning. Results are bounded
+and can miss relevant evidence; no result proves a name is absent.
+Let an active build finish, recheck access and both branch tips,
+and review the selection before refreshing a
+stale index. A new folder needs explicit approval and re-indexing.
+Query exclusions do not change your approved folders. They
 can also hide distinct Markdown passages that the stored word counts,
 first-occurrence order and byte length cannot distinguish from a copy.
 The in-memory search cache holds up to four snapshots within 80 MiB.

@@ -392,6 +392,7 @@ it('sends selected ADR context to the offline turn and falls back when documenta
   const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
   const information = world.auth.portal.slices.repositoryInformation!;
   using candidates = vi.spyOn(information, 'candidates');
+  using search = vi.spyOn(information, 'search');
   using resolve = vi.spyOn(information, 'resolve');
   try {
     const text = '# Webhook\n\nUse the outbox for webhook delivery.';
@@ -455,6 +456,7 @@ it('sends selected ADR context to the offline turn and falls back when documenta
       expect(sendAndWait.mock.calls[2]![0].prompt).toBe(ideaOnlyPrompt);
       expect(open).not.toHaveBeenCalled();
       expect(candidates).not.toHaveBeenCalled();
+      expect(search.mock.calls.length).toBe(0);
       expect(resolve).not.toHaveBeenCalled();
       const docLogs = docLogExporter.getFinishedLogRecords().filter((r) => r.body === 'REPOSITORY_DOCUMENTATION_RETRIEVED');
       expect(docLogs.at(-1)).toMatchObject({

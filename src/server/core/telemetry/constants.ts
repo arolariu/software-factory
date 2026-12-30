@@ -232,6 +232,7 @@ export const ALLOWED_ATTRIBUTE_KEYS = new Set([
   'duration_ms',
   'bytes.count', 'files.reused', 'files.count',
   'limit.actual', 'limit.maximum', 'limit.resource', 'index.phase', 'cache.hit',
+  'search.policy_version', 'search.rejected', 'search.exact', 'search.lexical', 'search.semantic', 'search.graph',
   'cache',
   'ui.route',
   'ui.route.from',

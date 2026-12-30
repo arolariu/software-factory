@@ -423,8 +423,8 @@ Neither the issue composer nor its drafting sessions depend on this index.
 #### Candidate discovery and resolution
 
 The server-only [reader](../../src/server/slices/repository-information/reader.ts)
-offers `candidates` and `resolve`, not a raw corpus, HTTP endpoint or final
-ranking. Neither operation publishes or refreshes an index. They check the
+offers `candidates`, `search` and `resolve`, not a raw corpus or HTTP endpoint.
+None publishes or refreshes an index. They check the
 owner, connection generation, repository, live source and information refs,
 private approval revision, publication receipt, pending work and processing
 versions. They recheck before returning, including after inference or a blob
@@ -458,9 +458,37 @@ byte width, first-occurrence terms and frequencies are blocked together,
 even when a path-derived title or batch-dependent vector differs. This can
 exclude distinct text with indistinguishable lexical projections.
 
-A query handle identifies only its returned candidates and their admitted
-origins. Only the latest eight grants per snapshot are valid, for at most five
-minutes. Resolution must repeat the original exclusions and may add more
+`candidates` returns the independent observations without a final order.
+`search` runs discovery once, with one query encoding for a nonblank query
+on a nonempty index. It [ranks](../../src/server/slices/repository-information/ranking.ts)
+under the same read lease and rechecks access, scope and both tips before
+release, even for an empty result or a model or ranking failure. An empty
+index (`EMPTY`), no candidates (`NO_MATCH`, including a blank query or all
+records excluded) and candidates with no admitted hits (`BELOW_THRESHOLD`)
+are not read failures. None of these results or a failure grants resolution.
+
+Query policy 2 [admits](../../src/server/slices/repository-information/admission.ts)
+**direct** support only for a literal declaration lookup. A related name,
+strong semantic similarity or sufficient lexical evidence can supply
+**related** context, not proof of behavior. A link alone never qualifies.
+Original name matches take priority over expansions. Reciprocal ranks
+from the direct channels, best link rank and stable ID break ties. The reader
+skips duplicate keys and same-file overlapping spans and returns up to
+eight hits by default (maximum 20). `rejected` counts failed admissions,
+not suppressed copies, overlaps or hits beyond the limit.
+
+With related hits alone, `PARTIAL_EVIDENCE` warns that the results may not
+answer the question. Gaps mark offsets of simple quoted names missing from
+the returned declaration signatures, not from the repository. A passage
+suppresses this check because discovery has no passage text. An empty gap
+list does not imply completeness. Channel limits, tokenization, similarity thresholds
+and ambiguous names can all cause misses or irrelevant matches. Issue
+drafting still uses the separate [documentation reader](#draft-and-publish).
+
+A query handle identifies only its returned candidates or, for `search`,
+the selected hits and their admitted origins. A search never grants its
+rejected or truncated candidates. Only the latest eight grants per snapshot
+are valid, for at most five minutes. Resolution must repeat the original exclusions and may add more
 (256 IDs total). The server verifies required ID digests, then reconstructs
 the union of blocked copies from that same immutable snapshot. A graph-only
 hit needs at least one still-permitted original seed; an independent direct

@@ -3,6 +3,7 @@ import type { InformationStatusDto } from '../../../shared/slices/repository-inf
 import type { Requester } from '../../../shared/core/types.js';
 import type SQLite from 'better-sqlite3';
 import type { githubPublication } from './github-publication.js';
+import type { rank } from './ranking.js';
 import type { IndexedFile } from './shards.js';
 
 export interface EmbeddingBatch {
@@ -102,6 +103,11 @@ export interface CandidateResult {
   snapshot: string | null;
   reason: InformationStatusDto['reason'] | 'NOT_INDEXED' | 'BUILDING' | 'STALE' | 'EMPTY' | 'NO_MATCH';
   candidates: readonly EvidenceCandidate[];
+}
+
+export interface EvidenceResult extends ReturnType<typeof rank> {
+  snapshot: string | null;
+  reason: CandidateResult['reason'] | 'BELOW_THRESHOLD';
 }
 
 export interface EvidenceSelection {
