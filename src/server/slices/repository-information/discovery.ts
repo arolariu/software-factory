@@ -90,6 +90,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
     },
     reviewed(ctx: Binding, { discovery, selected, action }: InformationSelectionDto) {
       const review = current(ctx, discovery);
+      const inspection = review.inspection;
       if (!Array.isArray(selected) || !selected.length || selected.length > 5000 ||
         selected.some((position, i) => !Number.isInteger(position) || position < 0 || position >= review.shown ||
           (i > 0 && position <= selected[i - 1]!))) throw new ApiFailure('INVALID_REQUEST');
@@ -115,8 +116,13 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
           delete review.approval;
           return approval.view;
         },
+        confirm(fresh: Binding) {
+          if (current(fresh, discovery) !== review || inspection !== review.inspection) throw new ApiFailure('ACTION_UNAVAILABLE');
+        },
         check() {
-          if (review.expires <= Date.now() || !reviews.has(discovery)) throw new Error('PACK_REVIEW_CHANGED');
+          if (review.expires <= Date.now() || !reviews.has(discovery) || inspection !== review.inspection) {
+            throw new Error('PACK_REVIEW_CHANGED');
+          }
         },
       };
     },

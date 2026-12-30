@@ -290,6 +290,7 @@ async function execute(deps: InformationDeps, store: Store, ctx: Context, job: J
   const digest = treeDigest(staged.tree);
   const head = await fresh.git.publish({ ...row, digest }, staged.tree, staged.previous, () => {
     check();
+    reviewed.check();
     store.dispatch(job.sequence, digest);
     job.sent = true;
     advance(job, 'publishing');
@@ -457,7 +458,7 @@ export function operations(deps: InformationDeps, store: Store) {
     if (command.planDigest) ctx = await observe(deps, retry, owner, id, undefined, session);
     requireBinding(deps, ctx);
     requireMatch(ctx, command);
-    reviews.reviewed(ctx, command);
+    reviewed.confirm(ctx);
     if (approved && 'reason' in approved) return { ...baseStatus(ctx), ...approved };
     const row = reserve(store, ctx, command, fingerprint, reviewed);
     if (row.scopeDigest !== reviewed.scopeDigest) retry.clear(id);

@@ -9,6 +9,7 @@ import { problemHandler } from '../../core/http/problems.js';
 import { registerInformationRoutes } from './routes.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
 import { packStore } from './packs.js';
+import { informationStore } from './store.js';
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -22,7 +23,7 @@ async function authenticatedRoutes(texts?: Map<string, string>) {
   const headers = { cookie: 'factory_session=one', origin, 'x-csrf-token': 'fixture' };
   const url = `/api/connections/${connectionId}/repository-information`;
   const discover = (payload: object = {}) => app.inject({ url: `${url}/discover`, method: 'POST', headers, payload });
-  return { app, headers, url, owner, state, deps, discover, reader: (await deps.access(owner, connectionId)).reader };
+  return { app, headers, url, owner, connectionId, state, deps, discover, reader: (await deps.access(owner, connectionId)).reader };
 }
 
 it('does not download on listing, settings, or unconfirmed review', async () => {
@@ -110,6 +111,37 @@ it('never revives a superseded plan or an earlier session after the pack inspect
   } };
   expect((await plan(selection)).statusCode).toBe(409);
   expect(state.writes).toBe(0);
+});
+
+it('does not reserve scope or download when a newer inspection supersedes operation preflight', async () => {
+  const { app, url, connectionId, state, deps, discover, headers } = await authenticatedRoutes(new Map([['a.ts', 'class A {}']]));
+  const root = mkdtempSync(join(tmpdir(), 'superseded-'));
+  onTestFinished(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
+  const request = vi.fn(async () => new Response('unexpected'));
+  const store = packStore(root, request);
+  deps.packs = store;
+  const post = (path: string, payload: object) => app.inject({ url: url + path, method: 'POST', headers, payload });
+  const page = (await discover()).json();
+  const selection = { discovery: page.fingerprint, selected: [0], action: 'index' };
+  const plan = (await post('/plan', selection)).json();
+  const command = { ...selection, planDigest: plan.digest, requestId: 'superseded', generation: state.generation,
+    expectedHead: null, expectedSource: page.source };
+  const inspecting = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  deps.packs = { ...store, async plan(input) {
+    inspecting.resolve();
+    await release.promise;
+    return store.plan(input);
+  } };
+  const work = post('/operations', command).then(reply => reply.statusCode);
+  await Promise.race([inspecting.promise, work]);
+  deps.packs = store;
+  try {
+    expect((await post('/plan', selection)).statusCode).toBe(200);
+  } finally { release.resolve(); }
+  expect.soft(await work).toBe(409);
+  expect.soft(request).not.toHaveBeenCalled();
+  expect.soft(informationStore(deps.db).previous(connectionId, state.generation, command.requestId)).toBeUndefined();
+  expect((await discover()).json().groups[0].approved).toBe(false);
 });
 
 it('does not save a stale selection if the source moves during final file inspection', async () => {
