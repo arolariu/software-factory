@@ -422,8 +422,13 @@ async function legacyFixture(bge = false, vector = Buffer.alloc(384 * 4).toStrin
   return { ...fixture, manifest, trust };
 }
 
-it.each([false, true])('only upgrades a locally trusted v1 with an explicit clean rebuild (BGE: %s)', async bge => {
+it.each(['original', 'ternlight', 'bge'])('only upgrades a locally trusted v1 with an explicit clean rebuild (%s)', async recipe => {
+  const bge = recipe === 'bge';
   const { service, owner, connectionId: id, index, state, trust, manifest } = await legacyFixture(bge);
+  if (recipe === 'original') {
+    manifest.indexMetadata.parserVersions = { markdown: 1, typescript: 1, csharp: 1 };
+    state.tree.set('manifest.json', canonicalJson(manifest));
+  }
   expect(sha256Hex(legacySchemaText)).toBe('0091921c14d4396335bcf3297cf5c48786be5395a13b1a9791dc28eed01aa50f');
   const untrusted = await service.status(owner, id);
   expect(untrusted).toMatchObject({ state: 'blocked', reason: 'INCOMPATIBLE' });
@@ -433,6 +438,11 @@ it.each([false, true])('only upgrades a locally trusted v1 with an explicit clea
   expect((await service.recheck(owner, id)).state).toBe('blocked');
   expect(state.writes).toBe(0);
   trust();
+  const metadata = manifest.indexMetadata;
+  state.tree.set('manifest.json', canonicalJson({ ...manifest, indexMetadata: { ...metadata,
+    parserVersions: { ...metadata.parserVersions, typescript: recipe === 'original' ? 2 : 1 } } }));
+  expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');
+  state.tree.set('manifest.json', canonicalJson(manifest));
   const stale = await service.status(owner, id);
   expect(stale).toMatchObject({ state: 'stale', reason: null, audit: { source: manifest.source } });
   expect(stale.counts).not.toHaveProperty('vectors');
@@ -481,7 +491,9 @@ it('never overwrites newer or unrecognized trees even on a trusted head', async 
   await attempt('schema');
 });
 
-it.each([2, 3])('only rebuilds a known trusted v%i with one explicit guarded publication', async version => {
+it.each([
+  [2, 3, 5], [2, 4, 6], [3, 4, 6],
+])('only rebuilds a known trusted v%i policy %i parser %i in one guarded write', async (version, policyVersion, csharp) => {
   const { service, owner, connectionId: id, state, trust, index, deps } = await legacyFixture();
   const schema = version === 2 ? v2SchemaText : v3SchemaText;
   expect(sha256Hex(schema)).toBe(version === 2 ? 'a8a6e3e4f1df7f7c9fe539e0fd973323158bdf6b780f9266e70095a44be60c49' :
@@ -504,8 +516,8 @@ it.each([2, 3])('only rebuilds a known trusted v%i with one explicit guarded pub
   shard.bytes = Buffer.byteLength(body);
   shard.digest = sha256Hex(body);
   const original = { ...manifest, schemaVersion: version, indexMetadata: {
-    ...metadata, policyVersion: 4, graphVersion: 4, chunkerVersion: version + 1,
-    parserVersions: { markdown: version + 2, typescript: 5, tsx: 5, javascript: 1, csharp: 6, python: 2, go: 2, rust: 2, java: 2 },
+    ...metadata, policyVersion, graphVersion: 4, chunkerVersion: version + 1,
+    parserVersions: { markdown: version + 2, typescript: 5, tsx: 5, javascript: 1, csharp, python: 2, go: 2, rust: 2, java: 2 },
     typescriptVersion: '6.0.3', csharpVersion: '5.0.0-2.25567.12+6c4a46a31302167b425d5e0a31ea83c9a9aa1d09',
     dotnetVersion: '10.0.16',
     profile: { ...profile, formats: { markdown: 0, typescript: 1, tsx: 0, javascript: 0, csharp: 0, python: 0, go: 0, rust: 0, java: 0 } },
@@ -530,6 +542,7 @@ it.each([2, 3])('only rebuilds a known trusted v%i with one explicit guarded pub
   expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');
   original.indexMetadata.chunkerVersion--;
   for (const patch of [{ counts: { ...original.indexMetadata.counts, symbols: 2 } },
+    { parserVersions: { ...original.indexMetadata.parserVersions, csharp: csharp === 5 ? 4 : 5 } },
     { profile: { ...original.indexMetadata.profile, terms: 0 } }, { policyVersion: 5 }]) {
     state.tree.set('manifest.json', canonicalJson({ ...original, indexMetadata: { ...original.indexMetadata, ...patch } }));
     expect((await service.status(owner, id)).state).toBe('blocked');

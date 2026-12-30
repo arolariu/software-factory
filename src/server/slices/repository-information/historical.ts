@@ -69,8 +69,9 @@ const kinds = {
 function compatible({ schemaVersion, indexMetadata }: ReturnType<typeof parseHistoricalManifest>) {
   const { policyVersion, counts: _counts, profile: _profile, shards: _shards, icuVersion: _icu, ...recipe } = indexMetadata;
   if (![3, 4].includes(policyVersion)) return false;
+  const csharp = schemaVersion === 2 && policyVersion === 3 && recipe.parserVersions.csharp === 5 ? 5 : parsers.csharp;
   const expected = {
-    parserVersions: { ...parsers, markdown: schemaVersion + 2 }, graphVersion: 4, lexicalVersion: 2,
+    parserVersions: { ...parsers, csharp, markdown: schemaVersion + 2 }, graphVersion: 4, lexicalVersion: 2,
     chunkerVersion: schemaVersion + 1, typescriptVersion: '6.0.3', dotnetVersion: '10.0.16',
     csharpVersion: '5.0.0-2.25567.12+6c4a46a31302167b425d5e0a31ea83c9a9aa1d09',
     ...(schemaVersion === 3 && { embedding: {
