@@ -586,9 +586,12 @@ For a checkout, verify `npm run model:prepare`, rebuild, and restart the server.
 Then review the folders and formats again and confirm a fresh operation.
 Rechecking status alone does not retry a write. Ordinary issue drafting
 does not open this encoder.
-If you reopen Settings, the factory can show a model failure for five minutes
-for the same connection, revisions and approval. A new attempt clears it.
+If you reopen Settings, the factory can show a cancellation, a model failure
+or an indexing limit with its measured values for five minutes for the same
+connection, revisions and approval. A new attempt clears the notice.
 The factory keeps up to eight such notices in memory; restarting clears them.
+If the model fails during adoption, the command reports the failure.
+Recheck the index to review and verify the existing branch again.
 
 Allow about 124 MB per copy of the verified model plus the native runtime
 and working memory. Source builds keep both the prepared and installed

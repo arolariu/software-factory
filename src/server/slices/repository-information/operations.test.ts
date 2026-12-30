@@ -62,7 +62,38 @@ it('never masks inspection, adoption or access errors and clears a model failure
   expect((await service.status(owner, id)).reason).toBeNull();
 });
 
-it('clears the model failure on a fresh reservation even if that attempt also fails', async () => {
+it('reports an adoption model failure to the command but still offers read-only adoption on recheck', async () => {
+  const { owner, connectionId: id, index, state, deps } = await evaluationFixture();
+  const { head, source } = await index();
+  state.generation++;
+  const access = await deps.access(owner, id);
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, writable: false }) });
+  const adopt = async (requestId: string) => service.start(owner, id, {
+    ...await reviewAll(service, owner, id), action: 'adopt', requestId, generation: state.generation,
+    expectedHead: head, expectedSource: source!,
+  });
+  vi.spyOn(deps.embedding, 'open').mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  expect(await adopt('failed')).toMatchObject({ state: 'blocked', head, reason: 'MODEL_UNAVAILABLE' });
+  expect((await service.status(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  expect((await service.recheck(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  expect(await adopt('retry')).toMatchObject({ state: 'current', head, reason: 'ACCESS_DENIED' });
+  expect(state.writes).toBe(1);
+});
+
+it.each(['ACCESS_DENIED', 'FOREIGN_BRANCH'])('preserves a late %s instead of reporting a staging limit', async reason => {
+  const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture();
+  await index();
+  state.source = 'd'.repeat(40);
+  const { git } = await deps.access(owner, id);
+  vi.spyOn(deps.embedding, 'open').mockImplementationOnce(async () => {
+    vi.spyOn(git, 'commit').mockRejectedValueOnce(new Error(reason));
+    throw new Error('LIMIT_EXCEEDED');
+  });
+  expect((await index()).reason).toBe(reason);
+  expect((await service.status(owner, id)).reason).toBe(reason === 'ACCESS_DENIED' ? null : 'LIMIT_EXCEEDED');
+});
+
+it('replaces the model failure on a fresh reservation even if that attempt also fails', async () => {
   const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture();
   vi.spyOn(deps.embedding, 'open').mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'))
     .mockRejectedValueOnce(new Error('LIMIT_EXCEEDED'));
@@ -71,7 +102,7 @@ it('clears the model failure on a fresh reservation even if that attempt also fa
   const next = await service.start(owner, id, { ...await reviewAll(service, owner, id), action: 'index', requestId: 'fresh',
     generation: state.generation, expectedHead: null, expectedSource: (await service.status(owner, id)).source! });
   expect(next.reason).toBe('LIMIT_EXCEEDED');
-  expect((await service.status(owner, id)).reason).toBeNull();
+  expect((await service.status(owner, id)).reason).toBe('LIMIT_EXCEEDED');
 });
 
 it('withholds a model failure if the connection is revoked while polling an absent head', async () => {
@@ -321,6 +352,7 @@ it('revokes before the first candidate read and keeps narrowing cancelled during
     expectedHead: page.head, expectedSource: page.source, action: 'reindex', discovery: page.fingerprint, selected: [0] });
   expect(during).toEqual([true, false, false]);
   expect(result).toMatchObject({ state: 'stale', reason: 'CANCELLED' });
+  expect(await cancellable.status(owner, id)).toMatchObject({ state: 'stale', reason: 'CANCELLED' });
   expect((await service.recheck(owner, id)).state).toBe('stale');
   expect(state.writes).toBe(1);
 });
@@ -1035,10 +1067,11 @@ it('blocks publication when access, author, source or destination changes during
 
 it('returns only measured overflow details in the operation status and never dispatches a write', async () => {
   const files = new Map(Array.from({ length: 5001 }, (_, i) => [`private/a-${i}.md`, '']));
-  const { index, state } = await evaluationFixture(files);
+  const { index, state, service, owner, connectionId: id } = await evaluationFixture(files);
   const result = await index();
   expect(result.reason).toBe('LIMIT_EXCEEDED');
   expect(result.limit).toEqual({ resource: 'Source files', unit: 'items', actual: 5001, maximum: 5000 });
+  expect(await service.status(owner, id)).toMatchObject({ reason: 'LIMIT_EXCEEDED', limit: result.limit });
   expect(Value.Check(informationStatus, result)).toBe(true);
   expect(Value.Check(informationStatus, { ...result, limit: { ...result.limit, resource: 'private-0/.gitignore' } })).toBe(false);
   expect(state.writes).toBe(0);

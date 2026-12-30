@@ -205,6 +205,13 @@ async function createPair(files: ReadonlyMap<string, string>, embedding: Paramet
     const bare = (...args: string[]) => id === connectionId ? git(...args) : git('--git-dir', transport.remote, ...args);
     return { owner, id, module: service!, pin, counters, cleanup, review, costs, readTree,
       head: () => bare('rev-parse', branch),
+      republishExternally() {
+        const parent = bare('rev-parse', branch);
+        const author = bare('show', '-s', '--format=%an', parent);
+        const head = bare('-c', `user.name=${author}`, 'commit-tree', `${parent}^{tree}`, '-p', parent, '-m', 'external snapshot');
+        bare('update-ref', `refs/heads/${branch}`, head, parent);
+        return head;
+      },
       parents: () => bare('show', '-s', '--format=%P', branch),
       async index(selected?: number[]) {
         const result = await service!.start(owner, id, await review('index', selected));

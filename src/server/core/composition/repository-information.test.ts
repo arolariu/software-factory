@@ -16,6 +16,22 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it.each(['classic', 'github'] as const)('reports the failed adoption command before offering verification again on %s', async connector => {
+  const embedding = syntheticEmbedding();
+  const pair = await pairedRepositories(new Map([['README.md', '# Reviewed']]), embedding);
+  const { module, owner, id, review, index, republishExternally, costs } = pair[connector];
+  await index();
+  const head = republishExternally();
+  const adopt = async (requestId: string) => module.start(owner, id, { ...await review(requestId), action: 'adopt' });
+  vi.spyOn(embedding, 'open').mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  expect(await adopt('failed')).toMatchObject({ reason: 'MODEL_UNAVAILABLE', head });
+  expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0 });
+  expect((await module.status(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  expect((await module.recheck(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  expect(await adopt('retry')).toMatchObject({ state: 'current', reason: null, head });
+  expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0 });
+});
+
 it('reports the declaration token limit without publishing partial vectors on either connector', async () => {
   const encoder = syntheticEncoder();
   encoder.budget.countTokens = text => text === 'Ready(value)' ? 513 : 3;
@@ -23,10 +39,12 @@ it('reports the declaration token limit without publishing partial vectors on ei
     ['README.md', '# Introduction'], ['view.js', 'export function Ready(value) { return value; }'],
   ]), syntheticEmbedding(encoder));
   for (const { module, id, owner, review, costs } of [pair.classic, pair.github]) {
-    expect(await module.start(owner, id, await review('oversized'))).toMatchObject({
+    const expected = {
       reason: 'LIMIT_EXCEEDED', head: null,
       limit: { resource: 'Declaration signature', actual: 513, maximum: 512, unit: 'tokens' },
-    });
+    };
+    expect(await module.start(owner, id, await review('oversized'))).toMatchObject(expected);
+    expect(await module.status(owner, id)).toMatchObject({ ...expected, phase: 'idle', operationId: null });
     expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0 });
   }
 });
@@ -66,7 +84,7 @@ it.each(['classic', 'github'] as const)('does not dispatch after cancellation or
     expect(head()).toBe(before);
     await expect(module.start(owner, id, command)).rejects.toThrow();
     expect(await module.status(owner, id)).toMatchObject({
-      state: 'stale', phase: 'idle', operationId: null, head: before, reason: reason === 'CANCELLED' ? null : reason,
+      state: 'stale', phase: 'idle', operationId: null, head: before, reason,
     });
   }
   expect(await module.start(owner, id, await review('fresh'))).toMatchObject({ state: 'current', reason: null });

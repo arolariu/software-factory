@@ -18,6 +18,12 @@ type Context = Awaited<ReturnType<typeof observe>>;
 type Store = ReturnType<typeof informationStore>;
 type Reviewed = ReturnType<ReturnType<typeof discoveryCache>['reviewed']>;
 type Progress = Pick<InformationStatusDto, 'phase' | 'done' | 'total' | 'operationId'>;
+interface FailureNotice {
+  binding: string;
+  scope: string;
+  expires: number;
+  failure: ReturnType<typeof operationFailure>;
+}
 interface Job extends Progress {
   context: Context;
   controller: AbortController;
@@ -177,7 +183,7 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
 function retryBuffer() {
   type Staged = Extract<Awaited<ReturnType<typeof stage>>, { tree: SnapshotTree }>;
   let item: { id: string; key: string; value: Staged; timer: NodeJS.Timeout } | undefined;
-  const failures = new Map<string, { binding: string; scope: string; expires: number }>();
+  const failures = new Map<string, FailureNotice>();
   function clearStage() {
     clearTimeout(item?.timer);
     item = undefined;
@@ -189,14 +195,18 @@ function retryBuffer() {
       if (!id || item?.id === id) clearStage();
     },
     clearFailure(id: string) { failures.delete(id); },
-    // Polls outlive the POST. Retain only the reviewed identity, never the job or its inputs.
-    modelFailed(ctx: Context, scope: string) {
+    // Polls outlive the POST. Keep only scoped, public failure details, never the job or its inputs.
+    rememberFailure(ctx: Context, scope: string, failure: FailureNotice['failure']) {
+      if (failure.reason !== 'MODEL_UNAVAILABLE' && failure.reason !== 'CANCELLED' && failure.reason !== 'LIMIT_EXCEEDED') return;
+      const notice = { binding: bindingDigest(ctx), scope, expires: Date.now() + 300_000, failure };
       if (failures.size >= 8) failures.delete(failures.keys().next().value!);
-      failures.set(ctx.id, { binding: bindingDigest(ctx), scope, expires: Date.now() + 300_000 });
+      failures.set(ctx.id, notice);
+      return notice;
     },
-    unavailable(ctx: Context, store: Store) {
-      const last = failures.get(ctx.id);
-      return last && last.expires > Date.now() && last.binding === bindingDigest(ctx) && last.scope === scopeOf(store, ctx).digest;
+    recentFailure(ctx: Context, store: Store, notice = failures.get(ctx.id)) {
+      if (!notice || notice.expires <= Date.now() || notice.binding !== bindingDigest(ctx)) return;
+      if (notice.scope !== scopeOf(store, ctx).digest) return;
+      return notice.failure;
     },
     save(id: string, key: string, value: Staged) {
       clearStage();
@@ -325,7 +335,7 @@ export function operations(deps: InformationDeps, store: Store) {
     requireBinding(deps, ctx);
     return result;
   }
-  const status = async (owner: Requester, id: string) => {
+  const status = async (owner: Requester, id: string, adoption?: FailureNotice) => {
     if (deps.localGeneration) {
       for (const job of active.values()) {
         if (job.context.id !== id || job.context.owner.id !== owner.id) continue;
@@ -336,11 +346,13 @@ export function operations(deps: InformationDeps, store: Store) {
     const ctx = await observe(deps, retry, owner, id);
     const job = active.get(ctx.key);
     const result = await describe(deps, store, retry, ctx, job?.context.id === id && job.context.generation === ctx.generation ? job : undefined);
-    if (!job && !result.reason && retry.unavailable(ctx, store)) {
-      requireBinding(deps, ctx);
-      result.reason = 'MODEL_UNAVAILABLE';
-    }
-    return result;
+    // Only the adoption POST reports its failure instead of offering another verification.
+    const reportingAdoption = adoption && result.reason === 'ADOPTION_REQUIRED';
+    if (job || (result.reason && !reportingAdoption)) return result;
+    const recent = retry.recentFailure(ctx, store, adoption);
+    if (!recent) return result;
+    requireBinding(deps, ctx);
+    return { ...result, ...recent };
   };
   async function recheck(owner: Requester, id: string) {
     const ctx = await observe(deps, retry, owner, id);
@@ -381,13 +393,14 @@ export function operations(deps: InformationDeps, store: Store) {
     active.set(ctx.key, job);
     const started = Date.now();
     let failed: ReturnType<typeof operationFailure> | undefined;
+    let notice: FailureNotice | undefined;
     try {
       await execute(deps, store, ctx, job, retry, row, command, reviewed);
     } catch (error) {
       if (failure(error) === 'ACCESS_DENIED') retry.clear(id);
       if (!job.sent) store.finish(job.sequence, null);
       failed = operationFailure(job, error);
-      if (failed.reason === 'MODEL_UNAVAILABLE') retry.modelFailed(ctx, row.scopeDigest);
+      notice = retry.rememberFailure(ctx, row.scopeDigest, failed);
     } finally {
       active.delete(ctx.key);
       advance(job, 'idle');
@@ -396,8 +409,8 @@ export function operations(deps: InformationDeps, store: Store) {
       }
       logEvent('info', 'INFORMATION_OPERATION', { duration_ms: Date.now() - started, 'operation.outcome': failed?.reason ?? 'success' });
     }
-    const result = await status(owner, id);
-    return failed && failed.reason !== 'MODEL_UNAVAILABLE' ? { ...result, ...failed } : result;
+    const result = await status(owner, id, command.action === 'adopt' ? notice : undefined);
+    return failed && !notice ? { ...result, ...failed } : result;
   }
   function clearRetry() {
     retry.clear();
@@ -410,6 +423,6 @@ export function operations(deps: InformationDeps, store: Store) {
     clearRetry();
     for (const job of active.values()) if (!job.sent) job.controller.abort();
   }
-  return { status: guarded(status), discover: guarded(discover), start: guarded(start),
+  return { status: guarded((owner, id) => status(owner, id)), discover: guarded(discover), start: guarded(start),
     cancel: guarded(cancel), recheck: guarded(recheck), stop, clearRetry };
 }
