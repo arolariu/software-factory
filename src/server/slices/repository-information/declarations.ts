@@ -14,26 +14,39 @@ function identifier(node: Node | null) {
   return node && /^[\p{L}_$][\p{L}\p{M}\p{N}_$.]{0,255}$/u.test(node.text) ? node.text : null;
 }
 
+function namespaceName(node: Node, rules: Rules, depth = 1): string | null {
+  bound('Syntax depth', 'items', depth, 64);
+  if (!node.childCount) return identifier(node);
+  if (!rules.types.includes(node.type)) return null;
+  const parts = node.children.filter(child => !child?.isExtra);
+  if (parts.length !== 3 || !parts[0] || parts[1]?.type !== '.' || !parts[2]) return null;
+  const left = namespaceName(parts[0], rules, depth + 1);
+  const right = namespaceName(parts[2], rules, depth + 1);
+  return left && right ? `${left}.${right}` : null;
+}
+
 // A nested value, comment or unfamiliar syntax invalidates the whole annotation.
 function typeOnly(node: Node, rules: Rules, depth = 1): boolean {
   bound('Syntax depth', 'items', depth, 64);
   return rules.types.includes(node.type) && node.namedChildren.every(child => child && typeOnly(child, rules, depth + 1));
 }
 
-function parameterName(node: Node, rules: Rules['parameters']) {
-  const label = rules.first.includes(node.type) ? node.namedChild(0) :
-    rules.names.map(field => node.childForFieldName(field)).find(Boolean);
-  return label && rules.identifiers.includes(label.type) ? identifier(label) ?? '?' : '?';
+function parameterNames(node: Node, rules: Rules['parameters']) {
+  const labels = rules.first.includes(node.type) ? [node.namedChild(0)] :
+    rules.names.map(field => node.childrenForFieldName(field)).find(group => group.length) ?? [null];
+  return labels.map(label => label && rules.identifiers.includes(label.type) ? identifier(label) ?? '?' : '?');
 }
 
-function parameter(node: Node, rules: Rules) {
+function parameterGroup(node: Node, rules: Rules) {
   const { parameters } = rules;
-  if (parameters.direct.includes(node.type)) return identifier(node) ?? '?';
-  const name = parameterName(node, parameters);
+  if (parameters.direct.includes(node.type)) return [identifier(node) ?? '?'];
+  const names = parameterNames(node, parameters);
   const annotation = parameters.type && node.childForFieldName(parameters.type);
-  if (!annotation) return name;
+  if (!annotation) return names;
   const type = annotation.text.replace(/^:\s*/u, '');
-  return /^[\p{L}\p{M}\p{N}_$.,<>?[\] |&]{1,256}$/u.test(type) && typeOnly(annotation, rules) ? `${name}: ${type}` : name;
+  if (!/^[\p{L}\p{M}\p{N}_$.,<>?[\] |&]{1,256}$/u.test(type) || !typeOnly(annotation, rules)) return names;
+  bound('Declaration signature', 'items', names.length * (type.length + 2), 4096);
+  return names.map(name => `${name}: ${type}`);
 }
 
 function enclosing(node: Node, { receiver, scopes, containers }: Rules) {
@@ -65,7 +78,7 @@ function declaration(label: Node, namespace: string, output: ExtractedFile, lang
   const title = namespace + [...scope, name].join('.');
   bound('Declaration title', 'items', title.length, 1024);
   const params = node.childForFieldName(rules.parameters.field);
-  const args = params?.namedChildren.flatMap(p => p && !rules.parameters.skip.includes(p.type) ? [parameter(p, rules)] : []);
+  const args = params?.namedChildren.flatMap(p => p && !rules.parameters.skip.includes(p.type) ? parameterGroup(p, rules) : []);
   const signature = args ? `${title}(${args.join(', ')})` : title;
   bound('Declaration signature', 'items', signature.length, 4096);
   const start = at(label.startIndex), end = at(label.endIndex);
@@ -82,14 +95,15 @@ function capture(root: Node, query: Query, id: string, rules: Rules, text: strin
   const at = byteOffsets(text);
   const matches = query.captures(root, { matchLimit: 4096 });
   if (query.didExceedMatchLimit()) bound('Syntax matches', 'items', 4097, 4096);
-  let namespace = '';
+  let namespace: string | null = '';
   for (const { name, node } of matches) {
     signal.throwIfAborted();
     if (name === 'namespace') {
-      const label = identifier(node);
-      if (label) namespace = `${label}.`;
-    } else if (name === 'label') declaration(node, namespace, result, id, rules, at);
-    else if (/^\.\.?\//u.test(node.text) && !/[#?%\\]/u.test(node.text) && node.text.length <= 1024) {
+      const label = namespaceName(node, rules);
+      namespace = label && Array.from(label).length <= 256 ? `${label}.` : null;
+    } else if (name === 'label') {
+      if (namespace !== null) declaration(node, namespace, result, id, rules, at);
+    } else if (/^\.\.?\//u.test(node.text) && !/[#?%\\]/u.test(node.text) && node.text.length <= 1024) {
       result.links.push({ kind: 'import', url: node.text, start: at(node.startIndex), end: at(node.endIndex) });
       bound('References', 'items', result.links.length, 4096);
     }

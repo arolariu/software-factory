@@ -37,6 +37,14 @@ it('distinguishes overloads in partial classes without comments, bodies or defau
   expect(JSON.stringify(result)).not.toMatch(/omittedCanary/i);
 });
 
+it('never falls back to a shorter title for unknown file scopes', async () => {
+  const body = 'class Order { public void Save(){} }';
+  const scoped = await extract('Order.cs', `namespace Acme . Orders; ${body}`);
+  expect(scoped.records.map(r => r.title)).toEqual(['Acme.Orders.Order', 'Acme.Orders.Order.Save']);
+  const unknown = await extract('Order.cs', `namespace @Acme . Orders; ${body}`);
+  expect(unknown.records).toEqual([]);
+});
+
 it('extracts TSX and generic TypeScript signatures but never literal types or implementation text', async () => {
   const ts = await extract('Order.ts', `export class Order {
     save(mode: "hiddenCanary", options: Map<string, Array<number>>) { const hiddenCanary = 1; }
@@ -65,6 +73,13 @@ it('drops Go array lengths while retaining ordinary named and slice types', asyn
   const result = await extract('api.go', 'package api\nfunc Save(mode [42]byte, id Id32, data []byte) {}');
   expect(result.records).toMatchObject([{ signature: 'Save(mode, id: Id32, data: []byte)' }]);
   expect(result.records.flatMap(r => r.terms)).not.toContain('42');
+});
+
+it('keeps every name in grouped parameters with the same screened annotation and postings', async () => {
+  const { records } = await extract('api.go', 'package api\nfunc Sum(left, right int, first, last [42]byte) int { return 0 }');
+  expect(records).toMatchObject([{ signature: 'Sum(left: int, right: int, first, last)' }]);
+  expect(records[0]!.terms).toEqual(expect.arrayContaining(['left', 'right', 'first', 'last', 'int']));
+  expect(records[0]!.terms).not.toContain('42');
 });
 
 it('never treats Rust literal patterns as parameter names or const arguments as types', async () => {

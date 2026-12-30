@@ -67,6 +67,19 @@ it('keeps direct module imports and re-exports separate from imported declaratio
   expect(entries[2]!.edges).toMatchObject([{ kind: 'defines', target: files[2]!.records[0]!.id }]);
 });
 
+it('resolves only the fully qualified fragment in a spaced file scope without retaining comments', async () => {
+  const { files, entries } = await graph({
+    'doc.md': '[Short](Order.cs#Order.Save) [Full](Order.cs#Acme.Orders.Order.Save)',
+    'Order.cs': 'namespace Acme /*privateCanary*/ . Orders; class Order { public void Save(){} }',
+  });
+  const records = files[1]!.records;
+  expect(records.map(r => r.title)).toEqual(['Acme.Orders.Order', 'Acme.Orders.Order.Save']);
+  expect(entries[0]!.edges.slice(1)).toMatchObject([
+    { state: 'missing', target: null }, { state: 'resolved', target: records[1]!.id },
+  ]);
+  expect(JSON.stringify(files)).not.toContain('privateCanary');
+});
+
 it('resolves repeated GFM slugs, encoded paths and used definitions, not ambiguous overloads', async () => {
   const { files, entries, coverage } = await graph({
     'doc.md': '[First][ref] [Second](a%20b.md#café-1) [Run](api.ts#run)\n\n[ref]: a%20b.md#caf%C3%A9\n[unused]: api.ts',

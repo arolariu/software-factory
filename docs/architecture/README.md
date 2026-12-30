@@ -418,6 +418,9 @@ store. It checks the grammar ABI and turns closed JSON mappings into fixed
 queries. Extraction runs offline, without builds, project plugins, repository
 code execution or inferred calls. Markdown requires no external assets.
 Records identify declarations by their original identifier byte span, not a body.
+File-scoped names use validated identifier components, not intervening text.
+If a scope is unrecognized, its declarations cannot become unqualified targets.
+Grouped parameters keep each name with its shared, screened annotation.
 Parameter annotations are kept only when every named node belongs to the
 grammar's supported type syntax. A literal, expression, comment or unknown
 node drops the annotation from both the signature and its lexical terms.
