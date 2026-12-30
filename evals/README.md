@@ -7,6 +7,8 @@ npm run eval -- --dry
 npm run eval -- --smoke
 npm run eval -- embedding
 npm run eval -- embedding bge granite
+npm run eval -- production
+npm run eval -- production granite311
 ```
 
 Dry lists immutable experiments and checks the frozen inputs. Smoke checks the scoring,
@@ -17,9 +19,18 @@ directory containing subdirectories named after the [recipes](experiments/embedd
 outside Git. Supply the exact listed paths and bytes from the specified immutable revisions.
 The two existing controls use their original notices. For other models whose repository
 declares a license but supplies no text, `LICENSE.txt` is the pinned Apache-2.0 text
-from `@huggingface/transformers` or the [MIT text](../scripts/licenses/MIT.txt) with LF
+from `@huggingface/tokenizers/LICENSE` with one leading LF added, or the [MIT text](../scripts/licenses/MIT.txt) with LF
 endings and `<year> <copyright holders>` replaced by `hotchpotch`. No repository code,
 custom tokenizer plugins, model cache, installers or hosted judges participate.
+
+`production` seeds isolated stores from `SF_EVAL_MODELS`, opens the shipping
+CPU adapter and exercises both connectors on the same frozen cases and
+cost gates. With no IDs it runs `granite`, `granite311`, `bekko8`, `bekko25`
+in fresh processes and then switches Granite → Bekko → Granite on one runtime.
+Production peak RSS includes the test runner and both connectors; cold time
+starts after offline provisioning. Run on a quiet host. Check ignored
+`evals/reports/production-*.json` for costs and failed gates. The historical
+BGE directory is unnecessary for these replays.
 
 The [synthetic set](datasets/embedding-v1.ts) has 27 target files, three questions
 per target, nine distractors, 45 section and 36 declaration cases. Queries never see

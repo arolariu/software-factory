@@ -9,7 +9,7 @@ import { assess, costsExceeded, mean, scores } from '../scorers/embedding.js';
 import { encoder } from './encoder.js';
 
 type Inputs = ReturnType<typeof embeddingInputs>;
-type Model = Awaited<ReturnType<typeof encoder>>;
+type Model = Pick<Awaited<ReturnType<typeof encoder>>, 'passage' | 'query'>;
 type Adapter = Awaited<ReturnType<typeof pairedRepositories>>['classic'];
 
 const signal = AbortSignal.timeout(600_000);
@@ -95,14 +95,14 @@ async function measure(adapter: Adapter, data: ReturnType<typeof corpus>, model:
   return { metrics: first.metrics, digest: fingerprint([records, first.digest]), costs };
 }
 
-async function benchmark(model: Model) {
+export async function benchmark(model: Model) {
   const data = corpus();
   const { passage } = model;
   const timings: number[] = [];
   const pair = await pairedRepositories(data.files, {
     descriptor: passage.descriptor,
     open: async () => ({
-      ...passage,
+      descriptor: passage.descriptor, budget: passage.budget,
       async encode(inputs, signal) {
         const start = performance.now();
         const output = await passage.encode(inputs, signal);

@@ -25,7 +25,6 @@ Developer tools may have installed it already; the desktop package does not incl
 
 ```bash
 npm ci --ignore-scripts --strict-peer-deps
-npm run model:prepare -- --fetch
 npm run check
 npm test
 ```
@@ -35,36 +34,21 @@ grammar and capture-rule fixtures against the release catalog offline.
 The [tests](src/server/slices/repository-information/syntax.test-helper.ts)
 provision isolated stores; they do not read an installed factory’s packs.
 
-Source builds and [embedding tests](src/server/slices/repository-information/embeddings.test.ts)
-need one [pinned model](src/server/slices/repository-information/model-assets.ts).
-`--fetch` explicitly authorizes the [provisioner](scripts/prepare-model.mjs) to
-read public IBM revision metadata and five files (about 124 MB) from Hugging Face
-over HTTPS. It sends no credentials. For offline setup instead, run
-`npm run model:prepare -- --from PATH` with a previously prepared
-`.models/granite` directory. For the five original files, pass their directory
-and a second argument naming a JSON record with `model`, `revision` and `license`.
-The provisioner checks the pins and Apache-2.0 text before publishing the directory.
-Run `npm run model:prepare` without arguments to verify it offline. If verification
-fails, move the damaged directory aside before provisioning again. Never commit it.
-`npm run build` verifies the local inputs without fetching the model. For a
-[first web upgrade](docs/operations.md#update-the-app), set `SF_BUILD_MODEL_DIR`
-to an absolute path to a prepared `granite` directory for that build only.
-The build verifies it and imports it when the cache is absent. Plain
-`npm run model:prepare` and the running server ignore this variable. The
-[staging step](scripts/stage-model.mjs) checks both copies, puts the seven
-verified files in `dist/server/models/granite` and writes attribution and
-the ONNX Runtime license to `dist/server/models/NOTICE.txt`. Keep these together.
-Type checks, discovery and ordinary issue drafting need no model. Tests
-and the runtime never download it.
+Builds and ordinary tests need no weights. They exercise the pinned CPU
+runtime and tokenizer with a [weight-free graph](src/server/slices/repository-information/fixture-model.test-helper.ts).
+The build checks model attribution and writes `dist/server/INFERENCE-NOTICES.txt`.
+For changes to the [model catalog](src/server/slices/repository-information/model-catalog.ts),
+run `npm run eval -- production` with separately verified inputs as described
+in `evals/README.md`. Never commit weights. For manual indexing, use the owner's reviewed
+download or [seed the store offline](docs/operations.md#provision-language-packs-offline).
 
 The [offline check](scripts/smoke-embedding.mjs) imports the compiled adapter
-without loading native dependencies, then opens the model,
-runs a passage and query through its own worker, then closes the session.
+without loading native dependencies. It opens the synthetic graph, runs a
+passage and query through its own worker, then closes the session.
 It rejects dependencies outside the product and network attempts in either
 thread. The container repeats it without network access in the production
-image. Desktop CI and release builds pass `--fetch-model` to the packager
-to provision clean checkouts, then check both staged and unpacked resources
-with the shipped Node executable. Local desktop builds use the prepared files.
+image. Desktop CI and release builds check both staged and unpacked resources
+with the shipped Node executable.
 When updating the pins, verify the upstream license, asset inventory, CPU
 recipe, quality controls and native checks on all three targets.
 Refresh the [native inventory](src/server/slices/repository-information/native-runtime.ts)
