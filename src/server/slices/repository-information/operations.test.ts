@@ -622,7 +622,9 @@ it('never consumes a failed reindex as permission to write during adoption', asy
   await service.start(owner, id, { ...command, ...await reviewAll(service, owner, id),
     action: 'adopt', expectedHead: state.head, requestId: 'other' });
   state.head = initial.head;
-  const adopted = await service.start(owner, id, { ...command, action: 'adopt', requestId: 'restored' });
+  const restored = { ...command, action: 'adopt' as const, requestId: 'restored' };
+  await expect(service.start(owner, id, restored)).rejects.toThrow('ACTION_UNAVAILABLE');
+  const adopted = await service.start(owner, id, { ...restored, ...await reviewAll(service, owner, id) });
   expect(state.writes).toBe(1);
   expect(adopted.state).toBe('stale');
 });
