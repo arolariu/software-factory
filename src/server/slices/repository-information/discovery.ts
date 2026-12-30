@@ -14,16 +14,19 @@ interface Binding {
   generation: number;
   pin: SourcePin;
   head: string | null;
+  host?: string;
   author?: string;
   writable?: boolean;
   session?: string | undefined;
 }
 
+type Observation = Pick<Binding, 'generation' | 'host' | 'author' | 'writable'> & Partial<Pick<Binding, 'key' | 'pin' | 'head'>>;
+
 interface Review {
   ownerId: string;
   connectionId: string;
   generation: number;
-  binding: string;
+  binding: ReturnType<typeof identity>;
   session: string;
   fingerprint: string;
   retryDigest: string;
@@ -35,8 +38,16 @@ interface Review {
   approval?: { selection: string; digest: string; view: PackPlanDto };
 }
 
-function identity({ owner, id, key, generation, pin, head, author, writable }: Binding) {
-  return sha256Hex(canonicalJson([owner.id, id, key, generation, pin, head, author ?? '', writable ?? false, policyVersion]));
+function identity({ host, generation, author, writable, key, pin, head }: Observation) {
+  const access = sha256Hex(canonicalJson([host ?? 'local', generation, author ?? '', writable ?? false, policyVersion]));
+  return { access, source: pin && sha256Hex(canonicalJson([key, pin])), head };
+}
+
+function matches({ binding }: Review, observed: Review['binding']) {
+  // An unread ref is unknown, not the same as an observed missing branch.
+  return binding.access === observed.access &&
+    (observed.source === undefined || binding.source === observed.source) &&
+    (observed.head === undefined || binding.head === observed.head);
 }
 
 function validSelection(review: Review, selected: number[]) {
@@ -50,7 +61,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
   function current(ctx: Binding, fingerprint: string) {
     const review = reviews.get(fingerprint);
     if (!review || review.ownerId !== ctx.owner.id || review.connectionId !== ctx.id) throw new ApiFailure('ACTION_UNAVAILABLE');
-    if (review.expires <= Date.now() || review.binding !== identity(ctx) || review.session !== sha256Hex(ctx.session ?? '') ||
+    if (review.expires <= Date.now() || !matches(review, identity(ctx)) || review.session !== sha256Hex(ctx.session ?? '') ||
       review.scopeDigest !== readScope(ctx).digest) {
       reviews.delete(fingerprint);
       throw new ApiFailure('ACTION_UNAVAILABLE');
@@ -67,7 +78,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
     const approved = new Set(groups);
     for (const group of inventory.groups) group.approved = approved.has(groupId(group));
     const session = sha256Hex(ctx.session ?? '');
-    const retryDigest = sha256Hex(canonicalJson([binding, session, inventory.digest, inventory.skipped]));
+    const retryDigest = sha256Hex(canonicalJson([ctx.owner.id, ctx.id, binding, session, inventory.digest, inventory.skipped]));
     // Equal inputs may reuse refused staging, never another review's lifetime or page cursor.
     const fingerprint = sha256Hex(canonicalJson([retryDigest, scopeDigest, randomUUID()]));
     const now = Date.now();
@@ -100,12 +111,12 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
         },
       };
     },
-    retire(owner: Requester, id: string, { fresh, session }: { fresh?: Binding; session?: string } = {}) {
+    retire(owner: Requester, id: string, { fresh, session }: { fresh?: Observation; session?: string } = {}) {
       // Status and recovery observe revisions too, but are not tied to a review's session.
       const binding = fresh && identity(fresh);
       for (const review of reviews.values()) {
         if (session && review.session !== sha256Hex(session)) continue;
-        if (review.ownerId === owner.id && review.connectionId === id && review.binding !== binding) {
+        if (review.ownerId === owner.id && review.connectionId === id && (!binding || !matches(review, binding))) {
           reviews.delete(review.fingerprint);
         }
       }

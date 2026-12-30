@@ -382,7 +382,8 @@ fingerprint, action and selected positions. It checks language files locally. Ea
 review keeps one current pack plan, bound to the session, selection and action.
 Starting another inspection of that review supersedes an earlier confirmation
 even while it checks local files. An observed change in access, repository
-identity, author or either revision retires affected reviews permanently.
+identity, author or either revision retires affected reviews immediately,
+even if a later read times out. A timeout alone does not retire a review.
 Restoring the earlier value does not restore consent.
 The browser sends the plan's `digest` as `planDigest` on the operation, never
 a file, URL or version. A missing digest cannot authorize a transfer. Changed

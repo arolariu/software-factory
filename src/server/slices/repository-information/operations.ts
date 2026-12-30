@@ -42,14 +42,17 @@ function createObserver(deps: InformationDeps, retry: { clear(id: string): void 
     try {
       signal.throwIfAborted();
       const access = await deps.access(owner, id);
+      reviews.retire(owner, id, { fresh: access });
       if (!access.writable) retry.clear(id);
       const git = publication(access.git);
       const pin = await access.reader.pin(signal);
+      const key = sha256Hex(canonicalJson([access.host ?? 'local', pin.repositoryId]));
+      const pinned = { ...access, git, pin, key };
+      reviews.retire(owner, id, { fresh: pinned });
       signal.throwIfAborted();
       const head = await git.head();
-      const key = sha256Hex(canonicalJson([access.host ?? 'local', pin.repositoryId]));
       const source = { ref: pin.ref, commit: pin.commit };
-      const ctx = { ...access, git, pin, head, key, source, id, owner, reviews, packs: deps.packs, session: deps.sessionOwner && session };
+      const ctx = { ...pinned, head, source, id, owner, reviews, packs: deps.packs, session: deps.sessionOwner && session };
       reviews.retire(owner, id, { fresh: ctx });
       return ctx;
     } catch (error) {

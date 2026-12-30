@@ -155,6 +155,39 @@ it('retires reviews only for the owner and connection with observed drift', asyn
   await expect(plan()).rejects.toThrow('ACTION_UNAVAILABLE');
 });
 
+it.each([
+  ['write access', 'head'], ['author', 'head'], ['source', 'head'], ['generation', 'pin'], ['host', 'pin'],
+  ['none', 'head'], ['none', 'pin'],
+] as const)('retains only approvals without observed drift (%s) before a %s timeout', async (change, timeout) => {
+  const { app, headers, url, owner, connectionId, deps, discover, state } = await authenticatedRoutes();
+  onTestFinished(async () => { await app.close(); });
+  const post = (path: string, payload: object) => app.inject({ url: url + path, method: 'POST', headers, payload });
+  const page = (await discover()).json();
+  const selection = { discovery: page.fingerprint, selected: [1], action: 'index' };
+  const plan = (await post('/plan', selection)).json();
+  expect(plan.digest).toBeTypeOf('string');
+  const access = deps.access;
+  const original = await access(owner, connectionId);
+  const unavailable = async () => { throw new DOMException('unavailable', 'TimeoutError'); };
+  deps.access = async () => ({
+    ...original,
+    writable: change !== 'write access',
+    author: change === 'author' ? 'Changed' : original.author,
+    generation: change === 'generation' ? original.generation + 1 : original.generation,
+    ...(change === 'host' && { host: 'github.com' }),
+    reader: timeout === 'pin' ? { ...original.reader, pin: unavailable } : original.reader,
+    git: { ...original.git, head: unavailable },
+  });
+  if (change === 'source') state.source = 'e'.repeat(40);
+  expect((await discover()).json()).toEqual({ reason: 'TIMEOUT' });
+  deps.access = access;
+  state.source = page.source.commit;
+  const result = await post('/operations', { ...selection, planDigest: plan.digest, requestId: 'reviewed',
+    expectedSource: page.source, expectedHead: page.head, generation: page.generation });
+  expect(result.statusCode).toBe(change === 'none' ? 200 : 409);
+  expect(state.writes).toBe(change === 'none' ? 1 : 0);
+});
+
 it('does not reserve scope or download when a newer inspection supersedes operation preflight', async () => {
   const { app, url, connectionId, state, deps, discover, headers } = await authenticatedRoutes(new Map([['a.ts', 'class A {}']]));
   const root = mkdtempSync(join(tmpdir(), 'superseded-'));
