@@ -46,6 +46,37 @@ it('requires the bound GitHub repository ID and explicit boolean push permission
   expect(pair.paths.slice(start)).toEqual([repo]);
 });
 
+it.each(['/user', '/repos/fixture/catalog/git/ref/heads/release/next'])(
+  'retires the old grant on GitHub default drift before a stalled %s fails', async path => {
+    const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
+    const { owner, id, module, index, costs } = pair.github;
+    await index();
+    const signal = new AbortController().signal;
+    const result = await module.candidates(owner, id, { text: 'Ballast' }, signal);
+    const selection = { snapshot: result.snapshot!, id: result.candidates[0]!.id };
+    const resolve = () => module.resolve(owner, id, selection, signal);
+    const before = costs().reads;
+    const entered = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    pair.changeDefault('release/next');
+    pair.respondOnce(path, () => {
+      entered.resolve();
+      return response.promise;
+    });
+    const status = module.status(owner, id);
+    await Promise.race([entered.promise, status.then(() => { throw new Error('Missing probe'); })]);
+    pair.changeDefault('reviewed');
+    try {
+      await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+    } finally {
+      response.resolve(Response.json({}));
+      await expect(status).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    }
+    await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+    expect(costs().reads).toEqual(before);
+  },
+);
+
 it('verifies GitHub metadata once per observation around warm search and resolution', async () => {
   const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
   const { owner, id, module, index } = pair.github;
@@ -68,7 +99,7 @@ it('verifies GitHub metadata once per observation around warm search and resolut
 
   pair.duringRead(async () => pair.changeDefault('release/next'));
   await expect(resolve()).rejects.toMatchObject({ code: 'STALE' });
-  expect(pair.paths.at(-1)).toBe(`${repo}/git/ref/heads/release/next`);
+  expect(pair.paths.at(-1)).toBe('/user');
 });
 
 it('does not retry GitHub metadata or probe a ref when the verified default is missing', async () => {

@@ -49,11 +49,14 @@ export function githubSource(repositoryId: string, get: (path: string, signal: A
       if (data.length !== files.length) throw new Error('CACHE_UNAVAILABLE');
       files.forEach((file, i) => blobs.set(file.blob, data[i]!));
     },
-    async pin(signal) {
+    async pin(signal, observedRef) {
+      signal.throwIfAborted();
       const repo = verified ?? githubSourceMetadata(await get('', signal));
       if (repo.repositoryId !== repositoryId) throw new SourceFailure('STALE', 'Repository binding changed');
       if (!repo.source) throw new ApiFailure('PROVIDER_ERROR');
       const { ref, path } = repo.source;
+      if (!verified) observedRef?.(ref);
+      signal.throwIfAborted();
       const target = payload(Type.Object({ ref: Type.String(), object: Type.Object({ type: Type.Literal('commit'), sha }) }),
         await get(path, signal));
       if (target.ref !== ref) throw new SourceFailure('STALE', 'Source ref changed');

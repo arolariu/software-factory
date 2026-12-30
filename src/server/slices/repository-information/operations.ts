@@ -48,16 +48,17 @@ export async function observe(deps: InformationDeps, observer: Pick<Reader, 'wat
   const watch = observer.watch(owner, id);
   try {
     // A later probe can stall or fail. Retire mismatches before awaiting it.
-    const access = await deps.access(owner, id);
+    const observedRef = (ref: string) => watch.observed({ refDigest: sha256Hex(ref) });
+    const access = await deps.access(owner, id, observedRef);
     const host = access.host ?? 'local';
     const authority = { generation: access.generation, principal: sha256Hex(canonicalJson([host, access.author])) };
     watch.observed(authority);
     if (!access.writable) observer.clear?.(id);
     signal.throwIfAborted();
     const git = publication(access.git);
-    const pin = await access.reader.pin(signal);
+    const pin = await access.reader.pin(signal, observedRef);
     const key = sha256Hex(canonicalJson([host, pin.repositoryId]));
-    const revision = { key, pinDigest: sha256Hex(canonicalJson(pin)) };
+    const revision = { key, refDigest: sha256Hex(pin.ref), pinDigest: sha256Hex(canonicalJson(pin)) };
     watch.observed(revision);
     signal.throwIfAborted();
     const head = await git.head();
@@ -109,6 +110,7 @@ export function contextChange(ctx: SnapshotKey['binding'], fresh: Partial<Snapsh
   if (('principal' in fresh && ctx.principal !== fresh.principal) || ('generation' in fresh && ctx.generation !== fresh.generation) ||
       ('key' in fresh && ctx.key !== fresh.key)) return 'ACCESS_DENIED';
   if ('head' in fresh && ctx.head !== fresh.head) return 'HEAD_CHANGED';
+  if ('refDigest' in fresh && ctx.refDigest !== fresh.refDigest) return 'SOURCE_CHANGED';
   return 'pinDigest' in fresh && ctx.pinDigest !== fresh.pinDigest ? 'SOURCE_CHANGED' : null;
 }
 

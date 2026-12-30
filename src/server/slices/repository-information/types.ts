@@ -39,7 +39,7 @@ export interface InformationDeps {
     close?(): Promise<void>;
   };
   localGeneration?(owner: Requester, id: string): number | undefined;
-  access(owner: Requester, id: string): Promise<{
+  access(owner: Requester, id: string, observedRef?: (ref: string) => void): Promise<{
     reader: SourceReader;
     git: ReturnType<typeof githubPublication>;
     author: string;
@@ -62,7 +62,7 @@ export interface SourceFile {
 }
 
 export interface SourceReader {
-  pin(signal: AbortSignal): Promise<SourcePin>;
+  pin(signal: AbortSignal, observedRef?: (ref: string) => void): Promise<SourcePin>;
   list(pin: SourcePin, signal: AbortSignal): Promise<readonly SourceFile[]>;
   read(pin: SourcePin, file: SourceFile, signal: AbortSignal): Promise<Uint8Array>;
   preload?(files: readonly SourceFile[], signal: AbortSignal): Promise<void>;
@@ -135,6 +135,7 @@ export interface SnapshotKey {
     principal: string;
     generation: number;
     key: string;
+    refDigest: string;
     pinDigest: string;
     head: string | null;
   };

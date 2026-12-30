@@ -178,7 +178,7 @@ export function createConfiguredPortal(
     localGeneration(owner, id) {
       return repositoryAccess(id, owner) === 'valid' ? resolveRepository(id, owner)?.generation : undefined;
     },
-    async access(owner, id) {
+    async access(owner, id, observedRef) {
       if (localGit?.resolve(id, owner)) {
         await localGit.verify(id, owner);
         const binding = localGit.requireBinding(id, owner);
@@ -192,6 +192,7 @@ export function createConfiguredPortal(
       const api = coordinator.client(connection, token, owner, id, 6 * 1024 ** 2, 32 * 1024 ** 2, subject);
       const verified = githubSourceMetadata(await api.request(''));
       if (verified.repositoryId !== connection.repositoryId) throw new ApiFailure('NOT_FOUND');
+      if (verified.source) observedRef?.(verified.source.ref);
       const registration = setup.registry.registration(host, 'repository');
       const profile = await transport.verifyIdentity(registration, await identity.readTokens(connection.grantId, owner), null);
       if (profile.subject !== subject) throw new ApiFailure('ACCESS_DENIED');

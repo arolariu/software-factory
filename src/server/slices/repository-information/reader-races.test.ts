@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { evaluationFixture } from './evaluation.test-helper.js';
+import { githubSource } from './github-source.js';
 
 const signal = new AbortController().signal;
 
@@ -65,6 +66,18 @@ it('retires a grant immediately when final verification sees a changed pin befor
   vi.mocked(access.git.head).mockRestore();
   await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
   expect(read).toHaveBeenCalledOnce();
+});
+
+it('retires grants when standalone GitHub metadata changes before a failed ref lookup', async () => {
+  const { owner, id, service, access, deps, selection, search } = await fixture();
+  const first = await selection();
+  const reader = githubSource('42', async path => {
+    if (!path) return { id: 42, default_branch: 'other' };
+    throw new Error('offline');
+  });
+  vi.spyOn(deps, 'access').mockResolvedValueOnce({ ...access, reader });
+  expect((await search()).reason).toBe('FAILED');
+  await expect(service.resolve(owner, id, first, signal)).rejects.toMatchObject({ code: 'UNVERIFIED' });
 });
 
 it('retires cold and queued discoveries on a replacement principal before a cache slot exists', async () => {
