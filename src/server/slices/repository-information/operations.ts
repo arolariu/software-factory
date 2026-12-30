@@ -305,7 +305,10 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
   const staged = cached ?? await stage(store, current, job, !!row.adopted, command.action, inventory, check);
   advance(job, 'verifying');
   const fresh = await revalidate();
-  if ('verifiedDigest' in staged) return store.finish(job.sequence, ctx.head, staged.verifiedDigest);
+  if ('verifiedDigest' in staged) {
+    reviewed.check();
+    return store.finish(job.sequence, ctx.head, staged.verifiedDigest);
+  }
   const digest = treeDigest(staged.tree);
   const head = await fresh.git.publish({ ...row, digest }, staged.tree, staged.previous, () => {
     check();

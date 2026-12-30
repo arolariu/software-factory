@@ -602,6 +602,32 @@ it('does not downgrade a trusted v4 from a newer processor', async () => {
   expect(state.writes).toBe(1);
 });
 
+it.each([
+  ['adopt', 'restored head'], ['reindex', 'restored head'], ['reindex', 'expiry'],
+] as const)('requires a live review to confirm %s without publication after %s during staging', async (action, change) => {
+  const { deps, owner, connectionId: id, service, state, index } = await evaluationFixture(new Map([['README.md', 'Guide']]));
+  const initial = await index();
+  if (action === 'adopt') state.generation++;
+  const command = { action, requestId: 'verify', generation: state.generation, expectedHead: initial.head,
+    expectedSource: initial.source!, ...await reviewAll(service, owner, id) };
+  const { git } = await deps.access(owner, id);
+  vi.spyOn(git, 'readTree').mockImplementationOnce(async () => {
+    if (change === 'expiry') {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 300_000);
+      onTestFinished(() => { clock.mockRestore(); });
+    } else {
+      state.head = 'e'.repeat(40);
+      await service.recheck(owner, id);
+      state.head = initial.head;
+    }
+    return state.tree;
+  });
+  expect((await service.start(owner, id, command)).reason).toBe('PACK_REVIEW_CHANGED');
+  await expect(service.start(owner, id, command)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect((await service.status(owner, id)).reason).toBe(action === 'adopt' ? 'ADOPTION_REQUIRED' : null);
+  expect(state.writes).toBe(1);
+});
+
 it('never consumes a failed reindex as permission to write during adoption', async () => {
   const { deps, owner, connectionId: id, index, state } = await evaluationFixture();
   const initial = await index();

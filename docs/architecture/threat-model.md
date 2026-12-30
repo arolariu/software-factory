@@ -376,7 +376,8 @@ blob. Rebuild from that source before adoption, including after local consent
 was lost. Never adopt versions 1–3 or an unknown layout, or replace a newer
 format. Only a locally verified legacy head permits
 a clean rebuild on owner request.
-Check access and both refs again before publishing or confirming adoption.
+Check access, both refs and the live review again before publishing,
+confirming adoption or recording an unchanged refresh.
 
 ## Accepted risks
 
