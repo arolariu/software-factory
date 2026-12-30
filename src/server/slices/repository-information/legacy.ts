@@ -57,10 +57,11 @@ function checkRecipe({ embedding, parserVersions, chunkerVersion, rankingVersion
     embedding.modelRevision === 'ea104dacec62c0de699686887e3f920caeb4f3e3' &&
     embedding.tokenizerVersion === 'transformers.js-4.3.2:int8:cls:normalized:batch16:query-v1';
   const version = bge ? 2 : 1;
-  const parser = original && parserVersions.markdown === 1 ? 1 : 2;
+  const parsers = bge ? [[3, 2, 2]] : [[1, 1, 1], [2, 2, 2]];
+  const known = parsers.some(([markdown, typescript, csharp]) => parserVersions.markdown === markdown &&
+    parserVersions.typescript === typescript && parserVersions.csharp === csharp);
   if ((!original && !bge) || embedding.dimensions !== 384 || policyVersion !== 1 || rankingVersion !== version ||
-    chunkerVersion !== version || parserVersions.markdown !== (bge ? 3 : parser) ||
-    parserVersions.csharp !== parser || parserVersions.typescript !== parser) throw new Error('INCOMPATIBLE');
+    chunkerVersion !== version || !known) throw new Error('INCOMPATIBLE');
 }
 
 export function checkLegacyHead(tree: SnapshotTree) {
