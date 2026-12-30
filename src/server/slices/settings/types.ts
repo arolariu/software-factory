@@ -70,7 +70,7 @@ export interface AuthorizationIdentityPort {
     authorize?: () => void,
   ): { redirectTo?: string; sessionId?: string; connectionId?: string };
   isRequesterSession(sessionHash: string, requester: Requester): boolean;
-  recordRepositoryDenial(requester: Requester, intent: Intent, subject: string): void;
+  recordRepositoryDenial(requester: Requester, intent: Intent, subject: string, pending?: () => boolean): void;
 }
 
 /** Finds out who a session belongs to, once a repository is connected. */

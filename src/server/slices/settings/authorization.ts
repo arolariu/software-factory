@@ -341,12 +341,9 @@ export function createAuthorizationService({
       } catch (error) {
         if (error instanceof RepositoryAuthorizationDenied && row.requester_id) {
           const requester = { id: row.requester_id };
-          db.transaction(() => {
-            const pending = pollingFlow.get(row.id, row.session_hash, clock(), row.credential_ref);
-            if (pending && identity.isRequesterSession(row.session_hash, requester)) {
-              identity.recordRepositoryDenial(requester, intent, error.subject);
-            }
-          }).immediate();
+          identity.recordRepositoryDenial(requester, intent, error.subject, () =>
+            !!pollingFlow.get(row.id, row.session_hash, clock(), row.credential_ref) &&
+            identity.isRequesterSession(row.session_hash, requester));
         }
         if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') {
           retry(row.interval_ms + DEVICE_SLOW_DOWN_BACKOFF_MS);

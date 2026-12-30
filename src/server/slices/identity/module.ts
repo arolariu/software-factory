@@ -91,6 +91,7 @@ export interface IdentityOptions extends Transport {
   vault: CredentialVault;
   origin: string;
   registry: Registry;
+  onRepositoryDenied?: (connectionId: string) => void;
   fetcher?: typeof fetch;
   now?: () => number;
   /** Desktop only: a session lasts until sign-out. */
@@ -144,7 +145,7 @@ export interface IdentityModule extends Omit<IdentityPort, 'copilotCatalog'> {
   isRequesterSession(sessionHash: string, requester: Requester): boolean;
   /** Tells whether this owner is signed in anywhere. Their portal grant can't, because it outlives signing out. */
   hasSession(requester: Requester): boolean;
-  recordRepositoryDenial(requester: Requester, intent: Intent, subject: string): void;
+  recordRepositoryDenial(requester: Requester, intent: Intent, subject: string, pending?: () => boolean): void;
   disconnectRepository(connectionId: string, requester: Requester): void;
   repositoryContext(connectionId: string, requester: Requester): IdentityRepositoryContext | undefined;
   markConnectionVerified(connectionId: string, requester: Requester, generation: number): void;
@@ -162,6 +163,7 @@ export function createIdentity({
   vault,
   origin,
   registry,
+  onRepositoryDenied,
   redeem,
   refresh,
   fetchProfileLogin,
@@ -292,6 +294,14 @@ export function createIdentity({
     return { authorizationUrl: authorizationUrl(registration, callbackUrl(provider), state, verifier) };
   }
 
+  function recordRepositoryDenial(requester: Requester, intent: Intent, subject: string, pending?: () => boolean) {
+    const denied = db.transaction(() => {
+      if (pending && !pending()) return undefined;
+      return store.recordRepositoryDenial(requester, intent, subject);
+    }).immediate();
+    if (denied) onRepositoryDenied?.(denied);
+  }
+
   async function completeAuthorization(
     provider: AuthorizationProvider,
     sessionId: string,
@@ -316,7 +326,7 @@ export function createIdentity({
       target: intent.target,
     }).catch((error: unknown) => {
       if (error instanceof RepositoryAuthorizationDenied && session.user_id && getSession(sessionId)) {
-        store.recordRepositoryDenial({ id: session.user_id }, intent, error.subject);
+        recordRepositoryDenial({ id: session.user_id }, intent, error.subject);
       }
       throw error;
     });
@@ -666,7 +676,7 @@ export function createIdentity({
       return store.getSessionByHash(sessionHash)?.user_id === requester.id;
     },
     hasSession: (requester: Requester) => store.hasSession(requester.id),
-    recordRepositoryDenial: store.recordRepositoryDenial,
+    recordRepositoryDenial,
     disconnectRepository: store.disconnectRepository,
     repositoryContext(connectionId: string, requester: Requester): IdentityRepositoryContext | undefined {
       const row = getConnection(connectionId, requester.id);
