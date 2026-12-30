@@ -186,21 +186,26 @@ it('does not reserve scope or download when a newer inspection supersedes operat
   expect((await discover()).json().groups[0].approved).toBe(false);
 });
 
-it('does not save a stale selection if the source moves during final file inspection', async () => {
-  const { app, url, state, deps, discover, headers } = await authenticatedRoutes();
+it.each([
+  ['source', 'approved'], ['source', 'installed-only'], ['head', 'installed-only'],
+] as const)('does not save a stale selection if the %s moves during final file inspection (%s)', async (change, mode) => {
+  const { app, url, connectionId, state, deps, discover, headers, reader } = await authenticatedRoutes();
   onTestFinished(async () => { await app.close(); });
   const post = (path: string, payload: object) => app.inject({ url: url + path, method: 'POST', headers, payload });
   const page = (await discover()).json();
   const selection = { discovery: page.fingerprint, selected: [0, 1], action: 'index' };
-  const plan = (await post('/plan', selection)).json();
+  const planDigest = mode === 'approved' ? (await post('/plan', selection)).json().digest : undefined;
+  const read = vi.spyOn(reader, 'read');
   const packs = deps.packs!;
   deps.packs = { ...packs, async plan(input) {
-    state.source = 'f'.repeat(40);
+    state[change] = 'f'.repeat(40);
     return packs.plan(input);
   } };
-  const result = await post('/operations', { ...selection, planDigest: plan.digest, requestId: 'changed',
+  const result = await post('/operations', { ...selection, planDigest, requestId: 'changed',
     generation: state.generation, expectedHead: null, expectedSource: page.source });
-  expect(result.statusCode).toBe(409);
+  expect.soft(result.statusCode).toBe(409);
+  expect.soft(informationStore(deps.db).previous(connectionId, state.generation, 'changed')).toBeUndefined();
+  expect.soft(read).not.toHaveBeenCalled();
   expect((await discover()).json().groups.some((group: { approved: boolean }) => group.approved)).toBe(false);
   expect(state.writes).toBe(0);
 });

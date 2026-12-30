@@ -22,6 +22,7 @@ interface Binding {
 interface Review {
   ownerId: string;
   connectionId: string;
+  generation: number;
   binding: string;
   session: string;
   fingerprint: string;
@@ -36,6 +37,12 @@ interface Review {
 
 function identity({ owner, id, key, generation, pin, head, author, writable }: Binding) {
   return sha256Hex(canonicalJson([owner.id, id, key, generation, pin, head, author ?? '', writable ?? false, policyVersion]));
+}
+
+function validSelection(review: Review, selected: number[]) {
+  return Array.isArray(selected) && selected.length > 0 && selected.length <= 5000 &&
+    selected.every((position, i) => Number.isInteger(position) && position >= 0 && position < review.shown &&
+      (i === 0 || position > selected[i - 1]!));
 }
 
 export function discoveryCache(readScope: (ctx: Binding) => { digest: string; groups: readonly string[] }) {
@@ -64,7 +71,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
     // Equal inputs may reuse refused staging, never another review's lifetime or page cursor.
     const fingerprint = sha256Hex(canonicalJson([retryDigest, scopeDigest, randomUUID()]));
     const now = Date.now();
-    const review = { ownerId: ctx.owner.id, connectionId: ctx.id, binding, session, inventory, fingerprint, retryDigest,
+    const review = { ownerId: ctx.owner.id, connectionId: ctx.id, generation: ctx.generation, binding, session, inventory, fingerprint, retryDigest,
       scopeDigest, expires: now + 300_000, shown: 0 };
     let files = inventory.files.length;
     for (const other of [...reviews.values()].reverse()) {
@@ -78,6 +85,21 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
 
   return {
     clear: () => reviews.clear(),
+    localFiles(owner: Requester, id: string, session: string | undefined, { discovery, selected }: InformationSelectionDto) {
+      const review = reviews.get(discovery);
+      if (!review || review.ownerId !== owner.id || review.connectionId !== id || review.session !== sha256Hex(session ?? '') ||
+        review.expires <= Date.now() || !validSelection(review, selected)) return;
+      const formats = new Set(selected.map(position => review.inventory.groups[position]!.format));
+      if (!review.inventory.catalog.some(pack => formats.has(pack.id) && pack.files.length)) return;
+      const inspection = review.inspection;
+      return {
+        generation: review.generation,
+        inventory: review.inventory,
+        confirm() {
+          if (review.inspection !== inspection || reviews.get(discovery) !== review) throw new ApiFailure('ACTION_UNAVAILABLE');
+        },
+      };
+    },
     retire(owner: Requester, id: string, { fresh, session }: { fresh?: Binding; session?: string } = {}) {
       // Status and recovery observe revisions too, but are not tied to a review's session.
       const binding = fresh && identity(fresh);
@@ -110,9 +132,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
     reviewed(ctx: Binding, { discovery, selected, action }: InformationSelectionDto) {
       const review = current(ctx, discovery);
       const inspection = review.inspection;
-      if (!Array.isArray(selected) || !selected.length || selected.length > 5000 ||
-        selected.some((position, i) => !Number.isInteger(position) || position < 0 || position >= review.shown ||
-          (i > 0 && position <= selected[i - 1]!))) throw new ApiFailure('INVALID_REQUEST');
+      if (!validSelection(review, selected)) throw new ApiFailure('INVALID_REQUEST');
       const groups = selected.map(position => groupId(review.inventory.groups[position]!));
       const selection = sha256Hex(canonicalJson([discovery, action, selected, review.scopeDigest]));
       return {
@@ -128,8 +148,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
             return { ...view, digest };
           };
         },
-        consume(digest: string | undefined) {
-          if (!digest) return;
+        consume(digest: string) {
           const approval = review.approval;
           if (!approval || approval.selection !== selection || approval.digest !== digest) throw new ApiFailure('ACTION_UNAVAILABLE');
           delete review.approval;

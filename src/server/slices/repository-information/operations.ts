@@ -17,6 +17,7 @@ import type { InformationDeps, SnapshotTree } from './types.js';
 
 type Observer = ReturnType<typeof createObserver>;
 type Context = Awaited<ReturnType<Observer>>;
+type LocalBinding = Pick<Context, 'owner' | 'id' | 'generation' | 'session' | 'reviews'>;
 type Store = ReturnType<typeof informationStore>;
 type Reviewed = ReturnType<ReturnType<typeof discoveryCache>['reviewed']>;
 type Progress = Pick<InformationStatusDto, 'phase' | 'done' | 'total' | 'operationId'>;
@@ -96,7 +97,7 @@ function scopeOf(store: Store, ctx: Pick<Context, 'id' | 'generation' | 'key' | 
   return store.scope(ctx.id, ctx.generation, ctx.key, ctx.pin.ref, policyVersion);
 }
 
-function bindingCurrent(deps: InformationDeps, ctx: Context) {
+function bindingCurrent(deps: InformationDeps, ctx: LocalBinding) {
   if (deps.localGeneration && deps.localGeneration(ctx.owner, ctx.id) !== ctx.generation) {
     ctx.reviews.retire(ctx.owner, ctx.id);
     return false;
@@ -108,7 +109,7 @@ function bindingCurrent(deps: InformationDeps, ctx: Context) {
   return true;
 }
 
-function requireBinding(deps: InformationDeps, ctx: Context) {
+function requireBinding(deps: InformationDeps, ctx: LocalBinding) {
   if (!bindingCurrent(deps, ctx)) throw new ApiFailure('ACCESS_DENIED');
 }
 
@@ -232,7 +233,7 @@ function retryBuffer() {
   };
 }
 
-async function localPlan(ctx: Context, reviewed: Reviewed, selection: InformationSelectionDto) {
+async function localPlan(ctx: { packs?: InformationDeps['packs'] }, reviewed: Pick<Reviewed, 'inventory'>, selection: InformationSelectionDto) {
   if (!ctx.packs) return { reason: 'PACK_MISSING' } as const;
   try {
     const inventory = selectInventory(reviewed.inventory, selection.selected);
@@ -441,17 +442,22 @@ export function operations(deps: InformationDeps, store: Store) {
     if (!job.sent) job.controller.abort();
     return describe(deps, store, retry, ctx, job);
   }
-  async function preflight(ctx: Context, reviewed: Reviewed, command: InformationCommandDto) {
-    const approved = reviewed.consume(command.planDigest);
-    const formats = new Set(command.selected.map(position => reviewed.inventory.groups[position]!.format));
-    if (!approved && !reviewed.inventory.catalog.some(pack => formats.has(pack.id) && pack.files.length)) return;
+  function installedOnly(owner: Requester, id: string, command: InformationCommandDto, session?: string) {
+    if (command.planDigest) return;
+    const local = reviews.localFiles(owner, id, deps.sessionOwner && session, command);
+    if (!local || store.previous(id, local.generation, command.requestId)) return;
+    requireBinding(deps, { owner, id, generation: local.generation, session: deps.sessionOwner && session, reviews });
+    return localPlan(deps, local, command).then(view => ({
+      confirm: local.confirm,
+      plan: 'reason' in view || !view.missingBytes ? view : { reason: 'PACK_MISSING' as const },
+    }));
+  }
+  async function preflight(ctx: Context, reviewed: Reviewed, command: InformationCommandDto, digest: string) {
+    const approved = reviewed.consume(digest);
     const view = await localPlan(ctx, reviewed, command);
     if ('reason' in view) return view;
-    if (approved) {
-      if (approved.digest !== view.digest) throw new ApiFailure('ACTION_UNAVAILABLE');
-      return approved;
-    }
-    return view.missingBytes ? { reason: 'PACK_MISSING' as const } : view;
+    if (approved.digest !== view.digest) throw new ApiFailure('ACTION_UNAVAILABLE');
+    return approved;
   }
   async function outcome(ctx: Context, failed?: ReturnType<typeof operationFailure>): Promise<InformationStatusDto> {
     if (!bindingCurrent(deps, ctx)) return denied(ctx);
@@ -459,23 +465,33 @@ export function operations(deps: InformationDeps, store: Store) {
     if (!bindingCurrent(deps, ctx) || result.generation !== ctx.generation) return denied(ctx);
     return failed ? { ...result, ...failed } : result;
   }
+  function newRequest(ctx: Context, command: InformationCommandDto) {
+    const fingerprint = sha256Hex(canonicalJson([ctx.owner.id, ctx.key, command]));
+    const existing = store.previous(ctx.id, ctx.generation, command.requestId);
+    if (existing && existing.fingerprint !== receiptFingerprint(fingerprint, existing.scopeDigest)) throw new ApiFailure('REQUEST_ID_REUSED');
+    if (existing?.state === 'failed') throw new ApiFailure('ACTION_UNAVAILABLE');
+    return existing ? undefined : fingerprint;
+  }
   async function start(owner: Requester, id: string, command: InformationCommandDto, session?: string): Promise<InformationStatusDto> {
     const startedIn = epoch;
+    // A digestless inspection only hashes local release files. Check live authority and both refs after it.
+    const local = installedOnly(owner, id, command, session);
+    const inspected = local && await local;
     let ctx = await observe(owner, id, undefined, session);
     if (startedIn !== epoch) return { ...baseStatus(ctx), reason: 'CANCELLED' };
     requireBinding(deps, ctx);
-    const fingerprint = sha256Hex(canonicalJson([owner.id, ctx.key, command]));
-    const existing = store.previous(id, ctx.generation, command.requestId);
-    if (existing && existing.fingerprint !== receiptFingerprint(fingerprint, existing.scopeDigest)) throw new ApiFailure('REQUEST_ID_REUSED');
-    if (existing?.state === 'failed') throw new ApiFailure('ACTION_UNAVAILABLE');
-    if (existing) return describe(deps, store, retry, ctx, active.get(ctx.key));
+    const fingerprint = newRequest(ctx, command);
+    if (!fingerprint) return describe(deps, store, retry, ctx, active.get(ctx.key));
     requireMatch(ctx, command);
     const reviewed = reviews.reviewed(ctx, command);
-    const approved = await preflight(ctx, reviewed, command);
-    if (command.planDigest) ctx = await observe(owner, id, undefined, session);
-    requireBinding(deps, ctx);
-    requireMatch(ctx, command);
-    reviewed.confirm(ctx);
+    let approved = inspected?.plan;
+    if (command.planDigest) {
+      approved = await preflight(ctx, reviewed, command, command.planDigest);
+      ctx = await observe(owner, id, undefined, session);
+      requireBinding(deps, ctx);
+      requireMatch(ctx, command);
+      reviewed.confirm(ctx);
+    } else inspected?.confirm();
     if (approved && 'reason' in approved) return { ...baseStatus(ctx), ...approved };
     const row = reserve(store, ctx, command, fingerprint, reviewed);
     if (row.scopeDigest !== reviewed.scopeDigest) retry.clear(id);
