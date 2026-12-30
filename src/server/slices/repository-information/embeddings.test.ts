@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { afterAll, expect, it, vi } from 'vitest';
@@ -66,6 +67,35 @@ it('verifies the CPU inventory of every target in the locked npm package, and re
     }
   }
   await expect(verifyNative(join(root, 'darwin/x64'))).rejects.toThrow('Unsupported');
+});
+
+it('rejects partially pruned providers, unexpected sidecars and truncated CPU bindings', async () => {
+  const { verifyNative } = await import('./native-runtime.js');
+  await using temp = await fs.mkdtempDisposable(join(tmpdir(), 'sf-native-'));
+  const folder = join(await fs.realpath(temp.path), 'win32', 'x64');
+  await fs.mkdir(folder, { recursive: true });
+  await fs.writeFile(join(folder, 'DirectML.dll'), '');
+  await expect(verifyNative(folder)).rejects.toThrow('Invalid native inventory');
+  await fs.writeFile(join(folder, 'dxil.dll'), '');
+  await fs.writeFile(join(folder, 'unexpected.dll'), '');
+  await expect(verifyNative(folder)).rejects.toThrow('Invalid native inventory');
+  await fs.rename(join(folder, 'unexpected.dll'), join(folder, 'dxcompiler.dll'));
+  await fs.writeFile(join(folder, 'onnxruntime_binding.node'), '');
+  await expect(verifyNative(folder)).rejects.toThrow('Invalid native file');
+});
+
+it('requires both loaded CPU files from the verified folder, ignoring unrelated libraries', async () => {
+  const { verifyLoadedNative } = await import('./native-runtime.js');
+  const folder = await fs.realpath(join(process.cwd(), 'node_modules/onnxruntime-node/bin/napi-v6', process.platform, process.arch));
+  const binding = join(folder, 'onnxruntime_binding.node');
+  const library = join(folder, process.platform === 'win32' ? 'onnxruntime.dll' :
+    process.platform === 'darwin' ? 'libonnxruntime.1.dylib' : 'libonnxruntime.so.1');
+  using report = vi.spyOn(process.report, 'getReport');
+  report.mockReturnValue({ sharedObjects: [process.execPath, binding] });
+  await expect(verifyLoadedNative(folder)).rejects.toThrow('Missing native library');
+  report.mockReturnValue({ sharedObjects: [process.execPath, binding, library] });
+  await verifyLoadedNative(folder);
+  await expect(verifyLoadedNative(join(folder, 'other'))).rejects.toThrow('Unexpected native library');
 });
 
 it('shares a cold CPU session and reproduces masked, normalized CLS on a padded batch offline', async () => {
