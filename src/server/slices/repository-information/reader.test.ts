@@ -343,6 +343,42 @@ it('lets an independent waiter hydrate after the first cold caller cancels', asy
   expect(warm.corpus).toBe(lease.corpus);
 });
 
+it('bounds the hydration queue and frees a cancelled slot before the active read settles', async () => {
+  const { index, current, access, state } = await fixture();
+  await index();
+  const reads = state.reads;
+  const pause = pauseTree(access.git);
+  const active = current();
+  await pause.started;
+  const failures: string[] = [];
+  async function wait(cancel = signal) {
+    try {
+      using lease = await current(cancel);
+      return lease.snapshot;
+    } catch (error) {
+      failures.push((error as Error).message);
+      return null;
+    }
+  }
+  const controller = new AbortController();
+  const queued = Array.from({ length: 8 }, (_, i) => wait(i === 3 ? controller.signal : signal));
+  const overflow = wait();
+  await setImmediate();
+  controller.abort(new Error('cancelled'));
+  await queued[3];
+  const replacement = wait();
+  const nextOverflow = wait();
+  await setImmediate();
+  const early = failures.slice();
+  pause.resume();
+  using lease = await active;
+  const results = await Promise.all([...queued, overflow, replacement, nextOverflow]);
+  expect(early).toEqual(['CACHE_UNAVAILABLE', 'cancelled', 'CACHE_UNAVAILABLE']);
+  expect(results.filter(Boolean)).toEqual(Array<string>(8).fill(lease.snapshot));
+  expect(await replacement).toBe(lease.snapshot);
+  expect(state.reads - reads).toBe(1);
+});
+
 it('invalidates leases as soon as narrowing is reserved, even when publication fails', async () => {
   const { index, current, reader, store, deps, access, owner, id } = await fixture();
   await index();

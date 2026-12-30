@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import pLimit from 'p-limit';
 import { rebuildImported } from './adoption.js';
 import { collectInventory, groupId, selectInventory } from './inventory.js';
 import { inspectSnapshot, type observe, openEncoder } from './operations.js';
@@ -17,6 +16,7 @@ type Context = Awaited<ReturnType<typeof observe>> & {
 
 const maxSnapshots = 4;
 const maxBytes = 80 * 1024 ** 2;
+const maxWaiters = 8;
 
 async function verifyAdoption(ctx: Context, prior: NonNullable<ReturnType<typeof inspectSnapshot>['prior']>, signal: AbortSignal) {
   const { pin, reader, author, check } = ctx;
@@ -119,19 +119,31 @@ function pool() {
 
 export function snapshotCache() {
   const cache = pool();
-  const build = pLimit(1);
+  const waiting = new Set<() => void>();
+  let busy = false;
+  function wait(signal: AbortSignal) {
+    if (waiting.size >= maxWaiters) throw new Error('CACHE_UNAVAILABLE');
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    function cancel() {
+      waiting.delete(resume);
+      reject(signal.reason);
+    }
+    function resume() {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    }
+    waiting.add(resume);
+    signal.addEventListener('abort', cancel, { once: true });
+    return promise;
+  }
   async function get(ctx: Context, head: string, adopted: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
     const ready = cache.get(ctx.cacheKey);
     if (ready) return ready;
-    // A queued caller can leave immediately. Once running, its own hydration
-    // keeps the lane until all work (including native disposal) has settled.
-    const queued = build.activeCount > 0 || build.pendingCount > 0;
-    const cancelled = Promise.withResolvers<never>();
-    const cancel = () => cancelled.reject(signal.reason);
-    signal.addEventListener('abort', cancel, { once: true });
-    const work = build(async () => {
-      signal.removeEventListener('abort', cancel);
+    const queued = busy;
+    if (queued) await wait(signal);
+    busy = true;
+    try {
       signal.throwIfAborted();
       if (queued) await ctx.verify();
       const existing = cache.get(ctx.cacheKey);
@@ -145,8 +157,14 @@ export function snapshotCache() {
         corpus.close();
         throw error;
       }
-    });
-    return Promise.race([work, cancelled.promise]);
+    } finally {
+      // Hand off only after active work and disposal settle, even on abort.
+      const next = waiting.values().next().value;
+      if (next) {
+        waiting.delete(next);
+        next();
+      } else busy = false;
+    }
   }
   return { get, clear: cache.clear };
 }
