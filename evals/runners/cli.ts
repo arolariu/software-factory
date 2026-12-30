@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { dataset, fingerprint, freeze, frozenControl, recipeFor, recipes, runtime } from '../experiments/embedding.js';
+import { selected } from '../experiments/history.js';
 
 function test(filter: string, id = '') {
   return spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config', 'evals/vitest.config.ts', filter], {
@@ -8,12 +9,14 @@ function test(filter: string, id = '') {
 }
 
 const [experiment, ...requested] = process.argv.slice(2);
-const ids = requested.length ? requested : Object.keys(recipes);
+const defaults = selected();
+const ids = requested.length ? requested : defaults;
 const data = freeze();
 frozenControl();
 const inputs = ids.map(id => ({ id, pin: fingerprint({ runtime, recipe: recipeFor(id) }) }));
 if (experiment === '--dry' && !requested.length) {
-  console.log(JSON.stringify({ experiment: 'embedding', dataset, cases: data.cases.length, inputs }));
+  const rejected = Object.keys(recipes).filter(id => !defaults.includes(id));
+  console.log(JSON.stringify({ experiment: 'embedding', dataset, cases: data.cases.length, inputs, rejected }));
 } else if (experiment === '--smoke' && !requested.length) {
   if (!test('evals/scorers')) process.exitCode = 1;
 } else if (experiment === 'embedding') {

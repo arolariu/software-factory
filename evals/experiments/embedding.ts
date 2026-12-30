@@ -102,6 +102,19 @@ export const recipes: Record<string, Recipe> = {
       'onnx/model.onnx': { bytes: 130099079, sha256: '96d8cc6199e96357b21b2fb12f6d7ffd2d4abc7b182fe94b5468fbd6dc819af7' },
     },
   },
+  bekko25: {
+    model: 'hotchpotch/bekko-embedding-v1-a25m', revision: '44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c',
+    license: 'mit', graph: 'onnx/model.onnx', pooling: 'mean', hidden: 384, dimensions: 384,
+    queryPrefix: '', pad: 0,
+    files: {
+      'LICENSE.txt': mit,
+      'config.json': { bytes: 1749, sha256: '1719a7afae7032fd3b1320af2673740a17ac5fa7e6a12bb5b09e2611bfe8305a' },
+      'tokenizer_config.json': { bytes: 46634, sha256: '2ee40d1066ac855e1ea38ac422dbe1f3ddf84c9d415e79272adce569668f3de4' },
+      'special_tokens_map.json': { bytes: 1051, sha256: '6e3204c5a4004719c185007a745d1940471a6fb02521cfa0a00306dbb6bc5903' },
+      'tokenizer.json': { bytes: 34363442, sha256: '8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392' },
+      'onnx/model.onnx': { bytes: 199300251, sha256: 'd676a3d4f769e63de4bf6778068761eced1721f29b1b6909e94b3f9544e2edd3' },
+    },
+  },
 };
 
 export function recipeFor(id: string) {

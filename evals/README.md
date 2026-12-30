@@ -48,3 +48,17 @@ any failed or unavailable requested recipe exits nonzero. The checked-in `result
 are historical observations, not updated on rerun. Keep failed measurements. Never
 fit the model, thresholds or dataset to these answers. See proposed ADR 0043 for
 the information branch contract; benchmarking does not authorize a product option.
+
+## Frozen v1 selection
+
+With no recipe names, `embedding` runs BGE, Granite 97M, Granite 311M, Bekko A8M
+and Bekko A25M. Smoke and dry check their historical report digests and recipe pins.
+An explicit `embedding arctic` runs the rejected primary and fails on its incompatible
+output contract. The [ledger](results/pool-v1.json) records the failure, reserve order
+and download charges. No second graph variant or MiniLM was needed.
+
+The v1 measurements use the original version 3 snapshot writer on Windows x64.
+Candidate bytes were verified in memory before the offline probe, not installed.
+Do not interpret these measurements as verified version 5 packaging or startup.
+The 311M candidate's slowest connector averaged 144.59 ms/file, close to 150 ms:
+measure again on the deployment target.

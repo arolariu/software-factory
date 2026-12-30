@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { freeze, frozenControl, verify } from '../experiments/embedding.js';
+import { freeze, frozenControl, recipeFor, verify } from '../experiments/embedding.js';
+import { checkedHistory, selected } from '../experiments/history.js';
 import { assess, costsExceeded, scores, type Observation } from './embedding.js';
 import { pool, verifyBytes } from '../runners/encoder.js';
 
@@ -35,6 +36,13 @@ it('rejects a corrupt pin even at the expected length', () => {
   const pin = { bytes: 3, sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' };
   verifyBytes(bytes, pin);
   expect(() => verifyBytes(Buffer.from('abd'), pin)).toThrow();
+});
+
+it('does not promote a load failure or silently change a verified recipe', () => {
+  expect(selected()).not.toContain('arctic');
+  const changed = structuredClone(recipeFor('granite311'));
+  changed.files[changed.graph]!.sha256 = '0'.repeat(64);
+  expect(() => checkedHistory('granite311', changed)).toThrow(/recipe/);
 });
 
 it('cuts reciprocal rank off at eight and guards kind, dilution, controls and deltas', () => {
