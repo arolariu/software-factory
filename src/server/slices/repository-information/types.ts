@@ -126,4 +126,5 @@ export interface BuildResult {
   kind: 'prepared' | 'unchanged';
   tree: SnapshotTree;
   manifest: InformationManifestDto;
+  files: readonly IndexedFile[];
 }

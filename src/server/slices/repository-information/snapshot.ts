@@ -277,6 +277,6 @@ export async function buildSnapshot(input: BuildInput & { encoder: PassageEncode
     canonicalJson(candidate.indexMetadata) === canonicalJson(previous.indexMetadata);
   const manifest = noOp ? previous : parseInformationManifest(candidate, packIdentities(input.inventory.catalog));
   tree.set('manifest.json', canonicalJson(manifest));
-  validateSnapshot(tree, input.inventory.catalog);
-  return { kind: noOp ? 'unchanged' : 'prepared', tree, manifest };
+  const { files } = validateSnapshot(tree, input.inventory.catalog);
+  return { kind: noOp ? 'unchanged' : 'prepared', tree, manifest, files };
 }

@@ -13,6 +13,21 @@ const home = { path: 'docs/home.md', blob: 'c'.repeat(40), size: 4 };
 const blank = { path: 'docs/extra.md', blob: 'd'.repeat(40), size: 1 };
 const input = { pin, author: 'Fixture', prior: null, encoder: syntheticEncoder(), now: () => new Date(0) };
 
+it('refuses adoption as incompatible when a local vector differs by one float32 step', async () => {
+  const reader: SourceReader = { pin: async () => pin, list: async () => [home], read: async () => Buffer.from('Home') };
+  const inventory = selectInventory(await collectInventory(reader, pin, signal), [0]);
+  const { tree } = await buildSnapshot({ ...input, reader, inventory }, signal);
+  const encoder = syntheticEncoder();
+  encoder.encode = async (texts, signal) => {
+    const vectors = await input.encoder.encode(texts, signal);
+    const vector = vectors[0]!;
+    vector[vector.indexOf(1)] = 1 - 2 ** -24;
+    return vectors;
+  };
+  await expect(rebuildImported(validateSnapshot(tree), { ...input, reader, inventory, encoder }, signal, () => {}))
+    .rejects.toThrow('INCOMPATIBLE');
+});
+
 it('recomputes the screened section digest from source, not a self-consistent shard supplied for adoption', async () => {
   const reader: SourceReader = { pin: async () => pin, list: async () => [home], read: async () => Buffer.from('Home') };
   const inventory = selectInventory(await collectInventory(reader, pin, signal), [0]);

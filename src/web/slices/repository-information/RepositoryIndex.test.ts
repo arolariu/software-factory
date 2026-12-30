@@ -463,6 +463,8 @@ it('shows the measured index size and limit after a failed re-index', async () =
 it.each([
   ['PUSH_REFUSED', 'branch rules, signing requirements and write access'],
   ['CACHE_UNAVAILABLE', 'Refresh the local copy'],
+  ['INCOMPATIBLE', 'original installation or a compatible'],
+  ['FOREIGN_BRANCH', 'select the exact original groups'],
 ])('reports the remedy for %s', async (reason, remedy) => {
   vi.stubGlobal('fetch', async () => Response.json({ ...status, reason }));
   const dispose = render(async () => false);

@@ -707,6 +707,10 @@ object store and an isolated index, never the checkout or an upstream.
   Version 4 verification needs no model. The adopted index stays **Out of date**
   until you approve a separate re-index to add vectors. Version 5 verification
   requires a compatible installation that reproduces every vector byte.
+  Even a one-bit difference blocks adoption. Check the branch for unexpected
+  changes, then verify on the original installation or one with a compatible
+  Factory version, model and CPU runtime. Different CPUs can produce different
+  results with the same model.
   If it is stale, re-index after adoption. Unsupported formats, mismatched
   contents and unexpected branches are not overwritten.
 - A locally verified index appears **Out of date** after a change to ICU

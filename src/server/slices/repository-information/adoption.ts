@@ -1,10 +1,10 @@
-import { canonicalJson } from '../../core/security/digest.js';
+import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { collectInventory, groupId, selectionDigest, selectInventory } from './inventory.js';
 import { checkLegacyHead, legacySchemaText } from './legacy.js';
 import { checkHistoricalHead, v2SchemaText, v3SchemaText } from './historical.js';
 import { structuralSchemaText, validateStructure } from './shards.js';
 import { buildSnapshot, compatible, reproduceStructure, validateSnapshot } from './snapshot.js';
-import type { PassageEncoder, SnapshotTree, SourcePin } from './types.js';
+import type { BuildResult, PassageEncoder, SnapshotTree, SourcePin } from './types.js';
 
 function readHead(tree: SnapshotTree, trusted: boolean) {
   const schema = tree.get('schema.json');
@@ -37,6 +37,19 @@ export function inspectTree(tree: SnapshotTree, pin: SourcePin, author: string, 
 type Imported = ReturnType<typeof validateSnapshot> | ReturnType<typeof validateStructure>;
 type Verification = Omit<Parameters<typeof buildSnapshot>[0], 'encoder'> & { encoder?: PassageEncoder };
 
+// Diagnose a rejected index only. Substituting the supplied vectors must account for every differing byte.
+function onlyVectorsDiffer(snapshot: Imported, { manifest, files }: BuildResult) {
+  const { indexMetadata } = manifest;
+  const shards = indexMetadata.shards.map((shard, i) => {
+    if (shard.digest === snapshot.manifest.indexMetadata.shards[i]?.digest) return shard;
+    const original = snapshot.files[i];
+    if (!original || !('vectors' in original)) return shard;
+    const digest = sha256Hex(canonicalJson({ ...files[i], vectors: original.vectors }));
+    return { ...shard, digest };
+  });
+  return canonicalJson({ ...manifest, indexMetadata: { ...indexMetadata, shards } }) === canonicalJson(snapshot.manifest);
+}
+
 export async function rebuildImported(
   snapshot: Imported, input: Verification, signal: AbortSignal, check: () => void,
 ) {
@@ -59,8 +72,10 @@ export async function rebuildImported(
     now: () => new Date(snapshot.manifest.lastIndexedAt) };
   const structural = snapshot.manifest.schemaVersion === 4;
   if (!structural && !input.encoder) throw new Error('INCOMPATIBLE');
-  const tree = structural ? await reproduceStructure(selectedInput, signal) :
-    (await buildSnapshot({ ...selectedInput, encoder: input.encoder! }, signal)).tree;
+  const rebuilt = structural ? null : await buildSnapshot({ ...selectedInput, encoder: input.encoder! }, signal);
+  const tree = rebuilt?.tree ?? await reproduceStructure(selectedInput, signal);
   // The canonical manifest includes every ordered shard digest, including the exact vector bytes.
-  if (tree.get('manifest.json') !== canonicalJson(snapshot.manifest)) throw new Error('FOREIGN_BRANCH');
+  if (tree.get('manifest.json') !== canonicalJson(snapshot.manifest)) {
+    throw new Error(rebuilt && onlyVectorsDiffer(snapshot, rebuilt) ? 'INCOMPATIBLE' : 'FOREIGN_BRANCH');
+  }
 }

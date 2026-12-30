@@ -21,7 +21,7 @@
   const messages = {
     ACCESS_DENIED: 'Check repository permissions and reconnect before indexing.',
     ADOPTION_REQUIRED: 'An existing index needs verification before this factory can use it.',
-    INCOMPATIBLE: 'This index uses an unsupported format. Re-index with the factory that published it or update this factory.',
+    INCOMPATIBLE: 'This factory cannot reproduce the index exactly. Check the branch for unexpected changes. Verify on the original installation or a compatible factory with the same index format, model and CPU runtime.',
     FOREIGN_BRANCH: 'Could not verify this index. Check the branch and select the exact original groups for adoption.',
     BRANCH_DELETED: 'The index branch is missing. Restore the verified branch, then recheck.',
     BRANCH_OCCUPIED: 'Switch away from the information branch in all worktrees, then try again.',

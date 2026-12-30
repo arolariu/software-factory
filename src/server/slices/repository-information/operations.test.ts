@@ -238,7 +238,8 @@ it('rechecks access without reopening an unchanged batch and recomputes foreign 
   const review = await reviewAll(service, owner, id);
   const adopt = (requestId: string) => service.start(owner, id, { ...review, requestId, action: 'adopt',
     expectedSource: manifest.source, expectedHead: state.head, generation: state.generation });
-  expect((await adopt('forged')).reason).toBe('FOREIGN_BRANCH');
+  expect(await adopt('forged')).toMatchObject({ state: 'blocked', reason: 'INCOMPATIBLE' });
+  expect((await service.status(owner, id)).reason).toBe('ADOPTION_REQUIRED');
   expect(encode).toHaveBeenCalledTimes(4);
   state.tree = valid;
   expect((await adopt('verified')).state).toBe('current');
