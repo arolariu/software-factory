@@ -165,7 +165,7 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
   function watch(owner: Requester, id: string) {
     return watchKeys(knownKeys(owner, id));
   }
-  async function current(owner: Requester, id: string, signal: AbortSignal, warmOnly = false) {
+  async function current(owner: Requester, id: string, signal: AbortSignal, purpose: 'candidates' | 'search' | 'resolve' = 'candidates') {
     // Capture identities, not just digests: an old observation must not
     // retire a new incarnation of the same binding after restoration.
     const previous = knownKeys(owner, id);
@@ -200,7 +200,11 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       }
       request.cacheKey = knownKeys(owner, id).find(key => key.digest === ctx.cacheKey) ??
         { id, owner: owner.id, digest: ctx.cacheKey, model: ctx.descriptor, binding: ctx.binding };
-      const data = await cache.get(request.cacheKey, ctx, signal, warmOnly);
+      const data = await cache.get(request.cacheKey, ctx, signal, purpose === 'resolve').catch(async (error: unknown) => {
+        // Cold adoption can fail in the encoder before search has a lease to verify.
+        if (purpose === 'search' && ctx.adopted && failure(error) === 'MODEL_UNAVAILABLE') await ctx.verify();
+        throw error;
+      });
       borrowed = data;
       ctx.check();
       return {
@@ -248,7 +252,7 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
     const query = checkedQuery(input);
     const start = performance.now();
     try {
-      using lease = await current(owner, id, signal);
+      using lease = await current(owner, id, signal, 'search');
       // Don't abort the lease on a model or ranking error before checking for a newer denial or drift.
       const result = await discover(lease.ctx, lease.corpus, query, lease.signal)
         .then(matches => ({ matches, ranked: rank(query, matches) }))
@@ -275,7 +279,7 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
     checkedExclusions([evidence]);
     let count = 0;
     try {
-      using lease = await current(owner, id, signal, true);
+      using lease = await current(owner, id, signal, 'resolve');
       const grant = lease.grants.check(snapshot);
       const entry = await selected(lease.corpus, grant, { snapshot, id: evidence, excluded }, lease.signal);
       lease.check();

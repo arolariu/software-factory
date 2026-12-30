@@ -182,6 +182,29 @@ it('rechecks the information head after ranking no hits and access after a faile
     .rejects.toMatchObject({ code: 'UNVERIFIED' });
 });
 
+it('rechecks access when the encoder fails during cold verification of an adopted index', async () => {
+  const { index, connect, adopt, owner, deps, state, reader } = await fixture();
+  await index();
+  connect('adopter');
+  await adopt('adopter', 'approve');
+  const search = () => reader.search(owner, 'adopter', { text: '海温' }, signal);
+  const encoder = await deps.embedding.open(signal);
+  using encode = vi.spyOn(encoder, 'encode');
+  encode.mockImplementationOnce(async () => {
+    state.allowed = false;
+    throw new Error('MODEL_UNAVAILABLE');
+  });
+  const denied = await search();
+  expect(denied.reason).toBe('ACCESS_DENIED');
+  expect(denied.snapshot).toBeNull();
+  expect(denied.hits.length).toBe(0);
+  state.allowed = true;
+  encode.mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  expect((await search()).reason).toBe('MODEL_UNAVAILABLE');
+  expect((await search()).support).toBe('direct');
+  expect(state.writes).toBe(1);
+});
+
 it('checks consent before releasing a ranking failure and never retries ranking on the error path', async () => {
   const { service, owner, id, index, deps } = await fixture();
   onTestFinished(service.stop);
