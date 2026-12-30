@@ -190,7 +190,7 @@ export function createConfiguredPortal(
       const { connection, subject, token } = resolved;
       const { host } = connection.target;
       const api = coordinator.client(connection, token, owner, id, 6 * 1024 ** 2, 32 * 1024 ** 2, subject);
-      const { pushAllowed } = await api.verifyRepository();
+      const verified = await api.verifyRepository();
       const registration = setup.registry.registration(host, 'repository');
       const profile = await transport.verifyIdentity(registration, await identity.readTokens(connection.grantId, owner), null);
       if (profile.subject !== subject) throw new ApiFailure('ACCESS_DENIED');
@@ -198,9 +198,9 @@ export function createConfiguredPortal(
       const reader = githubSource(connection.repositoryId, (path, signal) => {
         signal.throwIfAborted();
         return api.request(path);
-      }, objects);
+      }, objects, verified);
       return { reader, git: githubPublication(api, objects, profile.label), generation: connection.generation,
-        author: profile.label, writable: pushAllowed === true, host };
+        author: profile.label, writable: verified.pushAllowed === true, host };
     },
   });
   const artifactsModule = createArtifactsModule({

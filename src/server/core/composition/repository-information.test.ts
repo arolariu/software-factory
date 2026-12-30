@@ -16,6 +16,40 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('verifies GitHub metadata once per observation around warm search and resolution', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
+  const { owner, id, module, index } = pair.github;
+  const signal = new AbortController().signal;
+  const search = () => module.candidates(owner, id, { text: 'Ballast' }, signal);
+  const repo = '/repos/fixture/catalog';
+  const observation = [repo, '/user', `${repo}/git/ref/heads/reviewed`, `${repo}/git/ref/heads/software-factory-information`];
+  await index();
+  await search();
+  pair.forbidWrite();
+  const start = pair.paths.length;
+  const result = await search();
+  expect(result.reason).toBeNull();
+  expect.soft(pair.paths.slice(start)).toEqual([...observation, ...observation]);
+  const selection = { snapshot: result.snapshot!, id: result.candidates[0]!.id };
+  const resolve = () => module.resolve(owner, id, selection, signal);
+  const before = pair.paths.length;
+  await expect(resolve()).resolves.toMatchObject({ text: '# Ballast' });
+  expect.soft(pair.paths.slice(before)).toEqual([...observation, ...observation]);
+
+  pair.duringRead(async () => pair.changeDefault('release/next'));
+  await expect(resolve()).rejects.toMatchObject({ code: 'STALE' });
+  expect(pair.paths.at(-1)).toBe(`${repo}/git/ref/heads/release/next`);
+});
+
+it('does not retry GitHub metadata or probe a ref when the verified default is missing', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
+  const { owner, id, module } = pair.github;
+  pair.changeDefault(null);
+  const start = pair.paths.length;
+  await expect(module.discover(owner, id, new AbortController().signal)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(pair.paths.slice(start)).toEqual(['/repos/fixture/catalog', '/user']);
+});
+
 it('resolves every Granite candidate from the same committed multilingual inputs on both providers', async () => {
   const files = new Map([
     ['README.md', '# Astros\nObserver les anneaux de Saturne avec un télescope.'],
