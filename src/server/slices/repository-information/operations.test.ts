@@ -570,10 +570,11 @@ async function legacyFixture(bge = false, vector = Buffer.alloc(384 * 4).toStrin
   const fixture = await evaluationFixture();
   const { deps, state, connectionId } = fixture;
   state.head = 'a'.repeat(40);
-  const shard = canonicalJson({
+  const legacy = {
     file: { path: 'docs/credentials.md', blob: 'c'.repeat(40), size: 4 }, links: [], inbound: 0, edges: [], vectors: [vector],
     records: [{ title: 'Old', start: 0, end: 4, kind: 'section', sourceId: 'd'.repeat(64), id: 'e'.repeat(64), terms: ['old'] }],
-  });
+  };
+  const shard = canonicalJson(legacy);
   const manifest = {
     schemaVersion: 1, repositoryId: '42', source: { ref: 'refs/heads/trunk', commit: state.source },
     lastIndexedAt: '2026-12-26T12:00:00.000Z', lastIndexedBy: { name: 'Fixture' },
@@ -595,7 +596,7 @@ async function legacyFixture(bge = false, vector = Buffer.alloc(384 * 4).toStrin
       VALUES (?,?,'legacy','legacy',?,?,'','legacy',?,'confirmed',?,0)`)
       .run(connectionId, state.generation, sha256Hex(canonicalJson(['local', '42'])), state.source, sha256Hex('Fixture'), state.head);
   };
-  return { ...fixture, manifest, trust };
+  return { ...fixture, manifest, trust, legacy };
 }
 
 it.each([false, true])('only upgrades a locally trusted v1 with an explicit clean rebuild (BGE: %s)', async bge => {
@@ -627,6 +628,53 @@ it('refuses malformed legacy shards even with a trusted head and matching digest
   expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
   expect((await index()).state).toBe('blocked');
   expect(state.writes).toBe(0);
+});
+
+it('does not upgrade a trusted legacy head when its spans, coverage or reference counts disagree', async () => {
+  const { service, owner, connectionId: id, state, trust, manifest, legacy } = await legacyFixture(true);
+  trust();
+  const shard = manifest.indexMetadata.shards[0]!;
+  const record = legacy.records[0]!;
+  const nonFinite = Buffer.alloc(384 * 4);
+  nonFinite.writeFloatLE(NaN, nonFinite.length - 4);
+  for (const patch of [
+    { vectors: [] },
+    { vectors: [nonFinite.toString('base64')] },
+    { vectors: [legacy.vectors[0] + '\n'] },
+    { edges: [{ state: 'missing', target: null }] },
+    { records: [{ ...record, end: 5 }] },
+    { records: [{ ...record, start: 4 }] },
+    { records: [{ ...record, kind: 'declaration' }] },
+    { links: [{ pathId: 'c'.repeat(64), anchorId: null }], edges: [{ state: 'missing', target: null }] },
+  ]) {
+    const text = canonicalJson({ ...legacy, ...patch });
+    shard.digest = sha256Hex(text);
+    shard.bytes = Buffer.byteLength(text);
+    state.tree.set(shard.path, text).set('manifest.json', canonicalJson(manifest));
+    expect(await service.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'FOREIGN_BRANCH', counts: null });
+  }
+});
+
+it('rejects inconsistent legacy manifest totals before attempting an embedding upgrade', async () => {
+  const { service, owner, connectionId: id, state, trust, manifest } = await legacyFixture();
+  trust();
+  const { counts } = manifest.indexMetadata;
+  for (const patch of [{ vectors: 0 }, { symbols: 1, vectors: 2 }, { references: 1 }]) {
+    const indexMetadata = { ...manifest.indexMetadata, counts: { ...counts, ...patch } };
+    state.tree.set('manifest.json', canonicalJson({ ...manifest, indexMetadata }));
+    expect(await service.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'FOREIGN_BRANCH' });
+  }
+});
+
+it('rejects duplicate historical files under distinct shard names despite consistent totals', async () => {
+  const { service, owner, connectionId: id, state, trust, manifest } = await legacyFixture();
+  trust();
+  const { counts, shards } = manifest.indexMetadata;
+  const copy = { ...shards[0]!, path: 'records/0001.json' };
+  shards.push(copy);
+  counts.files = counts.sections = counts.vectors = 2;
+  state.tree.set(copy.path, state.tree.get(shards[0]!.path)!).set('manifest.json', canonicalJson(manifest));
+  expect(await service.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'FOREIGN_BRANCH' });
 });
 
 it('does not replace a trusted but unknown v1 recipe', async () => {
@@ -686,6 +734,11 @@ it('only rebuilds a trusted original v2 head and publishes the direct upgrade on
   expect(await service.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'INCOMPATIBLE' });
   trust();
   expect(await service.status(owner, id)).toMatchObject({ state: 'stale', counts: { sections: 1 } });
+  for (const patch of [{ references: 1 }, { sections: 0 }, { coverage: { ...counts.coverage, malformed: 1 } }]) {
+    const indexMetadata = { ...original.indexMetadata, counts: { ...counts, ...patch } };
+    state.tree.set('manifest.json', canonicalJson({ ...original, indexMetadata }));
+    expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
+  }
   original.indexMetadata.chunkerVersion++;
   state.tree.set('manifest.json', canonicalJson(original));
   expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');

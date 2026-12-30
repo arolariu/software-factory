@@ -518,14 +518,43 @@ it('counts long sections once and rejects oversize spans even with a consistent 
   const file = validateSnapshot(tree).files[0]!;
   expect(file.records).toHaveLength(2);
   expect(manifest.indexMetadata.counts.sections).toBe(1);
+  const shard = manifest.indexMetadata.shards[0]!;
   const record = file.records[0]!;
+  const continuation = file.records[1]!;
+  for (const patch of [{ title: 'Another heading' }, { anchorId: null }]) {
+    const altered = canonicalJson({ ...file, records: [record, { ...continuation, ...patch }] });
+    shard.digest = sha256Hex(altered);
+    shard.bytes = Buffer.byteLength(altered);
+    const invalid = new Map(tree).set(shard.path, altered).set('manifest.json', canonicalJson(manifest));
+    expect(() => validateSnapshot(invalid)).toThrow('Invalid continuation');
+  }
   const id = sha256Hex(JSON.stringify([record.sourceId, pin.commit, 0, text.length]));
   const body = canonicalJson({ ...file, records: [{ ...record, end: text.length, id }] });
-  const shard = manifest.indexMetadata.shards[0]!;
   shard.digest = sha256Hex(body);
   shard.bytes = Buffer.byteLength(body);
   const copy = new Map(tree).set(shard.path, body).set('manifest.json', canonicalJson(manifest));
   expect(() => validateSnapshot(copy)).toThrow('Invalid evidence span');
+});
+
+it('rejects duplicate, out-of-bounds or contradictory call sites before using compiler evidence', async () => {
+  const source = 'function run() {} run();';
+  const code: SourceReader = { ...reader,
+    list: async () => [{ path: 'entry.ts', blob: pin.commit, size: source.length }], read: async () => Buffer.from(source) };
+  const { tree, manifest } = await buildSnapshot({ ...input, reader: code }, signal);
+  const file = validateSnapshot(tree).files[0]!;
+  const call = file.bindings![0]!;
+  expect(call.state).toBe('resolved');
+  const shard = manifest.indexMetadata.shards[0]!;
+  for (const bindings of [
+    [call, call], [call, { ...call, start: 0 }], [{ ...call, end: call.start }],
+    [{ ...call, end: source.length + 1 }], [{ ...call, target: null }], [{ ...call, state: 'missing' }],
+  ]) {
+    const text = canonicalJson({ ...file, bindings });
+    shard.bytes = Buffer.byteLength(text);
+    shard.digest = sha256Hex(text);
+    const changed = new Map(tree).set(shard.path, text).set('manifest.json', canonicalJson(manifest));
+    expect(() => validateSnapshot(changed)).toThrow('Invalid binding');
+  }
 });
 
 it('rejects internally inconsistent evidence even when the shard digest is recomputed', async () => {
@@ -540,8 +569,14 @@ it('rejects internally inconsistent evidence even when the shard digest is recom
     { records: [{ ...record, start: record.end }] }, { records: [{ ...record, end: file.file.size + 1 }] },
     { file: files[1]!.file }, { unexpected: true }, { records: [{ ...record, frequencies: [0] }] },
     { records: [{ ...record, terms: ['invalid prose'] }] }, { records: [{ ...record, length: 0 }] },
+    { records: [{ ...record, terms: ['invalid prose'], frequencies: [1], length: 1 }] },
+    { records: [{ ...record, terms: ['a', 'a'], frequencies: [1, 1], length: 2 }] },
+    { records: [{ ...record, title: 'Heading\u202e' }] },
+    { bindings: [{ start: 0, end: 1, state: 'missing', target: null }] },
     { edges: file.edges.map(edge => ({ ...edge, target: '0'.repeat(64) })) },
     { links: [{ ...file.links[0], start: -1 }] },
+    { links: [{ ...file.links[0], end: file.file.size + 1 }] },
+    { links: [{ ...file.links[0], start: 0, end: 0 }] },
   ]) {
     const text = canonicalJson({ ...file, ...change });
     const altered = { ...shard, digest: sha256Hex(text), bytes: Buffer.byteLength(text) };
@@ -552,6 +587,10 @@ it('rejects internally inconsistent evidence even when the shard digest is recom
   expect(() => validateSnapshot(new Map())).toThrow();
   expect(() => validateSnapshot(new Map(tree).set('schema.json', '{}'))).toThrow();
   expect(() => validateSnapshot(new Map(tree).set(shard.path, ' '.repeat(shard.bytes)))).toThrow('digest');
+  const { profile } = manifest.indexMetadata;
+  const metadata = { ...manifest.indexMetadata, profile: { ...profile, terms: profile.terms + 1 } };
+  const changed = new Map(tree).set('manifest.json', canonicalJson({ ...manifest, indexMetadata: metadata }));
+  expect(() => validateSnapshot(changed)).toThrow('Invalid information inventory');
 });
 
 it('reuses unchanged evidence, drops ignored files, updates references and matches a clean rebuild', async () => {
