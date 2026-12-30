@@ -1,0 +1,50 @@
+# Offline encoder qualification
+
+Run from the repository root with the project's pinned Node and npm:
+
+```sh
+npm run eval -- --dry
+npm run eval -- --smoke
+npm run eval -- embedding
+npm run eval -- embedding bge granite
+```
+
+Dry lists immutable experiments and checks the frozen inputs. Smoke checks the scoring,
+projection and integrity gates; neither needs models. The full command launches a new
+CPU process per recipe. It **never downloads**. Set `SF_EVAL_MODELS` to a trusted, prepared
+directory containing subdirectories named after the [recipes](experiments/embedding.ts);
+`SF_EVAL_BGE` can point directly to a separate historical BGE directory. Keep weights
+outside Git. Supply the exact listed paths and bytes from the specified immutable revisions.
+The two existing controls use their original notices. For other models whose repository
+declares a license but supplies no text, `LICENSE.txt` is the pinned Apache-2.0 text
+from `@huggingface/transformers` or the [MIT text](../scripts/licenses/MIT.txt) with LF
+endings and `<year> <copyright holders>` replaced by `hotchpotch`. No repository code,
+custom tokenizer plugins, model cache, installers or hosted judges participate.
+
+The [synthetic set](datasets/embedding-v1.ts) has 27 target files, three questions
+per target, nine distractors, 45 section and 36 declaration cases. Queries never see
+paths. Rank by cosine over all 36 records; break ties by relative path. Score a rank
+past eight as zero, including for the sections-only reranking used for dilution. Run
+the six permanent probes against their own unchanged 13-record pool. A separate
+oversized, multi-batch file exercises token limits but does not enter either ranking.
+Repeated queries and the second connector must agree byte-for-byte; they do not
+increase the sample size.
+
+The [scorer](scorers/embedding.ts) gates every direction, evidence type, the permanent
+probes, and costs separately on Classic Git and scripted GitHub with local Git transport.
+Compare English→English and the six cross-language directions to the
+[original BGE control](results/bge.json), not the best candidate. BGE is diagnostic
+only and must reproduce its pinned scores. Projection always takes the leading
+coordinates **before** float32 L2 normalization. Costs include verified cold open
+and tokenizer initialization (not download), native child peak RSS, per-file and
+target-file means including tokenization and IPC, maximum single-query latency,
+actual published index and largest shard, and serialized retained records plus
+decoded ranking inputs. This last figure is the encoder benchmark's payload,
+not heap usage or the later production retrieval engine. This is not an end-to-end
+search test or a worst-case repository-size guarantee.
+
+Each requested model produces a content-free report in ignored `evals/reports/`;
+any failed or unavailable requested recipe exits nonzero. The checked-in `results/`
+are historical observations, not updated on rerun. Keep failed measurements. Never
+fit the model, thresholds or dataset to these answers. See proposed ADR 0043 for
+the information branch contract; benchmarking does not authorize a product option.

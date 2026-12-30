@@ -23,6 +23,8 @@ jobs:
           - name: Server tests
             # Temporary files stay in memory: the suite creates many small databases and Git repositories.
             run: |
+              npm run eval -- --dry
+              npm run eval -- --smoke
               npm run build:csharp
               npm run model:prepare -- --fetch
               # Keep the full-size Git publication and 64 MiB snapshot cases within their normal deadlines.

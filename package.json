@@ -22,6 +22,7 @@
     "desktop:package": "bash scripts/package-desktop-sidecar.sh",
     "desktop:smoke": "bash scripts/test-desktop-sidecar.sh",
     "test": "vitest run",
+    "eval": "node --import ./scripts/ts-loader.mjs evals/runners/cli.ts",
     "coverage": "npm run coverage:server && npm run coverage:web",
     "coverage:server": "vitest run --coverage",
     "coverage:web": "vitest run --config vitest.ui.config.ts --coverage",
