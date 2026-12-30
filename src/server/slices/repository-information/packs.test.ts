@@ -1,5 +1,5 @@
 import { hash, randomUUID } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import Value from 'typebox/value';
@@ -26,6 +26,68 @@ const second = file('second.json', 'defg');
 const firstPack: Pack = { id: 'first', label: 'First', version: 1, files: [shared] };
 const otherPack: Pack = { id: 'second', label: 'Second', version: 2, files: [second, { ...shared }] };
 const release = [firstPack, otherPack];
+
+const model = 'hotchpotch/bekko-embedding-v1-a8m';
+const graph = { ...shared, source: model, license: 'MIT', name: 'onnx/model.onnx',
+  url: `https://huggingface.co/${model}/resolve/${revision}/onnx/model.onnx`, kind: 'model' } as const;
+const modelPack = { ...firstPack, files: [graph] };
+
+it('streams an approved graph privately through manual HTTPS redirects and seeds its exact nested layout', async () => {
+  const cdn = 'https://cas-bridge.xethub.hf.co/xet-bridge-us/fixture?opaque=1';
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const { root, request, source } = fixture(async url => {
+    if (url === graph.url) return Response.redirect(cdn);
+    return new Response(new ReadableStream({ start(controller) { stream = controller; controller.enqueue(Buffer.from('ab')); } }));
+  });
+  const store = packStore(root, request, [modelPack]);
+  const installing = store.install(await store.plan([modelPack]), signal);
+  await vi.waitFor(() => {
+    const paths = readdirSync(root).map(entry => join(root, entry, graph.sha256));
+    expect(paths.some(path => existsSync(path) && statSync(path).size === 2)).toBe(true);
+  });
+  expect((await store.plan([modelPack])).missingBytes).toBe(3);
+  stream.enqueue(Buffer.from('c'));
+  stream.close();
+  await installing;
+  expect(request.mock.calls.map(([url]) => url)).toEqual([graph.url, cdn]);
+  for (const [, options] of request.mock.calls) {
+    expect(options).toMatchObject({ redirect: 'manual', credentials: 'omit', referrerPolicy: 'no-referrer',
+      headers: { 'accept-encoding': 'identity' } });
+  }
+  await store.remove(graph);
+  mkdirSync(join(source, 'onnx'));
+  writeFileSync(join(source, graph.name), 'abc');
+  await store.seed([modelPack], source, signal);
+  const lease = await store.lease(graph);
+  expect(lease.bytes.toString()).toBe('abc');
+  lease.release();
+  writeFileSync(join(source, 'onnx', 'extra'), 'abc');
+  await expect(store.seed([modelPack], source, signal)).rejects.toThrow('INVALID_PACK');
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it.each(['http://huggingface.co', 'https://user@huggingface.co', 'https://huggingface.co:8443',
+  'https://huggingface.co.invalid', 'https://example.hf.co', 'https://127.0.0.1', 'https://cdn.jsdelivr.net',
+  'https://huggingface.co'])('rejects unapproved model redirects or loops at %s', async location => {
+  const { root, request } = fixture(async () => Response.redirect(location));
+  const store = packStore(root, request, [modelPack]);
+  await expect(store.install(await store.plan([modelPack]), signal)).rejects.toThrow('INVALID_PACK');
+  expect(request.mock.calls.length).toBe(location === 'https://huggingface.co' ? 6 : 1);
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it('reviews only the four qualified packs without acquiring files and counts shared tokenizers once', async () => {
+  const { root, request } = fixture();
+  const { recipes, defaultRecipe } = await import('./model-catalog.js');
+  const store = packStore(root, request);
+  expect((await store.plan([defaultRecipe])).missingBytes).toBe(123_564_497);
+  const plan = await store.plan(recipes);
+  expect(Value.Check(packPlan, plan)).toBe(true);
+  expect(plan.packs.map(pack => pack.id)).toEqual(['bekko25', 'bekko8', 'granite', 'granite311']);
+  expect(plan.files.filter(file => file.name === 'tokenizer.json')).toHaveLength(3);
+  expect(plan.files.find(file => file.name === 'tokenizer.json' && file.packIds.length === 2)?.bytes).toBe(34_363_442);
+  expect(request).not.toHaveBeenCalled();
+});
 
 function fixture(fetcher: typeof fetch = async url => new Response(url === shared.url ? 'abc' : 'defg')) {
   mkdirSync('.tsbuildinfo', { recursive: true });

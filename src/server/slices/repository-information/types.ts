@@ -70,6 +70,7 @@ export interface SourceFile {
 }
 
 export interface PackFile {
+  readonly kind?: 'model';
   readonly name: string;
   readonly source: string;
   readonly revision: string;
@@ -77,6 +78,19 @@ export interface PackFile {
   readonly url: string;
   readonly bytes: number;
   readonly sha256: string;
+}
+
+export interface EmbeddingRecipe extends Pack {
+  readonly descriptor: PassageEncoder['descriptor'];
+  readonly graph: string;
+  readonly hidden: number;
+  readonly pooling: 'cls' | 'mean';
+  readonly pad: number;
+  readonly queryPrefix: string;
+  readonly passagePrefix: string;
+  readonly maxTokens: number;
+  readonly batch: number;
+  readonly notice: { bytes: number; sha256: string };
 }
 
 export interface Pack {
