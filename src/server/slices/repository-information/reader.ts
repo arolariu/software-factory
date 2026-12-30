@@ -125,6 +125,25 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
     }
     return [...keys].filter(key => key.id === id && key.owner === owner.id);
   }
+  function watch(owner: Requester, id: string) {
+    const previous = knownKeys(owner, id);
+    return {
+      observed(ctx: Parameters<typeof bindingDigest>[0] & { author: string }) {
+        if (!previous.length) return;
+        const binding = bindingDigest(ctx);
+        const principal = sha256Hex(ctx.author);
+        for (const key of previous) {
+          if (key.principal !== principal) invalidate(id, key, new Error('UNVERIFIED'));
+          else if (key.binding !== binding) invalidate(id, key, new Error('STALE'));
+        }
+      },
+      rejected(error: unknown) {
+        if (denied(error) || (error instanceof Error && rejectedSnapshot(error))) {
+          for (const key of previous) invalidate(id, key, error);
+        }
+      },
+    };
+  }
   async function current(owner: Requester, id: string, signal: AbortSignal, warmOnly = false) {
     // Capture identities, not just digests: an old observation must not
     // retire a new incarnation of the same binding after restoration.
@@ -156,7 +175,8 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
         if (key.digest !== ctx.cacheKey) invalidate(id, key, new Error(key.model === ctx.descriptor ? 'UNVERIFIED' : 'INCOMPATIBLE'));
       }
       request.cacheKey = knownKeys(owner, id).find(key => key.digest === ctx.cacheKey) ??
-        { id, owner: owner.id, digest: ctx.cacheKey, model: ctx.descriptor };
+        { id, owner: owner.id, digest: ctx.cacheKey, model: ctx.descriptor,
+          binding: bindingDigest(ctx), principal: sha256Hex(ctx.author) };
       const data = await cache.get(request.cacheKey, ctx, signal, warmOnly);
       borrowed = data;
       ctx.check();
@@ -225,5 +245,5 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       logEvent('debug', 'INFORMATION_RESOLUTION', { count });
     }
   }
-  return { current, candidates, resolve, clear, stop: () => clear() };
+  return { current, candidates, resolve, watch, clear, stop: () => clear() };
 }

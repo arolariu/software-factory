@@ -425,7 +425,11 @@ ranking. Neither operation publishes or refreshes an index. They check the
 owner, connection generation, repository, live source and information refs,
 private approval revision, publication receipt, pending work and processing
 versions. They recheck before returning, including after inference or a blob
-read. Denial, drift and narrower permissions retire the affected snapshot.
+read. Confirmed drift, loss of read access or narrower approval retires the
+affected snapshot, including queued loads, active readers and query handles.
+This also applies when a status poll or indexing command observes the change.
+Restoring the same binding does not revive old queries. Losing write access
+alone does not revoke trusted reads.
 Classic Git uses the approved root and committed target, never working files.
 
 Up to four verified snapshots share an 80 MiB in-memory budget for retained

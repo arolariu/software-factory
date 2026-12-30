@@ -131,6 +131,8 @@ export interface SnapshotKey {
   owner: string;
   digest: string;
   model: string;
+  binding: string;
+  principal: string;
 }
 
 export interface Corpus {
