@@ -462,7 +462,9 @@ One lazy CPU session takes a single query or up to 64 passages from one
 file. Both use unprefixed text and at most 512 tokens including special tokens.
 The server selects a [release recipe](../../src/server/slices/repository-information/model-catalog.ts)
 for the connection, never from the information branch. A lease holds that recipe
-and its verified files until work drains. Up to eight opens can wait. A change
+and its verified files until work drains. Up to eight opens can wait. After
+acquiring the lease, indexing and verification recheck the folder review
+before reading source contents. A change
 of recipe disposes the old worker before loading the next. A locally trusted
 head on a known older recipe can be rebuilt only by explicit re-indexing;
 an untrusted version 5 must match the selected recipe for verification.

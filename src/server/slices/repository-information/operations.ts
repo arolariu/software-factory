@@ -336,11 +336,8 @@ async function install(job: Job, approved: PackPlanDto, revalidate: () => Promis
 }
 
 async function checkPacks(job: Job, command: InformationCommandDto, reviewed: Reviewed, approved: PackPlanDto,
-  revalidate: () => Promise<Context>, check: () => void) {
-  if (approved.missingBytes) await install(job, approved, revalidate, () => {
-    check();
-    reviewed.check();
-  });
+  revalidate: () => Promise<Context>, checkReview: () => void) {
+  if (approved.missingBytes) await install(job, approved, revalidate, checkReview);
   const model = job.context.embedding.pack;
   const live = await localPlan(job.context, reviewed, command,
     model && approved.packs.some(pack => pack.id === model.id) ? model : undefined);
@@ -363,6 +360,10 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
       throw new Error('PACK_REVIEW_CHANGED');
     }
   }
+  function checkReview() {
+    check();
+    reviewed.check();
+  }
   async function revalidate() {
     const fresh = await observe(ctx.owner, ctx.id);
     const changed = contextChange(ctx, fresh);
@@ -373,12 +374,11 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
   }
   const inventory = selectInventory(reviewed.inventory, command.selected);
   check();
-  const current = approved ? await checkPacks(job, command, reviewed, approved, revalidate, check) : ctx;
-  check();
-  reviewed.check();
+  const current = approved ? await checkPacks(job, command, reviewed, approved, revalidate, checkReview) : ctx;
+  checkReview();
   const key = sha256Hex(canonicalJson([reviewed.retryDigest, row.scopeDigest, command.selected, ctx.author]));
   const cached = command.action === 'adopt' ? undefined : retry.take(key);
-  const staged = cached ?? await stage(store, current, job, !!row.adopted, command.action, inventory, check);
+  const staged = cached ?? await stage(store, current, job, !!row.adopted, command.action, inventory, checkReview);
   advance(job, 'verifying');
   const fresh = await revalidate();
   if ('verifiedDigest' in staged) {
@@ -387,8 +387,7 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
   }
   const digest = treeDigest(staged.tree);
   const head = await fresh.git.publish({ ...row, digest }, staged.tree, staged.previous, () => {
-    check();
-    reviewed.check();
+    checkReview();
     store.dispatch(job.sequence, digest);
     job.sent = true;
     advance(job, 'publishing');

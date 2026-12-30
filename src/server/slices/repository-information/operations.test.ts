@@ -130,6 +130,37 @@ it('revokes a staged publication if the selected recipe changes at the dispatch 
   expect(state.writes).toBe(0);
 });
 
+it.each(['index', 'adopt'] as const)('does not process %s sources if review expires during encoder handoff', async action => {
+  const { service, deps, owner, connectionId: id, state, index } = await evaluationFixture(new Map([['guide.md', 'a']]));
+  if (action === 'adopt') {
+    await index();
+    state.generation++;
+    const access = deps.access;
+    deps.access = async (...args) => ({ ...await access(...args), writable: false });
+  }
+  const read = vi.spyOn((await deps.access(owner, id)).reader, 'read');
+  const encoder = syntheticEncoder();
+  const encode = vi.spyOn(encoder, 'encode'), release = vi.fn<() => Promise<void>>();
+  const opening = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  deps.embedding.open = async () => {
+    opening.resolve();
+    await resume.promise;
+    return { ...encoder, release };
+  };
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  const page = await service.discover(owner, id, new AbortController().signal);
+  const work = service.start(owner, id, { action, generation: page.generation, requestId: 'handoff',
+    discovery: page.fingerprint, expectedHead: page.head, expectedSource: page.source, selected: [0] });
+  await Promise.race([opening.promise, work]);
+  clock.mockReturnValue(Date.now() + 300_001);
+  resume.resolve();
+  expect((await work).reason).toBe('PACK_REVIEW_CHANGED');
+  expect.soft(read).not.toHaveBeenCalled();
+  expect.soft(encode).not.toHaveBeenCalled();
+  expect(release).toHaveBeenCalledOnce();
+  expect(state.writes).toBe(action === 'index' ? 0 : 1);
+});
+
 it('verifies cold v4 bytes without an encoder or write, then upgrades only on separate approval', async () => {
   const texts = new Map([['home.md', '![**bold**](hidden) [empty](empty.md)\n' + 'word '.repeat(830)], ['empty.md', ' ']]);
   const { service, owner, connectionId: id, state, deps, index } = await evaluationFixture(texts);
