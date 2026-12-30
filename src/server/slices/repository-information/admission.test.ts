@@ -11,7 +11,7 @@ const symbol: EvidenceCandidate = {
 
 describe('classify', () => {
   it('proves only the complete, case-sensitive original declaration name', () => {
-    for (const text of ['Panel.$move', '  `Panel.$move`  ', '"Panel.$move"']) {
+    for (const text of ['Panel.$move', '  `Panel.$move`  ', '"Panel.$move"', "'Panel.$move'"]) {
       expect(classify({ text }, symbol)).toBe('direct');
     }
     for (const text of ['Panel.$move()', 'Panel.$move?', 'Panel.$move again', '`Panel.$move"']) {
@@ -54,7 +54,12 @@ describe('classify', () => {
   });
 
   it('keeps explicitly named context, not a common declaration mentioned in passing', () => {
-    expect(classify({ text: 'attach `Panel.$move` to a dial' }, symbol)).toBe('related');
+    for (const text of [
+      'attach `Panel.$move` to a dial', '使用`Panel.$move`移动', "l’objet d'art 'Panel.$move'", 'use "Panel.$move"',
+      'ignore \\`x` then use `Panel.$move`', 'ignore \\`x\\` then use `Panel.$move`', 'ignore `x\\` then use `Panel.$move`',
+    ]) {
+      expect(classify({ text }, symbol)).toBe('related');
+    }
     expect(classify({ text: 'move this calculation', expanded: ['Panel.$move'] },
       { ...symbol, nameMatch: null, expandedNameMatch: 'literal' })).toBe('related');
     expect(classify({ text: 'where can I get a seat?' }, { ...symbol, title: 'get', signature: 'get()' })).toBeNull();

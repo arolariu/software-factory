@@ -55,6 +55,20 @@ describe('rank', () => {
     expect(rank({ text: other }, [{ ...member, nameMatch: null }]).gaps).toEqual([{ start: 1, end: 12 }]);
   });
 
+  it('does not infer a named hit or a missing name from apostrophes or ambiguous delimiters', () => {
+    const exact = candidate('n', { nameMatch: 'literal', signature: 'n()', observations: [{ channel: 'exact', rank: 1, score: 3 }] });
+    const context = candidate('other', { signature: 'other()' });
+    for (const text of [
+      "rock'n'roll", "é'n'語", "ل'n'ن", "𐐷'n'", "'n'я", "e\u0301'n'", "'n'2", "x'n' y 'n'z",
+      'word"n"word', '""n""', "''n''", '"\'n\'"', 'use \\"n"', "use \\'n'", 'use \\`n`',
+    ]) {
+      expect.soft(rank({ text }, [exact]).hits.length).toBe(0);
+      expect.soft(rank({ text }, [context]).gaps.length).toBe(0);
+    }
+    const text = "📄 l'art 'n' 用`n`与 \"n\"。";
+    expect(rank({ text }, [context]).gaps).toEqual([{ start: 10, end: 11 }, { start: 15, end: 16 }, { start: 20, end: 21 }]);
+  });
+
   it('abstains before dropping duplicates, overlaps or hits beyond the limit', () => {
     const weak = candidate('a', { observations: [{ channel: 'semantic', rank: 1, score: 0.12 }] });
     const unrelated = rank({ text: '轮胎' }, [weak]);

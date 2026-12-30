@@ -1,7 +1,19 @@
 import type { EvidenceCandidate, EvidenceQuery } from './types.js';
 
 const identifier = /^[\p{L}_$][\p{L}\p{M}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{M}\p{N}_$]*)*$/u;
-const quoted = /(?<![`"'])([`"'])([^`"'\r\n]+)\1(?![`"'])/gu;
+
+function quotedNames(text: string) {
+  // Only backticks can touch surrounding words. Check both edges while matching
+  // so an apostrophe cannot consume the opening quote of a later name.
+  const pairs = /(?<![`"'])(?:`[^`"'\r\n]+`|(?<![\p{L}\p{M}\p{N}_$])(["'])[^`"'\r\n]+\1(?![\p{L}\p{M}\p{N}_$]))(?![`"'])/gu;
+  const names = [];
+  for (const match of text.matchAll(pairs)) {
+    // Discard escaped pairs together; their closing mark is not a new opener.
+    if (text[match.index - 1] === '\\' || match[0].includes('\\')) continue;
+    names.push({ name: match[0].slice(1, -1), start: match.index + 1 });
+  }
+  return names;
+}
 
 function lookup(text: string) {
   const trimmed = text.trim();
@@ -14,7 +26,7 @@ function named(query: EvidenceQuery, candidate: EvidenceCandidate) {
   const name = lookup(query.text);
   if (nameMatch === 'literal' && name === title) return 'direct';
   if (nameMatch && name) return 'related';
-  if (nameMatch && [...query.text.matchAll(quoted)].some(match => match[2] === title)) return 'related';
+  if (nameMatch && quotedNames(query.text).some(match => match.name === title)) return 'related';
   if (expandedNameMatch && query.expanded?.some(term => lookup(term) === title)) return 'related';
   return null;
 }
@@ -65,11 +77,9 @@ export function nameGaps(text: string, hits: readonly EvidenceCandidate[]) {
     for (const [name] of hit.signature.matchAll(/[\p{L}\p{M}\p{N}_$.]+/gu)) names.push(`.${fold(name)}.`);
   }
   const gaps = [];
-  for (const match of text.matchAll(quoted)) {
-    const name = match[2]!;
+  for (const { name, start } of quotedNames(text)) {
     const component = `.${fold(name)}.`;
     if (!identifier.test(name) || names.some(material => material.includes(component))) continue;
-    const start = match.index + 1;
     gaps.push({ start, end: start + name.length });
   }
   return gaps;
