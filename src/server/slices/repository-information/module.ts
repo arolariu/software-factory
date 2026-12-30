@@ -9,8 +9,8 @@ export { githubPublication, githubSource };
 
 export const localEmbedding: InformationDeps['embedding'] = {
   descriptor,
-  async open() {
-    const model = await openLocalModel();
+  async open(signal) {
+    const model = await openLocalModel(signal);
     return { descriptor: model.descriptor, encode: model.embed,
       budget: { maxTokens: model.maxPassageTokens, countTokens: model.countPassageTokens } };
   },

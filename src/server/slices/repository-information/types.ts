@@ -34,7 +34,7 @@ export interface InformationDeps {
   db: SQLite.Database;
   embedding: {
     descriptor: PassageEncoder['descriptor'];
-    open(): Promise<PassageEncoder>;
+    open(signal: AbortSignal): Promise<PassageEncoder>;
     close?(): Promise<void>;
   };
   localGeneration?(owner: Requester, id: string): number | undefined;

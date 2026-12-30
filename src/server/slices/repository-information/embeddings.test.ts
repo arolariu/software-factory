@@ -7,6 +7,7 @@ import { afterAll, expect, it, vi } from 'vitest';
 import { serveEncoder } from './embedding-runtime.js';
 import { closeLocalModel, openLocalModel } from './embeddings.js';
 import { invalidTokenBatch } from './encoder.test-helper.js';
+import { localEmbedding } from './module.js';
 
 const signal = new AbortController().signal;
 const batch = ['library', 'Quand faut-il rendre les livres empruntés à la bibliothèque ?', '地震发生时躲在坚固的桌子下面。'];
@@ -156,6 +157,24 @@ it('cancels a queued query and discards a native result on abort, without poison
   active.abort();
   await expect(work).rejects.toMatchObject({ name: 'AbortError' });
   expect((await model.query('library', signal)).length).toBe(384);
+});
+
+it('cancels a queued encoder open before inference drains and never starts the cancelled session', async () => {
+  const model = await openLocalModel();
+  const queued = new AbortController();
+  using dispatch = vi.spyOn(Worker.prototype, 'postMessage');
+  let done = false;
+  const active = model.query('library', signal).finally(() => { done = true; });
+  const closing = closeLocalModel();
+  const waiting = localEmbedding.open(queued.signal);
+  queued.abort();
+  await expect(waiting).rejects.toBe(queued.signal.reason);
+  expect(done).toBe(false);
+  await expect(openLocalModel(queued.signal)).rejects.toBe(queued.signal.reason);
+  expect((await active).length).toBe(384);
+  await closing;
+  await closeLocalModel();
+  expect(dispatch.mock.calls.filter(([request]) => request === 'dispose')).toHaveLength(1);
 });
 
 it('services a real deadline during a full native batch and discards its result', async () => {

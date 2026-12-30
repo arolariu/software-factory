@@ -151,7 +151,7 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
     prior.manifest.selectionDigest === selectionDigest(inventory.groups)) return { verifiedDigest: treeDigest(previous) };
   signal.throwIfAborted();
   advance(job, 'embedding');
-  const encoder = await ctx.embedding.open();
+  const encoder = await ctx.embedding.open(signal);
   check();
   if (canonicalJson(encoder.descriptor) !== canonicalJson(ctx.embedding.descriptor)) throw new Error('MODEL_UNAVAILABLE');
   const input: Parameters<typeof buildSnapshot>[0] = {

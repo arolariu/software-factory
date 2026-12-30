@@ -57,9 +57,11 @@ it.each(['classic', 'github'] as const)('does not dispatch after cancellation or
   const before = head();
   pair.edit(new Map([['README.md', '# Second\n'.repeat(17)]]));
   const phases: string[] = [];
-  embedding.open = async () => {
+  const openings: AbortSignal[] = [];
+  embedding.open = async signal => {
+    openings.push(signal);
     phases.push((await module.status(owner, id)).phase);
-    return localEmbedding.open();
+    return localEmbedding.open(signal);
   };
   for (const reason of ['CANCELLED', 'MODEL_UNAVAILABLE']) {
     const command = await review(reason);
@@ -79,6 +81,7 @@ it.each(['classic', 'github'] as const)('does not dispatch after cancellation or
       release();
     }
     expect(await result).toMatchObject({ state: 'stale', reason, head: before });
+    expect(openings.at(-1)?.aborted).toBe(reason === 'CANCELLED');
     expect(dispatch.mock.calls.length).toBe(1);
     expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0, reads: [1] });
     expect(head()).toBe(before);

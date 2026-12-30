@@ -97,6 +97,21 @@ async function encode(exchange: Exchange, batch: EmbeddingBatch, signal: AbortSi
 const run = pLimit(1);
 let session: Awaited<ReturnType<typeof load>> | undefined;
 
+// Reject immediately while queued. Once started, keep the lane until the native call settles.
+async function enqueue<T>(signal: AbortSignal | undefined, task: () => Promise<T>) {
+  if (!signal) return run(task);
+  signal.throwIfAborted();
+  const cancelled = Promise.withResolvers<never>();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  const work = run(() => {
+    signal.removeEventListener('abort', abort);
+    signal.throwIfAborted();
+    return task();
+  });
+  return Promise.race([work, cancelled.promise]);
+}
+
 function createModel({ tokenizer, similarity }: Awaited<ReturnType<typeof loadTokenizer>>, exchange: Exchange): EmbeddingModel {
   function countPassageTokens(text: string) {
     if (session?.model !== model) throw unavailable();
@@ -125,18 +140,11 @@ function createModel({ tokenizer, similarity }: Awaited<ReturnType<typeof loadTo
     signal.throwIfAborted();
     if (texts.length > 64) throw new Error('LIMIT_EXCEEDED');
     const inputs = texts.slice();
-    // Reject queued work immediately. Once started, wait for the native call before releasing its lane.
-    const cancelled = Promise.withResolvers<never>();
-    const abort = () => cancelled.reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    const work = run(async () => {
-      signal.removeEventListener('abort', abort);
-      signal.throwIfAborted();
+    return enqueue(signal, async () => {
       const vectors: Float32Array[] = [];
       for (const batch of tokenize(inputs)) vectors.push(...await encode(exchange, batch, signal));
       return vectors;
     });
-    return Promise.race([work, cancelled.promise]);
   }
   const model: EmbeddingModel = {
     descriptor, maxPassageTokens, countPassageTokens, embed, similarity,
@@ -145,9 +153,10 @@ function createModel({ tokenizer, similarity }: Awaited<ReturnType<typeof loadTo
   return model;
 }
 
-export function openLocalModel(): Promise<EmbeddingModel> {
-  return run(async () => {
+export function openLocalModel(signal?: AbortSignal): Promise<EmbeddingModel> {
+  return enqueue(signal, async () => {
     session ??= await load().catch(() => { throw unavailable(); });
+    signal?.throwIfAborted();
     return session.model;
   });
 }

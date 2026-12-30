@@ -437,7 +437,8 @@ truncated signature. A dedicated
 [inference worker](../../src/server/slices/repository-information/inference-worker.ts)
 runs the blocking native calls so HTTP requests and deadlines can run meanwhile.
 The server sends one batch of at most 16 at a time because dynamic quantization
-depends on batch neighbors. Cancellation rejects queued work immediately.
+depends on batch neighbors. Cancellation or the staging deadline rejects
+queued opens and inference immediately, without starting the cancelled work.
 An active batch finishes, but the server discards its result and sends no
 further batches for that call. Closing drains the queue before disposing of
 the encoder. If the worker exits, the next open starts a fresh session.
