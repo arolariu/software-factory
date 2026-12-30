@@ -331,8 +331,15 @@ it('does not promote delegated identities to portal principals and never rebinds
   expect(identity.me(signed.requester).accounts).toHaveLength(2);
 });
 
-it('does not revive unverified sibling repositories or allow grants to cross purpose boundaries', async () => {
-  const identity = service();
+async function sharedGrant() {
+  const denied: string[] = [];
+  const identity = createIdentity({
+    db, vault, origin, registry: createRegistry([github]), redeem, refresh, fetchProfileLogin, verifyIdentity, now: () => now,
+    onRepositoryDenied(id) {
+      expect(db.inTransaction).toBe(false);
+      denied.push(id);
+    },
+  });
   const signed = await signIn(identity);
   const secondRepo = { ...repo, id: '102', name: 'Second', url: 'https://github.com/org/second' };
   const connect = async (verified: typeof repo, expiresAt: number) => {
@@ -343,10 +350,16 @@ it('does not revive unverified sibling repositories or allow grants to cross pur
   await connect(secondRepo, now + 1);
   const [first, second] = identity.connections(signed.requester).items;
   if (!first || !second) throw new Error('Missing connection');
-  const grant = (db.prepare("SELECT id FROM delegated_grants WHERE purpose='repository'").get() as { id: string }).id;
+  const grant = identity.repositoryContext(first.id, signed.requester)!.grantId;
   now += 2;
+  return { identity, signed, first, second, denied, grant, connect };
+}
+
+it('notifies every repository after a shared grant refresh denial commits without reviving siblings', async () => {
+  const { identity, signed, first, second, denied, grant, connect } = await sharedGrant();
   refresh.mockRejectedValueOnce(new ApiFailure('ACCESS_DENIED'));
   await expect(identity.readTokens(grant, signed.requester)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  expect(denied.sort()).toEqual([first.id, second.id].sort());
   expect(identity.readGrant(second.id, signed.requester)).toBe('denied');
   await connect(repo, now + 60_000);
   expect(identity.readGrant(first.id, signed.requester)).toBe('valid');
@@ -357,6 +370,24 @@ it('does not revive unverified sibling repositories or allow grants to cross pur
   expect(() => db.prepare('UPDATE connection_access SET grant_id=? WHERE connection_id=?').run(copilot.id, first.id)).toThrow(/FOREIGN KEY/);
   expect(() => db.prepare('INSERT INTO copilot_defaults (user_id,account_id) VALUES (?,?)').run(signed.requester.id, grant))
     .toThrow(/FOREIGN KEY/);
+});
+
+it('does not notify repositories on a stale or rolled-back grant refresh denial', async () => {
+  const { identity, signed, first, second, denied, grant, connect } = await sharedGrant();
+  refresh.mockImplementationOnce(async () => {
+    await connect(repo, now + 1);
+    throw new ApiFailure('ACCESS_DENIED');
+  });
+  await expect(identity.readTokens(grant, signed.requester)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  expect(denied).toEqual([]);
+  expect(identity.readGrant(first.id, signed.requester)).toBe('valid');
+  now += 2;
+  db.exec(`CREATE TRIGGER refuse_denial BEFORE UPDATE OF denied_at ON connection_access
+    BEGIN SELECT RAISE(ABORT, 'denial rollback'); END`);
+  refresh.mockRejectedValueOnce(new ApiFailure('ACCESS_DENIED'));
+  await expect(identity.readTokens(grant, signed.requester)).rejects.toThrow('denial rollback');
+  expect(denied).toEqual([]);
+  expect(identity.readGrant(second.id, signed.requester)).toBe('valid');
 });
 
 it('does not bind a repository redirect or a changed generation after authorization began', async () => {

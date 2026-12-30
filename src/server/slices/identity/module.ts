@@ -245,7 +245,8 @@ export function createIdentity({
   const rotateGrantCredential = db.prepare(`UPDATE delegated_grants SET credential_ref=? WHERE id=? AND user_id=?
     AND credential_ref=? AND revoked_at IS NULL`);
   const revokeGrant = db.prepare('UPDATE delegated_grants SET revoked_at=? WHERE id=? AND credential_ref=?');
-  const denyGrantAccess = db.prepare('UPDATE connection_access SET access_verified_at=NULL, denied_at=? WHERE grant_id=?');
+  const denyGrantAccess = db.prepare<[number, string], string>(`UPDATE connection_access SET access_verified_at=NULL, denied_at=?
+    WHERE grant_id=? RETURNING connection_id`).pluck();
   const deleteOwnSession = db.prepare('DELETE FROM portal_sessions WHERE user_id=? AND session_hash=?');
   const portalIdentities = db.prepare<[string], Person>(
     "SELECT * FROM identities WHERE user_id=? AND issuer LIKE 'portal:%'",
@@ -489,12 +490,11 @@ export function createIdentity({
         });
       } catch (error) {
         if (error instanceof ApiFailure && error.code === 'ACCESS_DENIED') {
-          db.transaction(() => {
+          const denied = db.transaction(() => {
             const changed = revokeGrant.run(now(), grant.id, grant.credential_ref);
-            if (changed.changes !== 0) {
-              denyGrantAccess.run(now(), grant.id);
-            }
+            return changed.changes ? denyGrantAccess.all(now(), grant.id) : [];
           }).immediate();
+          for (const id of denied) onRepositoryDenied?.(id);
         }
         throw error;
       } finally {

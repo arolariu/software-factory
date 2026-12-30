@@ -105,6 +105,8 @@ To connect a GitHub.com repository, the owner enters its URL and approves a devi
 grant to its app registration and account. [Connecting](diagrams/s2-connect-a-repository-and-sync.md)
 queues a read-only [Sync](../../src/server/slices/repositories/sync.ts). On a writable repository it
 also starts a **write** in the background: it creates the owner's artifact branch.
+If GitHub denies a token refresh, Identity notifies the portal for every connection
+sharing the grant after the revocation commits. The portal retires their cached evidence.
 
 Each portal tab shares four slots across Issues and Pull Requests snapshot reads.
 One repository holds a slot through its page chain, including cursor recovery.
