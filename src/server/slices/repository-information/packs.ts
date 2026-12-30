@@ -5,7 +5,7 @@ import type { PackPlanDto } from '../../../shared/slices/repository-information/
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { languagePacks } from './catalog.js';
 import { defaultRecipe, recipes } from './model-catalog.js';
-import { checkPin, discard, download, inventory, prepareStorage, publishBatch, verified } from './pack-download.js';
+import { checkPin, discard, download, inventory, modelHosts, prepareStorage, publishBatch, verified } from './pack-download.js';
 import type { Pack, PackFile } from './types.js';
 
 interface Review {
@@ -80,9 +80,11 @@ async function inspect(packs: readonly Pack[], current: Awaited<ReturnType<typeo
     const packIds = packs.filter(pack => pack.files.some(entry => entry.sha256 === sha256)).map(pack => pack.id);
     files.push({ name, source, host: new URL(file.url).hostname, revision, license, bytes, packIds, installed });
   }
-  const digest = sha256Hex(canonicalJson([packs, files]));
+  const redirectHosts = [...unique.values()].some(file => file.kind) ? [...modelHosts] : undefined;
+  const digest = sha256Hex(canonicalJson([packs, files, redirectHosts ?? []]));
   const view: PackPlanDto = {
     digest, packs: packs.map(({ id, label, version }) => ({ id, label, version })),
+    ...(redirectHosts && { redirectHosts }),
     files, missingBytes, storageBytes: missingBytes,
   };
   return { view, files: [...unique.values()] };
@@ -164,17 +166,19 @@ function writer(root: string, fetcher: typeof fetch) {
       const files = claim(review?.missing ?? [], bounded);
       let started = false;
       const done = tail.then(async () => {
-        bounded.throwIfAborted();
-        started = true;
-        writing = work(bounded, files);
-        await writing;
-        bounded.throwIfAborted();
-      }).finally(async () => {
-        files.release();
-        const remaining = jobs.get(key)! - 1;
-        if (remaining) jobs.set(key, remaining);
-        else jobs.delete(key);
-        await files.clean();
+        try {
+          bounded.throwIfAborted();
+          started = true;
+          writing = work(bounded, files);
+          await writing;
+          bounded.throwIfAborted();
+        } finally {
+          files.release();
+          const remaining = jobs.get(key)! - 1;
+          if (remaining) jobs.set(key, remaining);
+          else jobs.delete(key);
+          await files.clean();
+        }
       });
       tail = done.catch(() => {});
       return new Promise<void>((resolve, reject) => {
@@ -281,7 +285,7 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
     });
   }
 
-  async function lease(file: PackFile, signal?: AbortSignal) {
+  async function lease(file: PackFile, signal?: AbortSignal, read = true) {
     const pin = authority.resolve(file);
     if (removing) throw new Error('PACK_BUSY');
     const key = pin.sha256;
@@ -297,8 +301,8 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
     try {
       const path = (await scan()).paths.get(key);
       if (!path) throw new Error('PACK_MISSING');
-      const bytes = Buffer.alloc(pin.bytes);
-      await verified(path, pin, signal, bytes);
+      const bytes = Buffer.alloc(read ? pin.bytes : 0);
+      await verified(path, pin, signal, read ? bytes : undefined);
       signal?.throwIfAborted();
       return { bytes, release };
     } catch (error) {

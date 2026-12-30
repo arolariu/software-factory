@@ -8,6 +8,7 @@ const packText = Type.String({ minLength: 1, maxLength: 128 });
 const packCost = Type.Integer({ minimum: 0, maximum: maxPackStorageBytes });
 export const packPlan = strictObject({
   digest: fingerprint,
+  redirectHosts: Type.Optional(Type.Array(packText, { maxItems: 8, uniqueItems: true })),
   packs: Type.Array(strictObject({ id, label: packText, version: Type.Integer({ minimum: 1 }) }), { maxItems: 64 }),
   files: Type.Array(strictObject({
     packIds: Type.Array(id, { minItems: 1, maxItems: 64, uniqueItems: true }),

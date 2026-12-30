@@ -15,7 +15,7 @@
   const controller = new AbortController();
   const { signal } = controller;
   const states = { current: 'Current', stale: 'Out of date', not_indexed: 'Not indexed', empty: 'No eligible evidence', blocked: 'Blocked' };
-  const phases = { idle: '', downloading: 'Downloading and verifying language files', reading: 'Reading repository', extracting: 'Indexing files',
+  const phases = { idle: '', downloading: 'Downloading and verifying index files', reading: 'Reading repository', extracting: 'Indexing files',
     embedding: 'Encoding evidence locally',
     verifying: 'Verifying revisions', publishing: 'Publishing index', reconciling: 'Checking publication' };
   const messages = {
@@ -36,13 +36,13 @@
     TIMEOUT: 'Indexing timed out. Recheck the branch before retrying.',
     FAILED: 'Indexing failed. Check repository access and recheck the branch.',
     PACK_REVIEW_CHANGED: 'The review expired or the required files changed. Review the folders again. Verified files are kept.',
-    PACK_MISSING: 'A required language file is missing. Review downloads again or provision the pack offline.',
-    PACK_BUSY: 'Language storage is busy. Wait for other transfers to finish, then retry.',
-    PACK_FULL: 'Free space on the factory host. Allow for the download plus 64 MiB free and a 64 MiB pack limit.',
-    INVALID_PACK: 'Language files failed verification. Check the pinned sources and repair the pack store offline before retrying.',
-    PACK_DOWNLOAD_FAILED: 'Language download failed. Check the factory’s connection to the listed sources or provision the files offline.',
-    PACK_STORAGE_FAILED: 'Cannot read or save language files. Check the factory data directory permissions and free space.',
-    PACK_TIMEOUT: 'Language download timed out. Check the factory’s connection or provision the files offline.',
+    PACK_MISSING: 'A required index file is missing. Review downloads again or provision the pack offline.',
+    PACK_BUSY: 'Pack storage is busy. Wait for other transfers to finish, then retry.',
+    PACK_FULL: 'Free space on the factory host. Allow for the download plus 64 MiB free. Packs allow 1,088 MiB total, including up to 64 MiB of language files.',
+    INVALID_PACK: 'Index files failed verification. Check the pinned sources and repair the pack store offline before retrying.',
+    PACK_DOWNLOAD_FAILED: 'Pack download failed. Check the factory’s connection to the listed sources or provision the files offline.',
+    PACK_STORAGE_FAILED: 'Cannot read or save index files. Check the factory data directory permissions and free space.',
+    PACK_TIMEOUT: 'Pack download timed out. Check the factory’s connection or provision the files offline.',
   };
   const labels = { adopt: 'Verify and adopt', index: 'Index repository', reindex: 'Re-index repository' };
   type Group = InformationDiscoveryDto['groups'][number];
@@ -301,7 +301,7 @@
           {`${count(chosen.size, 'group')} selected, ${count(files, 'file')}, ${count(bytes, 'byte')}.`}
           {#if oversized}Choose fewer groups. The limit is 5,000 files and 64 MiB.
           {:else if !chosen.size}Choose at least one group to continue.
-          {:else if planning}Checking language files…
+          {:else if planning}Checking index files…
           {:else if planError}{planError}
           {:else if plan?.missingBytes}{count(plan.missingBytes, 'byte')} to download.
           {:else}No download needed.{/if}
@@ -398,6 +398,9 @@
             <p>UNLICENSED means no distribution license is declared.</p>
           {/if}
           {#if plan.missingBytes}
+            {#if plan.redirectHosts}
+              <p>Model downloads may redirect to {plan.redirectHosts.join(', ')}.</p>
+            {/if}
             <p>The first download may take a few minutes. The sources can see this factory’s IP address and the files requested.</p>
           {/if}
           <p><strong>{count(plan.missingBytes, 'byte')} to download</strong> · {count(plan.storageBytes, 'byte')} additional storage

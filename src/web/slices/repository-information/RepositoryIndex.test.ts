@@ -65,7 +65,7 @@ it.each(['index', 'adopt'])('shows transfer costs and requires fresh confirmatio
     if (url.endsWith('/discover')) return Response.json({ ...discovery, head: initial.head, groups: [code] });
     if (url.endsWith('/plan')) {
       plans.push(JSON.parse(String(init?.body)));
-      return Response.json(pack);
+      return Response.json({ ...pack, redirectHosts: ['model-cdn.example'] });
     }
     if (url.endsWith('/operations')) {
       commands.push(JSON.parse(String(init?.body)));
@@ -82,7 +82,7 @@ it.each(['index', 'adopt'])('shows transfer costs and requires fresh confirmatio
     expect(plans).toMatchObject([{ discovery: discovery.fingerprint, selected: [0], action }]);
     const panel = page.getByRole('group', { name: 'Repository index for Catalog' }).element();
     for (const text of ['Fixture code v7', '900 bytes', 'grammar.wasm', 'MIT', '0.3.1', 'rules.json', 'UNLICENSED',
-      '200 bytes', 'Verified', '64 MiB', 'cdn.example', 'Factory', 'rules.example', '1'.repeat(40)]) expect(panel.textContent).toContain(text);
+      '200 bytes', 'Verified', '64 MiB', 'cdn.example', 'model-cdn.example', 'Factory', 'rules.example', '1'.repeat(40)]) expect(panel.textContent).toContain(text);
     expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
     await button.click();
     await expect.element(button).toHaveFocus();

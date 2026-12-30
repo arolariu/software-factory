@@ -1,5 +1,5 @@
 import { hash, randomUUID } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import Value from 'typebox/value';
@@ -84,8 +84,25 @@ it('reviews only the four qualified packs without acquiring files and counts sha
   const plan = await store.plan(recipes);
   expect(Value.Check(packPlan, plan)).toBe(true);
   expect(plan.packs.map(pack => pack.id)).toEqual(['bekko25', 'bekko8', 'granite', 'granite311']);
+  expect(plan).toMatchObject({ redirectHosts: expect.arrayContaining(['cas-bridge.xethub.hf.co']) });
   expect(plan.files.filter(file => file.name === 'tokenizer.json')).toHaveLength(3);
   expect(plan.files.find(file => file.name === 'tokenizer.json' && file.packIds.length === 2)?.bytes).toBe(34_363_442);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('rejects an over-budget model and refuses unverified legacy notices before seeding any bytes', async () => {
+  const { root, request, source } = fixture();
+  const { defaultRecipe } = await import('./model-catalog.js');
+  expect(() => packStore(root, request, [{ ...modelPack, files: [{ ...graph, bytes: 600 * 1024 ** 2 }, graph] }]))
+    .toThrow('PACK_FULL');
+  const store = packStore(root, request);
+  const license = join(source, 'LICENSE.txt');
+  writeFileSync(license, 'wrong notice');
+  await expect(store.seed([defaultRecipe], source, signal)).rejects.toThrow('INVALID_PACK');
+  writeFileSync(license, '\n' + readFileSync('node_modules/@huggingface/tokenizers/LICENSE', 'utf8'));
+  writeFileSync(join(source, 'assets.json'), 'wrong manifest');
+  await expect(store.seed([defaultRecipe], source, signal)).rejects.toThrow('INVALID_PACK');
+  expect(readdirSync(root)).toEqual([]);
   expect(request).not.toHaveBeenCalled();
 });
 

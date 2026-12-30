@@ -132,7 +132,7 @@ function checkResponse(response: Response, file: PackFile, url: string) {
   return response.body.getReader();
 }
 
-const modelHosts = new Set(['huggingface.co', 'cas-bridge.xethub.hf.co', 'cdn-lfs.hf.co', 'cdn-lfs-us-1.hf.co']);
+export const modelHosts = Object.freeze(['huggingface.co', 'cas-bridge.xethub.hf.co', 'cdn-lfs.hf.co', 'cdn-lfs-us-1.hf.co']);
 
 async function request(file: PackFile, fetcher: typeof fetch, signal: AbortSignal) {
   let url = file.url;
@@ -149,7 +149,7 @@ async function request(file: PackFile, fetcher: typeof fetch, signal: AbortSigna
     requireValid(!response.redirected && (!response.url || response.url === url) && !!location && location.length <= 16_384);
     const next = new URL(location!, url);
     requireValid(next.protocol === 'https:' && !next.username && !next.password && !next.port && !next.hash &&
-      modelHosts.has(next.hostname));
+      modelHosts.includes(next.hostname));
     url = next.href;
   }
   throw new Error('INVALID_PACK');
