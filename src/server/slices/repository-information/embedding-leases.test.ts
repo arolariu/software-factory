@@ -69,6 +69,47 @@ it('bounds queued opens, retaining the current worker for repeated opens of one 
   expect(started).toHaveBeenCalledOnce();
 });
 
+async function cancelEight(submit: (signal: AbortSignal) => Promise<unknown>) {
+  for (let i = 0; i < 8; i++) {
+    const cancel = new AbortController();
+    const waiting = submit(cancel.signal);
+    cancel.abort();
+    await expect(waiting).rejects.toBe(cancel.signal.reason);
+  }
+}
+
+it('reclaims cancelled open slots before the current lease is released', async () => {
+  const { runtime } = await installed();
+  const first = await runtime.open(cls, signal);
+  await cancelEight(abort => runtime.open(mean, abort));
+  const waiting = runtime.open(cls, signal);
+  const [next] = await Promise.all([waiting, first.release()]);
+  expect((await next.query('b', signal))[0]).toBeCloseTo(5 / Math.sqrt(26));
+  await next.release();
+});
+
+it('reclaims cancelled inference slots while a native call is still running', async () => {
+  const { runtime } = await installed();
+  const lease = await runtime.open(cls, signal);
+  const submitted = Promise.withResolvers<() => void>();
+  const send = Worker.prototype.postMessage;
+  using dispatch = vi.spyOn(Worker.prototype, 'postMessage');
+  dispatch.mockImplementationOnce(function(this: Worker, request) { submitted.resolve(() => send.call(this, request)); });
+  const active = lease.query('a', signal);
+  const resume = await submitted.promise;
+  let results;
+  try {
+    await cancelEight(abort => lease.encode(['a'], abort));
+    results = Promise.allSettled(Array.from({ length: 9 }, () => lease.query('b', signal)));
+    expect(dispatch).toHaveBeenCalledOnce();
+  } finally { resume(); await active; }
+  const replies = await results;
+  expect(replies.filter(reply => reply.status === 'fulfilled')).toHaveLength(8);
+  expect(replies[8]).toMatchObject({ status: 'rejected', reason: new Error('MODEL_UNAVAILABLE') });
+  expect(dispatch).toHaveBeenCalledTimes(9);
+  await lease.release();
+});
+
 it('releases a partially opened worker and all file leases when the tokenizer is invalid', async () => {
   await reserveCpu();
   const release = vi.fn();

@@ -462,10 +462,9 @@ One lazy CPU session takes a single query or up to 64 passages from one
 file. Both use unprefixed text and at most 512 tokens including special tokens.
 The server selects a [release recipe](../../src/server/slices/repository-information/model-catalog.ts)
 for the connection, never from the information branch. A lease holds that recipe
-and its verified files until work drains. Up to eight opens can wait. After
-acquiring the lease, indexing and verification recheck the folder review
-before reading source contents. A change
-of recipe disposes the old worker before loading the next. A locally trusted
+and its verified files until work drains. After acquiring the lease, indexing
+and verification recheck the folder review before reading source contents.
+A change of recipe disposes the old worker before loading the next. A locally trusted
 head on a known older recipe can be rebuilt only by explicit re-indexing;
 an untrusted version 5 must match the selected recipe for verification.
 The server uses one tokenizer for synchronous counting and for padding inputs.
@@ -479,8 +478,9 @@ truncated signature. A dedicated
 [inference worker](../../src/server/slices/repository-information/inference-worker.ts)
 runs the blocking native calls so HTTP requests and deadlines can run meanwhile.
 The server sends one batch of at most 16 at a time because dynamic quantization
-depends on batch neighbors. Cancellation or the staging deadline rejects
-queued opens and inference immediately, without starting the cancelled work.
+depends on batch neighbors. Up to eight opens can wait for the encoder and up
+to eight inference calls can wait on a lease. Cancellation or the staging
+deadline frees a waiting slot immediately, without starting the cancelled work.
 An active batch finishes, but the server discards its result and sends no
 further batches for that call. Closing drains the queue before disposing of
 the encoder. If the worker exits, the next open starts a fresh session.

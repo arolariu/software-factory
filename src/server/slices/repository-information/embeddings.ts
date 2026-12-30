@@ -4,7 +4,6 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { isFloat32Array } from 'node:util/types';
 import { Worker } from 'node:worker_threads';
-import pLimit from 'p-limit';
 import { tokenizerVersion } from './model-catalog.js';
 import type { packStore } from './packs.js';
 import type { EmbeddingBatch, EmbeddingLease, EmbeddingRecipe } from './types.js';
@@ -99,24 +98,44 @@ async function encode(session: Session, rows: number[][], signal: AbortSignal) {
   });
 }
 
-// Reject queued work immediately, but keep the lane until a dispatched native call drains.
-async function enqueue<T>(lane: ReturnType<typeof pLimit>, signal: AbortSignal, task: () => Promise<T>) {
-  signal.throwIfAborted();
-  if (lane.pendingCount >= 8) throw unavailable();
-  const cancelled = Promise.withResolvers<never>();
-  const abort = () => cancelled.reject(signal.reason);
-  signal.addEventListener('abort', abort, { once: true });
-  const work = lane(() => {
-    signal.removeEventListener('abort', abort);
-    signal.throwIfAborted();
-    return task();
-  });
-  return Promise.race([work, cancelled.promise]);
+// Remove cancelled waiters from the FIFO, but never release a dispatched native call early.
+function serialLane() {
+  const waiting = new Set<() => void>();
+  let busy = false;
+  return async function run<T>(task: () => T | Promise<T>, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    // The one final cleanup per lane is unconditional, even during an abort notification.
+    if (signal && waiting.size >= 8) throw unavailable();
+    const ready = Promise.withResolvers<void>();
+    const abort = () => {
+      waiting.delete(ready.resolve);
+      ready.reject(signal?.reason);
+    };
+    if (busy) {
+      waiting.add(ready.resolve);
+      signal?.addEventListener('abort', abort, { once: true });
+    } else {
+      busy = true;
+      ready.resolve();
+    }
+    await ready.promise;
+    signal?.removeEventListener('abort', abort);
+    try {
+      signal?.throwIfAborted();
+      return await task();
+    } finally {
+      const next = waiting.values().next().value;
+      if (next) {
+        waiting.delete(next);
+        next();
+      } else busy = false;
+    }
+  };
 }
 
 function lease(session: Session, owner: AbortSignal, finish: () => void): EmbeddingLease {
   const { recipe, tokens } = session;
-  const lane = pLimit(1);
+  const lane = serialLane();
   const released = new AbortController();
   const lifetime = AbortSignal.any([owner, released.signal]);
   let cleanup: Promise<void> | undefined;
@@ -136,14 +155,14 @@ function lease(session: Session, owner: AbortSignal, finish: () => void): Embedd
     if (texts.length > 64) throw new Error('LIMIT_EXCEEDED');
     const inputs = texts.slice();
     const combined = AbortSignal.any([lifetime, signal]);
-    return enqueue(lane, combined, async () => {
+    return lane(async () => {
       const vectors: Float32Array[] = [];
       for (let i = 0; i < inputs.length; i += recipe.batch) {
         const rows = inputs.slice(i, i + recipe.batch).map(text => tokens(prefix + text));
         vectors.push(...await encode(session, rows, combined));
       }
       return vectors;
-    });
+    }, combined);
   }
   return {
     descriptor: recipe.descriptor, budget: { maxTokens: recipe.maxTokens, countTokens }, release,
@@ -154,9 +173,10 @@ function lease(session: Session, owner: AbortSignal, finish: () => void): Embedd
 }
 
 export function createEmbeddingRuntime(store: Pick<ReturnType<typeof packStore>, 'lease'> | undefined) {
-  const lane = pLimit(1);
+  const lane = serialLane();
   const stopped = new AbortController();
   let session: Session | undefined;
+  let closing: Promise<void> | undefined;
   async function dispose() {
     const previous = session;
     session = undefined;
@@ -165,7 +185,7 @@ export function createEmbeddingRuntime(store: Pick<ReturnType<typeof packStore>,
   async function open(recipe: EmbeddingRecipe, signal: AbortSignal) {
     const owner = AbortSignal.any([signal, stopped.signal]);
     const issued = Promise.withResolvers<EmbeddingLease>();
-    const work = enqueue(lane, owner, async () => {
+    const work = lane(async () => {
       const pins: (() => void)[] = [];
       const files = new Map<string, Buffer>();
       try {
@@ -202,13 +222,13 @@ export function createEmbeddingRuntime(store: Pick<ReturnType<typeof packStore>,
       } finally {
         for (const release of pins) release();
       }
-    });
+    }, owner);
     void work.catch(issued.reject);
     return issued.promise;
   }
   function close() {
     stopped.abort(unavailable());
-    return lane(dispose);
+    return closing ??= lane(dispose);
   }
   return { open, close };
 }
