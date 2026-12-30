@@ -2,6 +2,7 @@ import { closeLocalModel, descriptor, openLocalModel } from './embeddings.js';
 import { githubPublication } from './github-publication.js';
 import { githubSource } from './github-source.js';
 import { operations } from './operations.js';
+import { evidenceReader } from './reader.js';
 import { informationStore } from './store.js';
 import type { InformationDeps } from './types.js';
 
@@ -18,5 +19,7 @@ export const localEmbedding: InformationDeps['embedding'] = {
 };
 
 export function createRepositoryInformationModule(deps: InformationDeps) {
-  return operations(deps, informationStore(deps.db));
+  const store = informationStore(deps.db);
+  const reader = evidenceReader(deps, store);
+  return operations(deps, store, reader);
 }

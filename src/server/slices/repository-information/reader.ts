@@ -1,0 +1,97 @@
+import type { Requester } from '../../../shared/core/types.js';
+import { ApiFailure } from '../../core/http/problems.js';
+import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
+import { snapshotCache } from './cache.js';
+import { bindingDigest } from './discovery.js';
+import { contextChange, failure, knownHead, observe, requireBinding, scopeOf } from './operations.js';
+import type { informationStore } from './store.js';
+import type { InformationDeps } from './types.js';
+
+type Context = Awaited<ReturnType<typeof observe>>;
+type Store = ReturnType<typeof informationStore>;
+
+function admission(deps: InformationDeps, store: Store, ctx: Context) {
+  requireBinding(deps, ctx);
+  const pending = store.pending(ctx.key);
+  if (pending) throw new Error(pending.state === 'sent' ? 'UNVERIFIED' : 'BUILDING');
+  if (!ctx.head && !store.published(ctx.key)) throw new Error('NOT_INDEXED');
+  const receipt = knownHead(store, ctx);
+  if (!ctx.head || !receipt?.digest || !receipt.scopeDigest) throw new Error('UNVERIFIED');
+  const scope = scopeOf(store, ctx);
+  if (!scope.groups.length || receipt.scopeDigest !== scope.digest) throw new Error('UNVERIFIED');
+  if (receipt.source !== ctx.pin.commit) throw new Error('STALE');
+  const cacheKey = sha256Hex(canonicalJson([bindingDigest(ctx), ctx.author, scope.digest, receipt.sequence,
+    receipt.digest, receipt.adopted, ctx.embedding.descriptor]));
+  return { cacheKey, groups: scope.groups, head: ctx.head, adopted: !!receipt.adopted };
+}
+
+async function checked(deps: InformationDeps, store: Store, owner: Requester, id: string, signal: AbortSignal) {
+  const ctx = await observe(deps, undefined, owner, id, signal);
+  const trust = admission(deps, store, ctx);
+  const descriptor = canonicalJson(ctx.embedding.descriptor);
+  function check() {
+    signal.throwIfAborted();
+    if (descriptor !== canonicalJson(deps.embedding.descriptor)) throw new Error('INCOMPATIBLE');
+    if (admission(deps, store, ctx).cacheKey !== trust.cacheKey) throw new Error('UNVERIFIED');
+  }
+  async function verify() {
+    check();
+    const fresh = await observe(deps, undefined, owner, id, signal);
+    const change = contextChange(ctx, fresh);
+    if (change === 'ACCESS_DENIED') throw new ApiFailure('ACCESS_DENIED');
+    if (change) throw new Error('STALE');
+    check();
+  }
+  return { ...ctx, ...trust, store, check, verify };
+}
+
+export function evidenceReader(deps: InformationDeps, store: Store) {
+  const cache = snapshotCache();
+  const active = new Set<{ id: string; controller: AbortController }>();
+  function clear(id?: string) {
+    cache.clear(id);
+    for (const request of active) {
+      if (!id || request.id === id) request.controller.abort(id ? new ApiFailure('ACCESS_DENIED') : undefined);
+    }
+  }
+  async function current(owner: Requester, id: string, signal: AbortSignal) {
+    const request = { id, controller: new AbortController() };
+    active.add(request);
+    signal = AbortSignal.any([signal, request.controller.signal]);
+    let borrowed: Disposable | undefined;
+    function release() {
+      active.delete(request);
+      borrowed?.[Symbol.dispose]();
+      borrowed = undefined;
+    }
+    function failed(error: unknown): never {
+      if (!signal.aborted) {
+        request.controller.abort(error);
+        if (error instanceof ApiFailure || failure(error) === 'ACCESS_DENIED') clear(id);
+        else cache.clear(id);
+      }
+      throw error;
+    }
+    try {
+      const ctx = await checked(deps, store, owner, id, signal);
+      const data = await cache.get(ctx, ctx.head, ctx.adopted, signal);
+      borrowed = data;
+      ctx.check();
+      return {
+        ctx, signal, corpus: data.corpus, snapshot: data.snapshot, [Symbol.dispose]: release,
+        async verify() {
+          if (!active.has(request)) throw new Error('UNVERIFIED');
+          try {
+            await ctx.verify();
+          } catch (error) {
+            failed(error);
+          }
+        },
+      };
+    } catch (error) {
+      release();
+      return failed(error);
+    }
+  }
+  return { current, clear, stop: () => clear() };
+}

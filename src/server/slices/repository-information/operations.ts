@@ -40,21 +40,23 @@ function advance(job: Job, phase: Progress['phase']) {
   job.phase = phase;
 }
 
-async function observe(deps: InformationDeps, retry: { clear(id: string): void }, owner: Requester, id: string,
+export async function observe(deps: InformationDeps, retry: { clear(id: string): void } | undefined, owner: Requester, id: string,
   signal = AbortSignal.timeout(30_000)) {
   signal.throwIfAborted();
   const access = await deps.access(owner, id);
-  if (!access.writable) retry.clear(id);
+  if (!access.writable) retry?.clear(id);
+  signal.throwIfAborted();
   const git = publication(access.git);
   const pin = await access.reader.pin(signal);
   signal.throwIfAborted();
   const head = await git.head();
+  signal.throwIfAborted();
   const key = sha256Hex(canonicalJson([access.host ?? 'local', pin.repositoryId]));
   const source = { ref: pin.ref, commit: pin.commit };
   return { ...access, git, pin, head, key, source, id, owner, embedding: deps.embedding };
 }
 
-function failure(error: unknown): InformationStatusDto['reason'] {
+export function failure(error: unknown): InformationStatusDto['reason'] {
   if (error instanceof BeforeDispatchFailure) return failure(error.failure);
   if (error instanceof ProviderFailure && [401, 403, 404].includes(error.status)) return 'ACCESS_DENIED';
   if (error instanceof ApiFailure) {
@@ -79,28 +81,28 @@ function operationFailure(job: Job, error: unknown) {
   return { reason, ...(limit && { limit }) };
 }
 
-function scopeOf(store: Store, ctx: Pick<Context, 'id' | 'generation' | 'key' | 'pin'>) {
+export function scopeOf(store: Store, ctx: Pick<Context, 'id' | 'generation' | 'key' | 'pin'>) {
   return store.scope(ctx.id, ctx.generation, ctx.key, ctx.pin.ref, policyVersion);
 }
 
-function requireBinding(deps: InformationDeps, ctx: Context) {
+export function requireBinding(deps: InformationDeps, ctx: Context) {
   if (deps.localGeneration && deps.localGeneration(ctx.owner, ctx.id) !== ctx.generation) throw new ApiFailure('ACCESS_DENIED');
 }
 
-function contextChange(ctx: Context, fresh: Context): InformationStatusDto['reason'] {
+export function contextChange(ctx: Context, fresh: Context): InformationStatusDto['reason'] {
   if (ctx.key !== fresh.key || ctx.generation !== fresh.generation || fresh.author !== ctx.author) return 'ACCESS_DENIED';
   if (ctx.head !== fresh.head) return 'HEAD_CHANGED';
   return canonicalJson(ctx.pin) === canonicalJson(fresh.pin) ? null : 'SOURCE_CHANGED';
 }
 
 // A verified parent permits a guarded rebuild, not necessarily admission of its contents.
-function knownHead(store: Store, ctx: Context) {
+export function knownHead(store: Store, ctx: Context) {
   const latest = store.latest(ctx.id, ctx.generation);
   if (latest?.repositoryKey !== ctx.key || !ctx.head || latest.head !== ctx.head) return null;
   return latest;
 }
 
-function inspectSnapshot(store: Store, ctx: Context, tree: SnapshotTree, author: string) {
+export function inspectSnapshot(store: Store, ctx: Context, tree: SnapshotTree, author: string) {
   const receipt = knownHead(store, ctx);
   const known = !!receipt;
   const { manifest, prior } = inspectTree(tree, ctx.pin, author, known, ctx.embedding.descriptor);
@@ -147,6 +149,13 @@ async function previousSnapshot(store: Store, ctx: Context, action: InformationC
   return { previous, prior: rebuild ? null : prior };
 }
 
+export async function openEncoder(ctx: Context, signal: AbortSignal, check: () => void) {
+  const encoder = await ctx.embedding.open(signal);
+  check();
+  if (canonicalJson(encoder.descriptor) !== canonicalJson(ctx.embedding.descriptor)) throw new Error('MODEL_UNAVAILABLE');
+  return encoder;
+}
+
 async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, action: InformationCommandDto['action'],
   inventory: ReturnType<typeof selectInventory>, check: () => void) {
   const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(15 * 60_000)]);
@@ -157,9 +166,7 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
     prior.manifest.selectionDigest === selectionDigest(inventory.groups)) return { verifiedDigest: treeDigest(previous) };
   signal.throwIfAborted();
   advance(job, 'embedding');
-  const encoder = await ctx.embedding.open(signal);
-  check();
-  if (canonicalJson(encoder.descriptor) !== canonicalJson(ctx.embedding.descriptor)) throw new Error('MODEL_UNAVAILABLE');
+  const encoder = await openEncoder(ctx, signal, check);
   const input: Parameters<typeof buildSnapshot>[0] = {
     reader: ctx.reader, pin: ctx.pin, author: ctx.author, prior, inventory, encoder, now: () => new Date(),
     // Re-screen an adopted head at a new tip without relying on access to its history.
@@ -186,7 +193,7 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
   return result.kind === 'unchanged' ? { verifiedDigest: treeDigest(previous) } : { tree: result.tree, previous };
 }
 
-function retryBuffer() {
+function retryBuffer(invalidate: (id: string) => void) {
   type Staged = Extract<Awaited<ReturnType<typeof stage>>, { tree: SnapshotTree }>;
   let item: { id: string; key: string; value: Staged; timer: NodeJS.Timeout } | undefined;
   const failures = new Map<string, FailureNotice>();
@@ -194,11 +201,16 @@ function retryBuffer() {
     clearTimeout(item?.timer);
     item = undefined;
   }
+  function clear(id?: string) {
+    if (id) failures.delete(id);
+    else failures.clear();
+    if (!id || item?.id === id) clearStage();
+  }
   return {
-    clear(id?: string) {
-      if (id) failures.delete(id);
-      else failures.clear();
-      if (!id || item?.id === id) clearStage();
+    clear,
+    invalidate(id: string) {
+      clear(id);
+      invalidate(id);
     },
     clearFailure(id: string) { failures.delete(id); },
     // Polls outlive the POST. Keep only scoped, public failure details, never the job or its inputs.
@@ -309,14 +321,14 @@ async function describe(deps: InformationDeps, store: Store, retry: ReturnType<t
     logEvent('warn', 'INFORMATION_INSPECTION_FAILED', {}, error);
     if (error instanceof IndexLimit) return { ...status, reason: 'LIMIT_EXCEEDED', limit: error.limit };
     const reason = failure(error);
-    if (reason === 'ACCESS_DENIED') retry.clear(ctx.id);
+    if (reason === 'ACCESS_DENIED') retry.invalidate(ctx.id);
     return { ...status, reason: reason === 'FAILED' ? 'FOREIGN_BRANCH' : reason };
   }
 }
 
-export function operations(deps: InformationDeps, store: Store) {
+export function operations(deps: InformationDeps, store: Store, reader: { clear(id: string): void; stop(): void }) {
   const active = new Map<string, Job>();
-  const retry = retryBuffer();
+  const retry = retryBuffer(reader.clear);
   const reviews = discoveryCache(ctx => scopeOf(store, ctx));
   let reviewing = new AbortController();
   let epoch = 0;
@@ -325,7 +337,7 @@ export function operations(deps: InformationDeps, store: Store) {
       try {
         return await operation(owner, id, ...args);
       } catch (error) {
-        if (failure(error) === 'ACCESS_DENIED') retry.clear(id);
+        if (failure(error) === 'ACCESS_DENIED') retry.invalidate(id);
         throw error;
       }
     };
@@ -364,7 +376,7 @@ export function operations(deps: InformationDeps, store: Store) {
     if (result.reason && result.reason !== 'ADOPTION_REQUIRED') return result;
     requireBinding(deps, fresh);
     const changed = contextChange(ctx, fresh);
-    if (changed === 'ACCESS_DENIED') retry.clear(ctx.id);
+    if (changed === 'ACCESS_DENIED') retry.invalidate(ctx.id);
     if (changed) return { ...result, reason: changed };
     if (result.reason && action !== 'adopt') return result;
     const recent = retry.recentFailure(fresh, store, notice);
@@ -403,7 +415,7 @@ export function operations(deps: InformationDeps, store: Store) {
     const reviewed = reviews.reviewed(ctx, command);
     const row = reserve(store, ctx, command, fingerprint, reviewed);
     retry.clearFailure(id);
-    if (row.scopeDigest !== reviewed.scopeDigest) retry.clear(id);
+    if (row.scopeDigest !== reviewed.scopeDigest) retry.invalidate(id);
     const job: Job = { context: ctx, controller: new AbortController(), sequence: row.sequence, operationId: command.requestId,
       phase: 'reading', done: 0, total: 0, sent: false, phaseStart: performance.now(), durations: new Map() };
     active.set(ctx.key, job);
@@ -413,7 +425,7 @@ export function operations(deps: InformationDeps, store: Store) {
     try {
       await execute(deps, store, ctx, job, retry, row, command, reviewed);
     } catch (error) {
-      if (failure(error) === 'ACCESS_DENIED') retry.clear(id);
+      if (failure(error) === 'ACCESS_DENIED') retry.invalidate(id);
       if (!job.sent) store.finish(job.sequence, null);
       failed = operationFailure(job, error);
       notice = retry.rememberFailure(ctx, row.scopeDigest, failed);
@@ -429,8 +441,12 @@ export function operations(deps: InformationDeps, store: Store) {
     const result = await status(owner, id);
     return failed ? { ...result, ...failed } : result;
   }
-  function clearRetry() {
-    retry.clear();
+  function clearRetry(id?: string) {
+    if (id) retry.invalidate(id);
+    else {
+      reader.stop();
+      retry.clear();
+    }
     reviewing.abort();
     reviewing = new AbortController();
     reviews.clear();

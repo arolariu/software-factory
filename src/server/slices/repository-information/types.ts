@@ -69,6 +69,17 @@ export interface SourceReader {
 
 export type EvidenceRecord = IndexedFile['records'][number];
 
+export interface Corpus {
+  readonly entries: readonly {
+    readonly file: Readonly<SourceFile>;
+    readonly record: Readonly<EvidenceRecord>;
+    readonly duplicateKey: string;
+  }[];
+  readonly bytes: number;
+  score(index: number, query: Float32Array, similarity: EmbeddingModel['similarity']): number;
+  close(): void;
+}
+
 export interface ExtractedFile {
   file: SourceFile;
   records: EvidenceRecord[];
