@@ -18,30 +18,22 @@ change focused and follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 Use the Node.js and npm versions in [package.json](package.json), Git 2.38 or later and Bash. On
 Windows, put Git Bash ahead of the WSL `bash.exe`. Keep personal registry settings outside the
-checkout. Install `curl` and [.NET SDK 10.0.405](tools/csharp/global.json) on the
-build machine for the self-contained repository indexer.
+checkout.
 On Windows x64, the embedding tests and offline build check also require the
 [Microsoft Visual C++ v14 Redistributable (x64)](docs/operations.md#index-a-repository).
 Developer tools may have installed it already; the desktop package does not include it.
 
 ```bash
 npm ci --ignore-scripts --strict-peer-deps
-npm run build:csharp
 npm run model:prepare -- --fetch
 npm run check
 npm test
 ```
 
-`npm run build:csharp` stages and smoke-tests the native compiler on Windows x64,
-Linux x64 or macOS ARM64. Run it again after a change under `tools/csharp/`.
-The [builder](scripts/build-csharp.mjs) checks the [locked hashes](tools/csharp/packages.json)
-on every build. The first run fetches Microsoft packages from the public
-`dotnet-public` feed and the Roslyn license at the packaged commit. With those
-files in `.csharp/downloads/`, the build works offline. It uses an isolated
-local feed, not the user's NuGet sources or global package cache. `npm run build`
-includes this step; the container instead stages the helper in its pinned SDK
-layer before running `build:app`. Keep the compiler identity, assembly digests,
-runtime and smoke fixture in sync on an upgrade.
+For indexing changes, `node scripts/verify-language-packs.mjs` checks the
+grammar and capture-rule fixtures against the release catalog offline.
+The [tests](src/server/slices/repository-information/syntax.test-helper.ts)
+provision isolated stores; they do not read an installed factory’s packs.
 
 Source builds and [embedding tests](src/server/slices/repository-information/embeddings.test.ts)
 need one [pinned model](src/server/slices/repository-information/model-assets.ts).
@@ -276,8 +268,7 @@ both full suites before you submit, because that selection can miss files read a
   that no longer hides anything fails too. In Svelte files the linter skips every rule that needs types,
   so it misses a forgotten `await` or a missing `switch` case.
 - **Server tests.** `npm test` uses [its own TypeScript project](tsconfig.test.json) and needs neither an app build
-  nor generated SvelteKit types. The C# binding and connector tests need the staged
-  compiler above. The [timer setup](src/server/core/test-timers.test-helper.ts) replaces
+  nor generated SvelteKit types. The [timer setup](src/server/core/test-timers.test-helper.ts) replaces
   promise-based delays with one event-loop turn. Use `vi.unmock('node:timers/promises')` in suites that
   need real deadlines.
 - **Time limits.** Don't give a single test its own limit: the shared limits catch a hang, they don't

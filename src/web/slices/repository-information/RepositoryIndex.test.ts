@@ -33,7 +33,7 @@ afterEach(() => vi.unstubAllGlobals());
 const recheck = () => page.getByRole('button', { name: 'Recheck repository index for Catalog' }).click();
 const discovery: InformationDiscoveryDto = {
   source, generation: 1, head: status.head, fingerprint: 'f'.repeat(64), nextOffset: null, skipped: 7,
-  groups: [{ position: 0, directory: '.', format: 'markdown', files: 2, bytes: 48, approved: false }],
+  groups: [{ position: 0, directory: '.', format: 'markdown', label: 'Markdown', requiresPack: false, files: 2, bytes: 48, approved: false }],
 };
 const review = () => page.getByRole('button', { name: 'Review folders and formats' });
 const bulk = () => page.getByRole('button', { name: 'Select this page' });
@@ -43,6 +43,166 @@ async function selectPage() {
   await bulk().click();
 }
 
+const code = { ...discovery.groups[0]!, label: 'Fixture code', requiresPack: true, format: 'fixture' };
+const pack = {
+  digest: 'a'.repeat(64), packs: [{ label: 'Fixture code', version: 7, id: 'fixture' }],
+  files: [
+    { name: 'grammar.wasm', packIds: ['fixture'], license: 'MIT', bytes: 900, host: 'cdn.example',
+      source: 'Grammar', revision: '0.3.1', installed: false },
+    { name: 'rules.json', packIds: ['fixture'], license: 'UNLICENSED', bytes: 200,
+      source: 'Factory', host: 'rules.example', revision: '1'.repeat(40), installed: true },
+  ], missingBytes: 900, storageBytes: 900,
+};
+
+it.each(['index', 'adopt'])('shows transfer costs and requires fresh confirmation to download and %s', async action => {
+  const initial = action === 'index' ? { ...status, state: 'not_indexed', head: null, audit: null } :
+    { ...status, state: 'blocked', reason: 'ADOPTION_REQUIRED' };
+  const commands: unknown[] = [];
+  const plans: unknown[] = [];
+  const ask = vi.fn(async () => true).mockResolvedValueOnce(false);
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json({ ...discovery, head: initial.head, groups: [code] });
+    if (url.endsWith('/plan')) {
+      plans.push(JSON.parse(String(init?.body)));
+      return Response.json(pack);
+    }
+    if (url.endsWith('/operations')) {
+      commands.push(JSON.parse(String(init?.body)));
+      return Response.json({ ...initial, reason: 'PACK_DOWNLOAD_FAILED' });
+    }
+    return Response.json(initial);
+  });
+  const dispose = render(ask, connection, 300);
+  try {
+    await selectPage();
+    await expect.element(page.getByRole('checkbox', { name: /Fixture code/ })).toBeChecked();
+    const button = page.getByRole('button', { name: action === 'index' ? 'Download and index' : 'Download, verify and adopt' });
+    await expect.element(button).toBeEnabled();
+    expect(plans).toMatchObject([{ discovery: discovery.fingerprint, selected: [0], action }]);
+    const panel = page.getByRole('group', { name: 'Repository index for Catalog' }).element();
+    for (const text of ['Fixture code v7', '900 bytes', 'grammar.wasm', 'MIT', '0.3.1', 'rules.json', 'UNLICENSED',
+      '200 bytes', 'Verified', '64 MiB', 'cdn.example', 'Factory', 'rules.example', '1'.repeat(40)]) expect(panel.textContent).toContain(text);
+    expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+    await button.click();
+    await expect.element(button).toHaveFocus();
+    expect(commands).toEqual([]);
+    await button.click();
+    await expect.element(page.getByRole('status')).toMatchTextContent(/connection.*offline/i);
+    expect(commands).toMatchObject([{ action, planDigest: pack.digest, selected: [0] }]);
+    await page.getByRole('button', { name: /Retry/ }).click();
+    await expect.element(bulk()).toBeVisible();
+    expect(commands).toHaveLength(1);
+  } finally { await dispose(); }
+});
+
+it('does not retry or reopen a failed adoption when the connection is no longer available', async () => {
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    requests.push(url);
+    return Response.json({ ...status, state: 'blocked', reason: url.endsWith('/recheck') ? 'ACCESS_DENIED' : 'INVALID_PACK' });
+  });
+  const dispose = render(async () => true);
+  try {
+    await page.getByRole('button', { name: 'Retry review' }).click();
+    await expect.element(page.getByRole('status')).toMatchTextContent('Check repository permissions');
+    expect(requests).toHaveLength(2);
+    expect(page.getByRole('checkbox').query()).toBeNull();
+  } finally { await dispose(); }
+});
+
+it('checks a mixed selection only after it fits, and cancels pending file acquisition from a Classic Git review', async () => {
+  const done = Promise.withResolvers<Response>();
+  const plans: unknown[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json({ ...discovery, groups:
+      [code, { ...code, directory: 'extra', position: 1, files: 5000 }] });
+    if (url.endsWith('/plan')) {
+      plans.push(JSON.parse(String(init?.body)));
+      return Response.json({ ...pack, files: [pack.files[0]] });
+    }
+    if (url.endsWith('/operations')) return done.promise;
+    if (url.endsWith('/cancel')) done.resolve(Response.json({ ...status, reason: 'CANCELLED' }));
+    if (plans.length) return Response.json({ ...status, operationId: 'first', phase: 'downloading', done: 1, total: 2 });
+    return Response.json(status);
+  });
+  const dispose = render(async () => true, { ...connection, provider: 'local_git', host: 'local' });
+  try {
+    await selectPage();
+    await expect.element(page.getByRole('status')).toMatchTextContent('Choose fewer groups');
+    expect(plans).toEqual([]);
+    await page.getByRole('checkbox', { name: /extra/ }).click();
+    await page.getByRole('button', { name: 'Download and index' }).click();
+    await expect.element(page.getByRole('status')).toMatchTextContent(/Downloading.*1\/2/);
+    await page.getByRole('button', { name: 'Cancel indexing' }).click();
+    await expect.element(page.getByRole('status')).toMatchTextContent('Indexing cancelled');
+    expect(plans).toMatchObject([{ action: 'reindex', selected: [0] }]);
+  } finally { await dispose(); }
+});
+
+it('does not apply a delayed plan or confirmation to changed groups', async () => {
+  const waiting = Promise.withResolvers<Response>();
+  const accepted = Promise.withResolvers<boolean>();
+  const ask = vi.fn(() => accepted.promise);
+  let plans = 0, commands = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json({ ...discovery, groups: [code, { ...code, directory: 'extra', position: 1 }] });
+    if (url.endsWith('/plan')) return ++plans === 1 ? waiting.promise :
+      Response.json({ ...pack, files: pack.files.map(file => ({ ...file, installed: true })), missingBytes: 0, storageBytes: 0 });
+    if (url.endsWith('/operations')) commands++;
+    return Response.json(status);
+  });
+  const dispose = render(ask);
+  try {
+    await selectPage();
+    await vi.waitFor(() => expect(plans).toBe(1));
+    await expect.element(submit()).toBeDisabled();
+    await page.getByRole('checkbox', { name: /extra/ }).click();
+    await expect.element(submit()).toBeEnabled();
+    waiting.resolve(Response.json(pack));
+    await submit().click();
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce());
+    await bulk().click();
+    accepted.resolve(true);
+    await vi.waitFor(() => expect(plans).toBe(3));
+    expect(commands).toBe(0);
+    expect(document.body.textContent).not.toContain('Download and index');
+  } finally { await dispose(); }
+});
+
+it.each(['expired', 'missing', 'late'] as const)('retires a failed pack preview without submitting: %s', async scenario => {
+  const waiting = Promise.withResolvers<Response>();
+  let attempts = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json({ ...discovery, groups: [{ ...code, approved: true }] });
+    if (url.endsWith('/plan')) {
+      attempts++;
+      if (attempts === 1) return Response.json({ reason: 'PACK_FULL' });
+      if (scenario === 'late') return waiting.promise;
+      return scenario === 'missing' ? new Response(null, { status: 204 }) : Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 409 });
+    }
+    return Response.json(status);
+  });
+  const dispose = render(async () => true);
+  try {
+    await review().click();
+    const live = page.getByRole('status');
+    await expect.element(live).toMatchTextContent('Free space');
+    await page.getByRole('button', { name: 'Retry pack review' }).click();
+    if (scenario === 'late') {
+      await vi.waitFor(() => expect(attempts).toBe(2));
+      await page.getByRole('button', { name: 'Cancel review' }).click();
+      waiting.reject(new DOMException('Interrupted', 'AbortError'));
+      await expect.element(review()).toHaveFocus();
+    } else await expect.element(live).toMatchTextContent(scenario === 'missing' ? 'Could not check' : 'review expired');
+    expect(page.getByRole('checkbox').query()).toBeNull();
+  } finally { await dispose(); }
+});
+
 it('checks only locally approved groups once per page and preserves explicit changes when paging back', async () => {
   const approved = { ...discovery.groups[0]!, approved: true };
   const commands: unknown[] = [];
@@ -51,7 +211,7 @@ it('checks only locally approved groups once per page and preserves explicit cha
     if (url.endsWith('/discover')) {
       const later = JSON.parse(String(init?.body)).offset;
       return Response.json(later ? { ...discovery, groups: [{ ...approved, position: 100, directory: 'notes' }] } :
-        { ...discovery, nextOffset: 100, groups: [approved, { ...approved, position: 1, format: 'tsx', approved: false }] });
+        { ...discovery, nextOffset: 100, groups: [approved, { ...approved, position: 1, format: 'tsx', label: 'TSX', approved: false }] });
     }
     if (url.endsWith('/operations')) commands.push(JSON.parse(String(init?.body)));
     return Response.json(status);

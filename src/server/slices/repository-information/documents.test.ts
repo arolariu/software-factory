@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { extractDeclarations } from './declarations.js';
-import { extractDocument, referenceKeys } from './documents.js';
+import { extractDeclarations } from './syntax.test-helper.js';
+import { extractDocument, referenceKeys, sectionDigest } from './documents.js';
 import { resolveGraph } from './graph.js';
 import { proseTerms, tokens } from './lexical.js';
 
@@ -70,6 +70,22 @@ it('keeps long Unicode image labels at their original byte positions', () => {
   const doc = extract('guide.md', text);
   expect(doc.passages.join('')).toBe(`  ${label}         `);
   expect(doc.records.map(r => Buffer.from(text).subarray(r.start, r.end).toString()).join('')).toBe(text);
+});
+
+it('groups exact screened copies across files and batches without changing citation spans', () => {
+  expect(sectionDigest('x\n')).toBe(sectionDigest('x'));
+  expect(sectionDigest('one two')).not.toBe(sectionDigest('two one'));
+  expect(sectionDigest(' one two')).not.toBe(sectionDigest('one two'));
+  const text = '# 水\none two';
+  const first = extract('guide.md', text).records[0]!;
+  const copy = `${text} \t\r\n`;
+  const second = extract('another.md', `# Other\n\n${copy}`).records[1]!;
+  expect(first).toMatchObject({ digest: sectionDigest(text), start: 0, end: Buffer.byteLength(text) });
+  expect(second).toMatchObject({ digest: sectionDigest(text), start: 9, end: 9 + Buffer.byteLength(copy) });
+  expect(second.id).not.toBe(first.id);
+  for (const edit of ['# 水\n two one', '# 水\r\none two', '# 山\none two']) {
+    expect(extract('guide.md', edit).records[0]).not.toMatchObject({ digest: sectionDigest(text) });
+  }
 });
 
 it('keeps unspaced Han, mixed identifiers and original byte spans', () => {

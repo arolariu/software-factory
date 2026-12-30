@@ -1,15 +1,5 @@
 ARG NODE_IMAGE=docker.io/library/node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 
-FROM ${NODE_IMAGE} AS node-runtime
-
-FROM mcr.microsoft.com/dotnet/sdk:10.0.405@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60 AS csharp
-WORKDIR /app
-COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
-COPY scripts/build-csharp.mjs scripts/smoke-csharp.mjs ./scripts/
-COPY tools/csharp/ ./tools/csharp/
-RUN node scripts/build-csharp.mjs --fetch
-RUN --network=none node scripts/build-csharp.mjs
-
 FROM ${NODE_IMAGE} AS npm-base
 WORKDIR /app
 RUN --mount=type=secret,id=npm_config,required=true \
@@ -29,14 +19,14 @@ COPY scripts/prepare-model.mjs ./scripts/
 COPY src/server/slices/repository-information/model-assets.ts ./src/server/slices/repository-information/
 RUN npm run model:prepare -- --fetch
 COPY . .
-COPY --from=csharp /app/.csharp/linux-x64 ./.csharp/linux-x64
 ARG BUILD_REVISION=
 ARG BUILD_TIMESTAMP=
 ARG BUILD_RUN_URL=
 # Nothing else would notice a stray file or a secret in src/. Stop at one before the slow checks.
 RUN --network=none npm test -- src/server/core/source-files.test.ts
 # Bound parallel database and server startups on shared build VMs without relaxing test deadlines.
-RUN --network=none npm run check && npm test -- --maxWorkers=2 && npm run build:app
+RUN --network=none npm run check && npm test -- --maxWorkers=2 && npm run build \
+    && node scripts/verify-parser-runtime.mjs dist --fixture
 RUN rm dist/server/slices/identity/copilot-access.js dist/server/core/composition/desktop-sidecar.js dist/server/slices/runs/proofs/prove-team-runs.js dist/server/slices/runs/proofs/proof-steps.js
 
 FROM npm-base AS prod-deps
@@ -58,12 +48,10 @@ ENV NODE_ENV=production PORT=3000 FACTORY_DATA_DIR=/data
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/dist ./dist
+RUN --network=none --mount=type=bind,from=build,source=/app/scripts,target=/build-scripts \
+    node /build-scripts/verify-parser-runtime.mjs dist
 COPY scripts/healthcheck.sh ./healthcheck.sh
 USER node
-RUN --network=none --mount=type=bind,source=scripts/smoke-typescript-worker.mjs,target=/app/smoke-worker.mjs \
-    node smoke-worker.mjs dist/server/slices/repository-information/typescript-worker.js /app
-RUN --network=none --mount=type=bind,source=scripts/smoke-csharp.mjs,target=/app/smoke-csharp.mjs \
-    node smoke-csharp.mjs dist/server/csharp
 RUN --network=none --mount=type=bind,source=scripts/smoke-embedding.mjs,target=/app/smoke-embedding.mjs \
     node smoke-embedding.mjs dist/server/slices/repository-information/embeddings.js /app
 EXPOSE 3000

@@ -25,7 +25,6 @@ jobs:
             run: |
               npm run eval -- --dry
               npm run eval -- --smoke
-              npm run build:csharp
               npm run model:prepare -- --fetch
               # Keep the full-size Git publication and 64 MiB snapshot cases within their normal deadlines.
               TMPDIR=/dev/shm npm run coverage:server -- --maxWorkers=2
@@ -37,7 +36,9 @@ jobs:
             run: |
               npm run check
               npm run model:prepare -- --fetch
+              node scripts/verify-language-packs.mjs --offline
               npm run build
+              node scripts/verify-parser-runtime.mjs dist --fixture
               npm run test:browser
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -49,10 +50,6 @@ jobs:
           cache: npm
       - run: npm install --global "npm@$(jq -r .engines.npm package.json)"
       - run: npm ci --ignore-scripts --strict-peer-deps
-      - if: matrix.name != 'Portal tests'
-        uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d # v5
-        with:
-          global-json-file: tools/csharp/global.json
       # Without --with-deps: the runner already has what Chromium needs, and Ubuntu's package mirrors can take minutes.
       - if: matrix.browser
         run: npm exec -- playwright install chromium

@@ -9,11 +9,10 @@ function unitVector(bytes: Buffer) {
   return Number.isFinite(squared) && Math.abs(Math.sqrt(squared) - 1) <= 1e-5;
 }
 
-export function checkVectors({ vectors, records }: IndexedFile, dimensions: number, seen: Set<string>) {
+export function checkVectors({ vectors, records }: IndexedFile, dimensions: number) {
   if (vectors.length !== records.length) throw new Error('Missing evidence vector');
   for (const [i, { id, data }] of vectors.entries()) {
-    if (id !== records[i]!.id || seen.has(id)) throw new Error('Invalid vector mapping');
-    seen.add(id);
+    if (id !== records[i]!.id) throw new Error('Invalid vector mapping');
     const bytes = Buffer.from(data, 'base64');
     if (bytes.length !== dimensions * 4 || bytes.toString('base64') !== data) throw new Error('Invalid vector length');
     if (!unitVector(bytes)) throw new Error('Invalid vector norm');

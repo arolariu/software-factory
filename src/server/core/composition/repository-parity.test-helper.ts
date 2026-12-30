@@ -9,6 +9,8 @@ import { localFixture } from '../../slices/repo-connectors/local-git/fixtures.te
 import { createLocalGitConnector, createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
 import { syntheticEmbedding } from '../../slices/repository-information/encoder.test-helper.js';
+import { formatFor, languagePacks } from '../../slices/repository-information/catalog.js';
+import { seedFixture } from '../../slices/repository-information/syntax.test-helper.js';
 import { createConfiguredPortal } from './portal.js';
 
 const transport = vi.hoisted(() => ({
@@ -92,9 +94,15 @@ function conditionalCommit(git: (...args: string[]) => string, body: string) {
 
 function scriptedGitHub(git: (...args: string[]) => string, source: () => string) {
   const paths: string[] = [];
+  const overrides = new Map<string, () => Promise<Response>>();
   const request: typeof fetch = async (url, options) => {
     const path = new URL(String(url)).pathname;
     paths.push(path);
+    const respond = overrides.get(path);
+    if (respond) {
+      overrides.delete(path);
+      return respond();
+    }
     if (path === '/graphql') {
       transport.mutations++;
       return conditionalCommit(git, String(options?.body));
@@ -121,7 +129,7 @@ function scriptedGitHub(git: (...args: string[]) => string, source: () => string
     }
     throw new Error('Unexpected GitHub operation');
   };
-  return { paths, request };
+  return { paths, request, respondOnce(path: string, response: () => Promise<Response>) { overrides.set(path, response); } };
 }
 
 async function createPair(files: ReadonlyMap<string, string>, embedding: Parameters<typeof createConfiguredPortal>[1]['embedding']) {
@@ -147,10 +155,14 @@ async function createPair(files: ReadonlyMap<string, string>, embedding: Paramet
   writeFileSync(join(root, 'README.md'), '# Uncommitted\n');
   const localSelections = createLocalSelections(db, data);
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture' }]);
-  const { paths, request } = scriptedGitHub(git, () => commit);
+  const { paths, request, respondOnce } = scriptedGitHub(git, () => commit);
   const repositoriesRoot = join(data, 'repositories');
+  const packsRoot = join(data, 'packs');
+  const formats = new Set([...files.keys()].map(path => formatFor(path, languagePacks)));
+  const syntax = languagePacks.filter(pack => pack.files.length && formats.has(pack.id));
+  if (syntax.length) await seedFixture(packsRoot, syntax);
   const vaultKey = randomBytes(32);
-  const open = () => createConfiguredPortal(db, { origin: 'https://factory.example', registry, localSelections, repositoriesRoot,
+  const open = () => createConfiguredPortal(db, { origin: 'https://factory.example', registry, localSelections, repositoriesRoot, packsRoot,
     embedding: embedding ?? syntheticEmbedding() },
     openCredentialVault(join(data, 'vault.sqlite'), vaultKey), randomBytes(32), request);
   let portal = open();
@@ -256,7 +268,7 @@ async function createPair(files: ReadonlyMap<string, string>, embedding: Paramet
       transport.commands.length = 0;
       return { head, batches: () => transport.commands.filter(args => args.includes('--batch')).length };
     },
-    git, repositoriesRoot, paths, cacheStatus: () => githubCache!.status(owner, hosted.id),
+    git, repositoriesRoot, paths, respondOnce, cacheStatus: () => githubCache!.status(owner, hosted.id),
     deny: () => identity.markConnectionDenied(hosted.id, owner, hosted.generation!),
   };
 }

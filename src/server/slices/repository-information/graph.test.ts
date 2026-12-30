@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { sha256Hex } from '../../core/security/digest.js';
-import { extractDeclarations } from './declarations.js';
+import { extractDeclarations } from './syntax.test-helper.js';
 import { extractDocument, referenceKeys } from './documents.js';
 import { resolveGraph } from './graph.js';
 import { profileFor } from './profile.js';
@@ -68,6 +68,19 @@ it('keeps direct module imports and re-exports separate from imported declaratio
   expect(entries[2]!.edges).toMatchObject([{ kind: 'defines', target: files[2]!.records[0]!.id }]);
 });
 
+it('resolves only the fully qualified fragment in a spaced file scope without retaining comments', async () => {
+  const { files, entries } = await graph({
+    'doc.md': '[Short](Order.cs#Order.Save) [Full](Order.cs#Acme.Orders.Order.Save)',
+    'Order.cs': 'namespace Acme /*privateCanary*/ . Orders; class Order { public void Save(){} }',
+  });
+  const records = files[1]!.records;
+  expect(records.map(r => r.title)).toEqual(['Acme.Orders.Order', 'Acme.Orders.Order.Save']);
+  expect(entries[0]!.edges.slice(1)).toMatchObject([
+    { state: 'missing', target: null }, { state: 'resolved', target: records[1]!.id },
+  ]);
+  expect(JSON.stringify(files)).not.toContain('privateCanary');
+});
+
 it('resolves repeated GFM slugs, encoded paths and used definitions, not ambiguous overloads', async () => {
   const { files, entries, coverage } = await graph({
     'doc.md': '[First][ref] [Second](a%20b.md#café-1) [Run](api.ts#run)\n\n[ref]: a%20b.md#caf%C3%A9\n[unused]: api.ts',
@@ -84,6 +97,7 @@ it('recognizes exact relative module paths without inferring a binding, bare pac
   const { entries } = await graph({ 'entry.ts': text, 'one/run.js': 'export function Run() {}',
     'two/run.js': 'export function Run() {}' });
   const edges = entries[0]!.edges.filter(e => e.kind === 'import');
+  expect(entries[0]!.edges.map(edge => edge.kind)).toEqual(['defines', 'import']);
   expect(edges).toMatchObject([{ source: sha256Hex('entry.ts'), target: sha256Hex('one/run.js'), state: 'resolved' }]);
   expect(Buffer.from(text).subarray(edges[0]!.start, edges[0]!.end).toString()).toBe('./one/run.js');
   expect(entries[2]!.inbound).toBe(0);

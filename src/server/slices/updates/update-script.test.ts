@@ -39,13 +39,17 @@ case "$1" in
     [[ \${FAKE_NPM_FAIL:-} != ci ]] || { echo 'npm ci failed' >&2; exit 1; }
     mkdir -p node_modules
     echo new > node_modules/marker
+    mkdir -p node_modules/@vscode/tree-sitter-wasm
+    ;;
+  prune)
+    [[ \${FAKE_NPM_FAIL:-} != prune ]] || exit 1
+    [[ "$*" == *--omit=dev* ]] && rm -rf node_modules/@vscode/tree-sitter-wasm
     ;;
   run)
     if [[ -f scripts/stage-model.mjs ]]; then
       case "$2" in
         build) bash -c "$(node -p 'require("./package.json").scripts.build')"; exit $? ;;
         model:prepare) shift 2; if [[ $1 == -- ]]; then shift; fi; exec node scripts/prepare-model.mjs "$@" ;;
-        build:csharp) exit 0 ;;
         build:app) node scripts/stage-model.mjs || exit 1 ;;
         *) exit 1 ;;
       esac
@@ -76,6 +80,11 @@ function commit(seed: string, version: string, text: string): string {
     : undefined;
   writeFileSync(join(seed, 'package.json'), `${JSON.stringify({ name: 'fixture', version, type: 'module', scripts: { build } })}\n`);
   writeFileSync(join(seed, 'app.txt'), `${text}\n`);
+  writeFileSync(join(seed, 'scripts/verify-parser-runtime.mjs'), `
+    import { existsSync } from 'node:fs';
+    if (process.env.FAKE_NPM_FAIL === 'runtime' || process.argv[2] !== 'dist' || !existsSync('dist/index.txt') ||
+      existsSync('node_modules/@vscode/tree-sitter-wasm')) process.exit(1);
+  `);
   writeFileSync(join(seed, '.gitignore'), 'node_modules/\ndist/\ndata/\n');
   // Each release has its own copy of the script, as in life: Git replaces the file while Bash is still running it.
   const script = readFileSync(updateScript, 'utf8');
@@ -163,8 +172,8 @@ describe('scripts/update.sh', () => {
     const source = join(root, '.models/granite');
     const first = update(fx, 'v0.4.1', { SF_BUILD_MODEL_DIR: source });
     expect(first.status, first.stderr).toBe(0);
-    // Earlier updaters run only ci and build, and swap only node_modules and dist.
-    expect(npmCalls(fx).slice(0, 2)).toEqual(['ci --ignore-scripts --strict-peer-deps | new', 'run build | new']);
+    expect(npmCalls(fx).slice(0, 2)).toEqual(['ci --include=dev --ignore-scripts --strict-peer-deps | new', 'run build | new']);
+    expect(npmCalls(fx).at(-1)).toBe('prune --omit=dev --offline --ignore-scripts --strict-peer-deps --no-audit --no-fund | new');
     expect(existsSync(join(fx.clone, '.models'))).toBe(false);
     const installed = 'dist/server/models/granite';
     const manifest = readFileSync(join(source, 'assets.json'), 'utf8').trim();
@@ -203,9 +212,10 @@ describe('scripts/update.sh', () => {
     const done = update(fx, 'v0.4.1');
     expect(done.status, done.stderr).toBe(0);
     expect(npmCalls(fx)).toEqual([
-      'ci --ignore-scripts --strict-peer-deps | new',
+      'ci --include=dev --ignore-scripts --strict-peer-deps | new',
       expect.stringMatching(/^run model:prepare -- --from .*\/clone\/\.models\/granite \| new$/),
       'run build | new',
+      'prune --omit=dev --offline --ignore-scripts --strict-peer-deps --no-audit --no-fund | new',
     ]);
     expectNoLeftovers(fx);
   });
@@ -218,7 +228,9 @@ describe('scripts/update.sh', () => {
 
     expect(snapshot(fx)).toEqual({ head: fx.next, branch: 'main', status: '', modules: 'new', dist: 'new', data: 'data' });
     // Installed and built away from the checkout, with the lock file and without scripts.
-    expect(npmCalls(fx)).toEqual(['ci --ignore-scripts --strict-peer-deps | new', 'run build | new']);
+    expect(existsSync(join(fx.clone, 'node_modules/@vscode/tree-sitter-wasm'))).toBe(false);
+    expect(npmCalls(fx)).toEqual(['ci --include=dev --ignore-scripts --strict-peer-deps | new', 'run build | new',
+      'prune --omit=dev --offline --ignore-scripts --strict-peer-deps --no-audit --no-fund | new']);
     expectNoLeftovers(fx);
 
     const later = commit(fx.seed, '0.4.1', 'three');
@@ -288,7 +300,7 @@ describe('scripts/update.sh', () => {
     });
   });
 
-  it.each(['ci', 'build'])('leaves the checkout whole when npm %s fails', (step) => {
+  it.each(['ci', 'build', 'prune', 'runtime'])('leaves the checkout whole when the staged %s step fails', (step) => {
     const fx = makeFixture();
     const before = snapshot(fx);
     const failed = update(fx, 'v0.4.0', { FAKE_NPM_FAIL: step });

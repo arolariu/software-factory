@@ -1,5 +1,5 @@
 import type { InformationCommandDto, InformationDiscoveryDto, InformationDiscoveryProblemDto,
-  InformationPageDto, InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
+  InformationPageDto, InformationSelectionDto, InformationStatusDto, PackPlanDto } from '../../../shared/slices/repository-information/schemas.js';
 import { readPortal, sendStore } from '../../shell/http/client.js';
 
 const url = (id: string) => `/api/connections/${encodeURIComponent(id)}/repository-information`;
@@ -12,6 +12,12 @@ export async function discoverIndex(id: string, signal: AbortSignal, page?: Info
   const result = await sendStore<InformationDiscoveryDto | InformationDiscoveryProblemDto>(
     `${url(id)}/discover`, 'POST', page ?? {}, signal);
   if (!result) throw new Error('Missing repository inventory');
+  return result;
+}
+
+export async function planIndex(id: string, selection: InformationSelectionDto, signal: AbortSignal) {
+  const result = await sendStore<PackPlanDto | InformationDiscoveryProblemDto>(`${url(id)}/plan`, 'POST', selection, signal);
+  if (!result) throw new Error('Missing language pack review');
   return result;
 }
 

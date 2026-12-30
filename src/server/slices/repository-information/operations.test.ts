@@ -10,17 +10,68 @@ import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-hel
 import { createRepositoryInformationModule } from './module.js';
 import { corpusV1, evaluationFixture, reviewAll } from './evaluation.test-helper.js';
 import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
-import { IndexLimit } from './inventory.js';
+import { collectInventory, IndexLimit, selectInventory } from './inventory.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
-import { validateSnapshot } from './snapshot.js';
+import { reproduceStructure, validateSnapshot } from './snapshot.js';
 import { informationStore } from './store.js';
 import { githubPublication } from './github-publication.js';
 import { legacySchemaText } from './legacy.js';
-import { structuralSchemaText } from './shards.js';
+import { v2SchemaText, v3SchemaText } from './historical.js';
 import { policyVersion as currentPolicy } from './policy.js';
 
 vi.setConfig({ testTimeout: 300_000 });
+
+it('verifies cold v4 bytes without an encoder or write, then upgrades only on separate approval', async () => {
+  const texts = new Map([['home.md', '![**bold**](hidden) [empty](empty.md)\n' + 'word '.repeat(830)], ['empty.md', ' ']]);
+  const { service, owner, connectionId: id, state, deps, index } = await evaluationFixture(texts);
+  const open = vi.spyOn(deps.embedding, 'open');
+  const { reader } = await deps.access(owner, id);
+  const signal = new AbortController().signal;
+  const pin = await reader.pin(signal);
+  const inventory = selectInventory(await collectInventory(reader, pin, signal), [0]);
+  const tree = await reproduceStructure({ reader, pin, inventory, author: 'Fixture', now: () => new Date(0) }, signal);
+  // Measured on the original v4 writer, including alt text, a word across byte 4096 and an omitted link.
+  expect(sha256Hex(tree.get('schema.json')!)).toBe('f8c54f1ef55a591edeb6c1551fbd7123c27028e3ec0d13cc64afce5e49c174bf');
+  expect(sha256Hex(tree.get('records/0000.json')!)).toBe('cb7a4ffc0fc96f619a2ab00de7d8094d251e5d4d21a87a663b5dffd2e9ca99f6');
+  state.tree = new Map(tree);
+  state.head = 'a'.repeat(40);
+  const adopt = async (requestId: string) => {
+    const selection = { ...await reviewAll(service, owner, id), action: 'adopt' as const };
+    const plan = await service.plan(owner, id, selection);
+    if ('reason' in plan) throw new Error(plan.reason);
+    return service.start(owner, id, { ...selection, planDigest: plan.digest, requestId, expectedHead: state.head,
+      generation: state.generation, expectedSource: { ref: pin.ref, commit: pin.commit } });
+  };
+  expect((await service.status(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  state.tree.set('manifest.json', tree.get('manifest.json')!.replace('"prunedReferences":[0,1]', '"prunedReferences":[1,0]'));
+  expect((await adopt('forged')).reason).toBe('FOREIGN_BRANCH');
+  state.tree = new Map(tree);
+  expect((await adopt('approved')).reason).toBeNull();
+  expect((await createRepositoryInformationModule(deps).status(owner, id)).state).toBe('stale');
+  expect(open).not.toHaveBeenCalled();
+  expect(state.writes).toBe(0);
+  expect((await index()).state).toBe('current');
+  expect(state.writes).toBe(1);
+  expect(validateSnapshot(state.tree).manifest).toMatchObject({ schemaVersion: 5,
+    indexMetadata: { embedding: deps.embedding.descriptor, prunedReferences: [0, 1] } });
+});
+
+it('invalidates an approved language plan before opening a different recipe at equal dimensions', async () => {
+  const { service, owner, connectionId: id, state, deps } = await evaluationFixture();
+  const selection = { ...await reviewAll(service, owner, id), action: 'index' as const };
+  const plan = await service.plan(owner, id, selection);
+  if ('reason' in plan) throw new Error(plan.reason);
+  const replacement = syntheticEncoder();
+  replacement.descriptor = { ...replacement.descriptor, inputRecipe: 'different' };
+  deps.embedding = syntheticEmbedding(replacement);
+  const open = vi.spyOn(deps.embedding, 'open');
+  await expect(service.start(owner, id, { ...selection, requestId: 'stale-plan', planDigest: plan.digest,
+    expectedHead: null, generation: state.generation, expectedSource: { ref: 'refs/heads/trunk', commit: state.source } }))
+    .rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(open).not.toHaveBeenCalled();
+  expect(state.writes).toBe(0);
+});
 
 it('limits a recent model failure to the reviewed owner, binding and source for five minutes', async () => {
   const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture();
@@ -599,8 +650,13 @@ async function legacyFixture(bge = false, vector = Buffer.alloc(384 * 4).toStrin
   return { ...fixture, manifest, trust, legacy };
 }
 
-it.each([false, true])('only upgrades a locally trusted v1 with an explicit clean rebuild (BGE: %s)', async bge => {
+it.each(['original', 'ternlight', 'bge'])('only upgrades a locally trusted v1 with an explicit clean rebuild (%s)', async recipe => {
+  const bge = recipe === 'bge';
   const { service, owner, connectionId: id, index, state, trust, manifest } = await legacyFixture(bge);
+  if (recipe === 'original') {
+    manifest.indexMetadata.parserVersions = { markdown: 1, typescript: 1, csharp: 1 };
+    state.tree.set('manifest.json', canonicalJson(manifest));
+  }
   expect(sha256Hex(legacySchemaText)).toBe('0091921c14d4396335bcf3297cf5c48786be5395a13b1a9791dc28eed01aa50f');
   const untrusted = await service.status(owner, id);
   expect(untrusted).toMatchObject({ state: 'blocked', reason: 'INCOMPATIBLE' });
@@ -610,13 +666,18 @@ it.each([false, true])('only upgrades a locally trusted v1 with an explicit clea
   expect((await service.recheck(owner, id)).state).toBe('blocked');
   expect(state.writes).toBe(0);
   trust();
+  const metadata = manifest.indexMetadata;
+  state.tree.set('manifest.json', canonicalJson({ ...manifest, indexMetadata: { ...metadata,
+    parserVersions: { ...metadata.parserVersions, typescript: recipe === 'original' ? 2 : 1 } } }));
+  expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');
+  state.tree.set('manifest.json', canonicalJson(manifest));
   const stale = await service.status(owner, id);
   expect(stale).toMatchObject({ state: 'stale', reason: null, audit: { source: manifest.source } });
   expect(stale.counts).not.toHaveProperty('vectors');
   expect(state.writes).toBe(0);
   expect((await index()).state).toBe('current');
   const upgraded = validateSnapshot(state.tree);
-  expect(upgraded.manifest.schemaVersion).toBe(3);
+  expect(upgraded.manifest.schemaVersion).toBe(5);
   expect(upgraded.files[0]!.vectors).toHaveLength(1);
   expect(upgraded.files[0]!.records[0]!.title).toBe('README.md');
   expect(state.writes).toBe(1);
@@ -716,44 +777,108 @@ it('never overwrites newer or unrecognized trees even on a trusted head', async 
   await attempt('schema');
 });
 
-it('only rebuilds a trusted original v2 head and publishes the direct upgrade once', async () => {
-  const { service, owner, connectionId: id, state, trust, index } = await legacyFixture();
-  expect(sha256Hex(structuralSchemaText)).toBe('a8a6e3e4f1df7f7c9fe539e0fd973323158bdf6b780f9266e70095a44be60c49');
-  const fixture = await evaluationFixture(new Map([['docs/old.md', '# Old']]));
+it.each([
+  [2, 3, 5], [2, 4, 6], [3, 4, 6],
+])('only rebuilds a known trusted v%i policy %i parser %i in one guarded write', async (version, policyVersion, csharp) => {
+  const { service, owner, connectionId: id, state, trust, index, deps } = await legacyFixture();
+  const schema = version === 2 ? v2SchemaText : v3SchemaText;
+  expect(sha256Hex(schema)).toBe(version === 2 ? 'a8a6e3e4f1df7f7c9fe539e0fd973323158bdf6b780f9266e70095a44be60c49' :
+    '37a83ce08918d721fb4f93852c6d33e6aed746c47c6373722110725889e55cf8');
+  const fixture = await evaluationFixture(new Map([['docs/old.ts', 'function run() {} run();']]));
   await fixture.index();
   const { files, manifest } = validateSnapshot(fixture.state.tree);
-  const { embedding, counts: { vectors: _coverage, ...counts }, ...metadata } = manifest.indexMetadata;
+  const { packs: _packs, embedding, counts: { vectors: _coverage, ...counts }, profile, ...metadata } = manifest.indexMetadata;
   const { vectors: _vectors, ...file } = files[0]!;
-  const body = canonicalJson(file);
+  const record = file.records[0]!;
+  if (record.kind !== 'declaration') throw new Error('Expected declaration');
+  const vector = Buffer.alloc(384 * 4);
+  vector.writeFloatLE(1);
+  const binding = { start: 18, end: 21, state: 'resolved', target: record.id };
+  const call = { kind: 'call', source: sha256Hex(file.file.path), ...binding };
+  const old = { ...file, bindings: [binding], inbound: 1, edges: [...file.edges, call],
+    ...(version === 3 && { vectors: [{ id: record.id, data: vector.toString('base64') }] }) };
+  const body = canonicalJson(old);
   const shard = metadata.shards[0]!;
   shard.bytes = Buffer.byteLength(body);
   shard.digest = sha256Hex(body);
-  const original = { ...manifest, schemaVersion: 2, indexMetadata: { ...metadata, chunkerVersion: 3,
-    parserVersions: { ...metadata.parserVersions, markdown: 4 }, counts } };
-  state.tree = new Map([['schema.json', structuralSchemaText], ['manifest.json', canonicalJson(original)], [shard.path, body]]);
+  const original = { ...manifest, schemaVersion: version, indexMetadata: {
+    ...metadata, policyVersion, graphVersion: 4, chunkerVersion: version + 1,
+    parserVersions: { markdown: version + 2, typescript: 5, tsx: 5, javascript: 1, csharp, python: 2, go: 2, rust: 2, java: 2 },
+    typescriptVersion: '6.0.3', csharpVersion: '5.0.0-2.25567.12+6c4a46a31302167b425d5e0a31ea83c9a9aa1d09',
+    dotnetVersion: '10.0.16',
+    profile: { ...profile, formats: { markdown: 0, typescript: 1, tsx: 0, javascript: 0, csharp: 0, python: 0, go: 0, rust: 0, java: 0 } },
+    counts: { ...counts, references: 1, coverage: { ...counts.coverage, resolved: 1 },
+      ...(version === 3 && { vectors: { sections: 0, symbols: 1 } }) },
+    ...(version === 3 && { embedding: {
+      modelId: 'ibm-granite/granite-embedding-97m-multilingual-r2', modelRevision: 'd0638e6c9b1f30388df3fd3187951b547c422883',
+      tokenizerVersion: 'transformers.js@4.3.2:4f2842d568e2724370aec203652a42ac783c7937f8347a1a2cc7506d71f1582f',
+      dimensions: 384, inputRecipe: 'no-prefix:query-single:passage-file-batch16:specials-included:max512',
+      pooling: 'cls', normalization: 'l2', quantization: 'model_quint8_avx2:onnxruntime-node@1.30.0:cpu',
+      assetDigest: 'fbdac4c1249bd587500f4b6c953c1ffa6e93bb60846fd00682ab562cf403e8d6',
+    } }),
+  } };
+  state.tree = new Map([['schema.json', schema], ['manifest.json', canonicalJson(original)], [shard.path, body]]);
   expect(await service.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'INCOMPATIBLE' });
   trust();
-  expect(await service.status(owner, id)).toMatchObject({ state: 'stale', counts: { sections: 1 } });
-  for (const patch of [{ references: 1 }, { sections: 0 }, { coverage: { ...counts.coverage, malformed: 1 } }]) {
-    const indexMetadata = { ...original.indexMetadata, counts: { ...counts, ...patch } };
-    state.tree.set('manifest.json', canonicalJson({ ...original, indexMetadata }));
-    expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
-  }
+  const stale = await service.status(owner, id);
+  expect(stale).toMatchObject({ state: 'stale', counts: { symbols: 1, references: 1 } });
+  expect(stale.counts).not.toHaveProperty('vectors');
   original.indexMetadata.chunkerVersion++;
   state.tree.set('manifest.json', canonicalJson(original));
   expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');
   original.indexMetadata.chunkerVersion--;
+  for (const patch of [{ counts: { ...original.indexMetadata.counts, symbols: 2 } },
+    { counts: { ...original.indexMetadata.counts, references: 2 } },
+    { counts: { ...original.indexMetadata.counts, sections: 1 } },
+    { counts: { ...original.indexMetadata.counts, coverage: { ...counts.coverage, resolved: 1, malformed: 1 } } },
+    { parserVersions: { ...original.indexMetadata.parserVersions, csharp: csharp === 5 ? 4 : 5 } },
+    { profile: { ...original.indexMetadata.profile, terms: 0 } }, { policyVersion: 5 }]) {
+    state.tree.set('manifest.json', canonicalJson({ ...original, indexMetadata: { ...original.indexMetadata, ...patch } }));
+    expect((await service.status(owner, id)).state).toBe('blocked');
+  }
   state.tree.set('manifest.json', canonicalJson(original));
   state.tree.set(shard.path, body + ' ');
   expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
+  const mismatch = 'f'.repeat(64);
+  const rest = { ...old, bindings: undefined, edges: file.edges, inbound: 0 };
+  const altered = (change: object) => ({ bindings: [{ ...binding, ...change }], edges: [...file.edges, { ...call, ...change }] });
+  for (const patch of [
+    { extra: true }, { edges: file.edges }, { bindings: undefined }, { inbound: 0 },
+    { records: [{ ...record, declarationKind: 'class_declaration' }] },
+    { ...rest, records: [], edges: [], ...(version === 3 && { vectors: [] }) },
+    { ...rest, bindings: [binding, binding], edges: [...file.edges, call, call] },
+    { file: { ...file.file, path: 'docs/old.d.ts' } },
+    { file: { ...file.file, path: 'docs/old.cs' }, records: [{ ...record, language: 'csharp', declarationKind: 'method_declaration' }],
+      ...altered({ state: 'unsupported', target: null }) },
+    altered({ start: 28 }), altered({ end: 99 }), altered({ target: null }), altered({ target: mismatch }),
+    ...(version === 3 ? [{ vectors: [] }, { vectors: [{ id: mismatch, data: vector.toString('base64') }] },
+      { vectors: [{ id: record.id, data: 'invalid' }] }, { vectors: [{ id: record.id, data: Buffer.alloc(384 * 4).toString('base64') }] }] : []),
+  ]) {
+    const invalid = canonicalJson({ ...old, ...patch });
+    state.tree.set(shard.path, invalid);
+    state.tree.set('manifest.json', canonicalJson({ ...original, indexMetadata: { ...original.indexMetadata,
+      shards: [{ ...shard, bytes: Buffer.byteLength(invalid), digest: sha256Hex(invalid) }] } }));
+    expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
+  }
+  const unknown = canonicalJson({ ...rest, records: [{ ...record, declarationKind: 'other' }] });
+  state.tree.set(shard.path, unknown);
+  state.tree.set('manifest.json', canonicalJson({ ...original, indexMetadata: { ...original.indexMetadata,
+    counts: { ...original.indexMetadata.counts, references: 0, coverage: counts.coverage },
+    shards: [{ ...shard, bytes: Buffer.byteLength(unknown), digest: sha256Hex(unknown) }] } }));
+  expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
+  state.tree.set('manifest.json', canonicalJson(original));
   state.tree.set(shard.path, body);
+  const recorded = deps.db.prepare('UPDATE repository_information_operations SET digest=? WHERE connection_id=?');
+  recorded.run(mismatch, id);
+  expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
+  recorded.run('', id);
   expect(state.writes).toBe(0);
   expect((await index()).state).toBe('current');
   expect(state.writes).toBe(1);
   const upgraded = validateSnapshot(state.tree);
-  expect(upgraded.manifest).toMatchObject({ schemaVersion: 3, indexMetadata: { embedding,
+  expect(upgraded.manifest).toMatchObject({ schemaVersion: 5, indexMetadata: { embedding,
     counts: { vectors: { sections: 3, symbols: 1 } } } });
-  expect(upgraded.files.some(f => f.file.path === 'docs/old.md')).toBe(false);
+  expect(upgraded.files.some(f => f.file.path === 'docs/old.ts')).toBe(false);
 });
 
 it('does not downgrade a trusted enriched head from a newer processor', async () => {
@@ -764,6 +889,32 @@ it('does not downgrade a trusted enriched head from a newer processor', async ()
   state.tree.set('manifest.json', canonicalJson(manifest));
   expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');
   expect((await index()).state).toBe('blocked');
+  expect(state.writes).toBe(1);
+});
+
+it.each([
+  ['adopt', 'restored head'], ['reindex', 'restored head'], ['reindex', 'expiry'],
+] as const)('requires a live review to confirm %s without publication after %s during staging', async (action, change) => {
+  const { deps, owner, connectionId: id, service, state, index } = await evaluationFixture(new Map([['README.md', 'Guide']]));
+  const initial = await index();
+  if (action === 'adopt') state.generation++;
+  const command = { action, requestId: 'verify', generation: state.generation, expectedHead: initial.head,
+    expectedSource: initial.source!, ...await reviewAll(service, owner, id) };
+  const { git } = await deps.access(owner, id);
+  vi.spyOn(git, 'readTree').mockImplementationOnce(async () => {
+    if (change === 'expiry') {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 300_000);
+      onTestFinished(() => { clock.mockRestore(); });
+    } else {
+      state.head = 'e'.repeat(40);
+      await service.recheck(owner, id);
+      state.head = initial.head;
+    }
+    return state.tree;
+  });
+  expect((await service.start(owner, id, command)).reason).toBe('PACK_REVIEW_CHANGED');
+  await expect(service.start(owner, id, command)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect((await service.status(owner, id)).reason).toBe(action === 'adopt' ? 'ADOPTION_REQUIRED' : null);
   expect(state.writes).toBe(1);
 });
 
@@ -787,7 +938,9 @@ it('never consumes a failed reindex as permission to write during adoption', asy
   await service.start(owner, id, { ...command, ...await reviewAll(service, owner, id),
     action: 'adopt', expectedHead: state.head, requestId: 'other' });
   state.head = initial.head;
-  const adopted = await service.start(owner, id, { ...command, action: 'adopt', requestId: 'restored' });
+  const restored = { ...command, action: 'adopt' as const, requestId: 'restored' };
+  await expect(service.start(owner, id, restored)).rejects.toThrow('ACTION_UNAVAILABLE');
+  const adopted = await service.start(owner, id, { ...restored, ...await reviewAll(service, owner, id) });
   expect(state.writes).toBe(1);
   expect(adopted.state).toBe('stale');
 });

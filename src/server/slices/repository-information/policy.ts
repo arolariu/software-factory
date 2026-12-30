@@ -1,43 +1,25 @@
 import { isUtf8 } from 'node:buffer';
 import { redactSecrets } from '../../core/security/activity-redact.js';
+import { formatFor, languagePacks } from './catalog.js';
 
 export const policyVersion = 4;
 export { maxSourceBytes } from '../../../shared/slices/repository-information/limits.js';
 const excluded = /^(?:node_modules|vendor|dist|build|coverage|bin|obj|target|generated|third[_-]party)$/iu;
 const sensitive = /(?:^|[._ -])(?:secrets?|credentials?|passwords?|passwd|private[-_ ]?keys?|api[-_ ]?keys?|access[-_ ]?tokens?|id_rsa|id_ed25519|env)(?:[._ -]|$)/iu;
 
-export function sourceFormat(path: string) {
-  if (/\.md$/iu.test(path)) return 'markdown';
-  if (path.endsWith('.cs')) return 'csharp';
-  if (path.endsWith('.tsx')) return 'tsx';
-  if (path.endsWith('.ts')) return 'typescript';
-  if (/\.(?:[mc]?js|jsx)$/u.test(path)) return 'javascript';
-  if (path.endsWith('.py')) return 'python';
-  if (path.endsWith('.go')) return 'go';
-  if (path.endsWith('.rs')) return 'rust';
-  if (path.endsWith('.java')) return 'java';
-  return null;
-}
-
-export function compilerFor(path: string) {
-  if (path.endsWith('.cs')) return 'csharp';
-  if (/\.tsx?$/u.test(path) && !path.endsWith('.d.ts')) return 'typescript';
-  return null;
-}
-
 // Recognize old records for clean rebuilds even when their names now prevent discovery.
-export function validStoredPath(path: string, version: number) {
+export function validStoredPath(path: string, version: number, catalog = languagePacks) {
   if (path.length > 1024 || /[\\:\x00-\x1f\x7f]/u.test(path) || redactSecrets(path) !== path) return false;
   if (path.split('/').some(part => !part || part.startsWith('.') || excluded.test(part))) return false;
-  if (/\.(?:g|generated|designer|min)\.(?:cs|tsx?|[mc]?js|jsx|go|rs|py|java)$/iu.test(path)) return false;
-  if (version < 3 && !/\.(?:md|cs|tsx?)$/iu.test(path)) return false;
-  if (!sourceFormat(path)) return false;
+  const code = /\.(?:g|generated|designer|min)\.[^.]+$/iu.test(path);
+  const id = formatFor(path, catalog);
+  if (!id || (code && catalog.find(pack => pack.id === id)?.adapter !== 'markdown')) return false;
   return version === 1 || (!/[\p{Cc}\p{Cs}\p{Bidi_Control}\ufffd]/u.test(path) &&
     !path.split('/').some(part => !part.trim() || sensitive.test(part)));
 }
 
-export function eligiblePath(path: string) {
-  return validStoredPath(path, policyVersion);
+export function eligiblePath(path: string, catalog = languagePacks) {
+  return validStoredPath(path, policyVersion, catalog);
 }
 
 export function safeText(bytes: Uint8Array): string | null {

@@ -85,8 +85,8 @@ The [synthetic evaluation](../src/server/slices/repository-information/evaluatio
 checks which shards change on refresh and what remains after deletion.
 The [paired connector tests](../src/server/core/composition/repository-information.test.ts)
 count source batches, conditional writes, pack pushes and progress requests
-against a file-only fixture. No repository identifiers, source, compiler
-diagnostics or per-file timing belong in these measurements.
+against a file-only fixture. No repository identifiers, source, section
+digests, parser diagnostics or per-file timing belong in these measurements.
 
 ## Configure export
 

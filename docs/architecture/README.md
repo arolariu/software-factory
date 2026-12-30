@@ -75,7 +75,7 @@ tells it, and never reads GitHub.
 **Server build.** The [TypeScript build](../../tsconfig.build.json) starts from the server,
 the desktop sidecar and the development CLIs. [Build artifacts](../../scripts/build-artifacts.mjs)
 add the database schema and migrations, the bundled agent packages and build metadata.
-The build also stages the self-contained compiler and [verified encoder](#offline-embedding). The desktop app
+The build also stages the parser runtime and [verified encoder](#offline-embedding). The desktop app
 ships the compiled sidecar as [a bundle](../../scripts/bundle-desktop-server.mjs) of a few files.
 Ship the server and portal output together.
 
@@ -378,9 +378,35 @@ the local [scope revision](data-model.md#repository-information). Confirmation
 records the exact choices with the receipt before staging. Only those groups
 start checked on a later review of the same binding, ref and policy.
 
+`POST /api/connections/:id/repository-information/plan` takes the discovery
+fingerprint, action and selected positions. It checks language files locally. Each
+review keeps one current pack plan, bound to the session, selection, action and encoder recipe.
+Starting another inspection of that review supersedes an earlier confirmation
+even while it checks local files. An observed change in access, repository
+identity, author or either revision retires affected reviews immediately,
+even if a later read times out. GitHub's repository response can confirm a
+change in push permission or default branch before the identity or commit
+lookup finishes. An unreported permission blocks writes but does not prove
+revocation. A timeout alone does not retire a review.
+Restoring the earlier value does not restore consent.
+The browser sends the plan's `digest` as `planDigest` on the operation, never
+a file, URL or version. A missing digest cannot authorize a transfer. Changed
+requirements need a new decision. The server rechecks authority and both tips
+before requesting each file and after installation. A verified file can
+serve another repository, but its download approval cannot.
+
+The [build](../../scripts/build-artifacts.mjs) copies just the generic parser
+JavaScript, WASM, package metadata and license to `dist/node_modules`. The
+grammar package is a development input only. The production npm install omits
+it, and the web updater prunes build dependencies before swapping directories.
+Desktop packaging copies the same isolated runtime. The
+[runtime check](../../scripts/verify-parser-runtime.mjs) rejects extra grammars;
+`--fixture` exercises real structural captures using pinned inputs from the
+development tree, not from the shipped runtime.
+
 The slice extracts selected Markdown and declarations and enriches that
-evidence with local vectors in a single snapshot. It checks the resulting
-shards and verifies both revisions before publication.
+evidence with local vectors in a single version 5 snapshot. It checks the
+resulting shards and verifies both revisions before publication.
 GitHub pins the exact default branch through the Git ref endpoint, checking
 the ref name and commit object ID without requesting commit patches.
 Selection precedes blob batching, record reuse and link resolution. During
@@ -394,23 +420,25 @@ or autolinks.
 YAML and TOML front matter are not evidence. Adding eligible paths can require
 re-reading unchanged documents and modules: omitted links have no stored target.
 The factory recomputes the profile and graph from approved facts on every build.
-TypeScript calls can depend on intermediate files and C# calls on other overloads.
-A change in selected compiler inputs invalidates that language's bindings. When a
-prior build skipped files, a moved tip can require listing the old pinned tree
-and applying its committed ignore rules to the same selection. Compare inputs
-that yielded no shard too. Stable omissions do not force another parse or
-compiler pass on a document edit. Rebinding re-screens omitted inputs only for
-the affected language. The prior malformed count already includes unchanged
-omissions, even those screened again. A change in ignored or oversized C# siblings
-can invalidate bindings even when the skipped count stays constant.
-The compiler never requests additional blobs.
+When a prior build skipped files, a moved tip can require listing the old
+pinned tree and applying its committed ignore rules to the same selection.
+If an omitted input changed, a previously missing link may now resolve.
+Otherwise the factory reuses those omissions, including the malformed count,
+without re-reading their contents. When selected links were pruned, versions
+4 and 5 keep only their counts in approved inventory order, not omitted
+paths or target hashes. Reuse charges these counts alongside retained links
+against the same extraction limits as a fresh build. Changed sources replace
+their counts. Record reuse requires matching processing versions, pack identities and encoder recipe.
 Adoption checks the manifest’s selection digest against the confirmed groups
 before reading source content. At an older source commit, the factory applies
 the same group digests to that tree’s eligible files, not the current page
 positions. It requires the same paths, blobs and sizes in both directions,
 including files that yielded no shard. Only then does it rebuild from the
 original source and compare processing versions, counts and shard digests.
-This verification needs no Git write access. After a definite refusal,
+This verification needs no Git write access. For version 4 the verifier
+reproduces the original image-label handling and byte-only splits without
+loading an encoder. Only a subsequent approved refresh writes version 5.
+After a definite refusal,
 a fresh review can reuse staging only for the same inventory, scope revision,
 selection and author. Losing access, even during status inspection or discovery,
 discards the refused stage. A new scope immediately makes the previous snapshot
@@ -423,8 +451,9 @@ The [local encoder](../../src/server/slices/repository-information/embeddings.ts
 supplies the passage token budget and encodes masked Markdown spans and
 sanitized declaration signatures. No code bodies or graph facts go into
 the encoder. Changing one file invalidates its entire batch, not the vectors
-for other unchanged files in the same approved selection. Adoption recomputes
-all vectors from approved source. A verified refresh at the same pin and
+for other unchanged files in the same approved selection. Version 5 adoption
+recomputes all vectors from approved source and requires identical bytes.
+A verified version 5 refresh at the same pin and
 scope rechecks access and both revisions without opening the encoder or
 writing to Git. No search or ranking API is exposed.
 
@@ -483,9 +512,17 @@ cover all six cross-language directions without shared query terms.
 
 #### Structural index capabilities
 
-The [Tree-sitter queries](../../src/server/slices/repository-information/declarations.ts)
-use the bundled grammars, never builds, project plugins or repository code.
+The [release catalog](../../src/server/slices/repository-information/catalog.ts)
+maps a suffix to a stable format ID and a Markdown or Tree-sitter adapter.
+Before reading selected blobs, the [adapter](../../src/server/slices/repository-information/declarations.ts)
+leases each required grammar and capture document from the verified pack
+store. It checks the grammar ABI and turns closed JSON mappings into fixed
+queries. Extraction runs offline, without builds, project plugins, repository
+code execution or inferred calls. Markdown requires no external assets.
 Records identify declarations by their original identifier byte span, not a body.
+File-scoped names use validated identifier components, not intervening text.
+If a scope is unrecognized, its declarations cannot become unqualified targets.
+Grouped parameters keep each name with its shared, screened annotation.
 Parameter annotations are kept only when every named node belongs to the
 grammar's supported type syntax. A literal, expression, comment or unknown
 node drops the annotation from both the signature and its lexical terms.
@@ -494,9 +531,9 @@ The table gives representative supported forms, not exhaustive language coverage
 | Format | Records | Outgoing references beyond containment or definition |
 |---|---|---|
 | Markdown | GFM headings, duplicate GitHub slugs, preamble and section passages | Inline links and uses of reference definitions to exact relative files and fragments |
-| TypeScript, TSX | Named classes, interfaces, methods, function signatures, type aliases and variables | Exact relative imports and re-exports, plus compiler-verified direct function calls |
+| TypeScript, TSX | Named classes, interfaces, methods, function signatures, type aliases and variables | Exact relative imports and re-exports |
 | JavaScript | Named classes, methods, functions and variables | Same static relative paths as TypeScript |
-| C# | Namespaces, classes, structs, records, interfaces, methods, constructors and properties | Compiler-verified method calls within an approved folder |
+| C# | Namespaces, classes, structs, records, interfaces, methods, constructors and properties | None |
 | Python | Classes and functions, including methods | None |
 | Go | Named types, functions and methods with simple receivers | None |
 | Rust | Named types, modules, traits, functions and methods in simple `impl` blocks | None |
@@ -511,63 +548,10 @@ case-sensitive qualified declaration title in the named file. Duplicate declarat
 stay ambiguous. Missing or ambiguous fragments have no target. Omitted files
 have no links or inbound counts.
 
-#### TypeScript call binding
-
-When approved `.ts` or `.tsx` files contain calls, indexing can start one
-[worker thread](../../src/server/slices/repository-information/typescript-resolution.ts)
-for the job. Only the worker loads the pinned TypeScript compiler. The same
-worker entry ships in the container and beside the bundled desktop server.
-Its V8 limits are 512 MiB old generation, 32 MiB young generation and 4 MiB
-stack. Aborting the job or reaching the two-minute compiler deadline terminates
-it. A worker failure stops staging; there is no syntax-only fallback.
-
-The [in-memory compiler host](../../src/server/slices/repository-information/typescript-compiler.ts)
-partitions modules by relative dependencies and forces module scope. It accepts
-exact relative `.ts` and `.tsx` paths and an extensionless relative path to
-`.ts` without a competing `.tsx`. It does not guess packages, directory indexes
-or JavaScript substitutions. It follows static aliases and re-exports, including
-calls qualified by a namespace import. A direct call needs a unique implementation
-and a compiler signature whose identifier byte range matches an indexed declaration.
-The host supplies no standard library. The worker checks annotations on the
-overloads, implementation and argument declarations before using the compiler’s
-types: `string[]` can otherwise collapse to `{}` and accept a number. It follows
-non-generic aliases to keyword, literal and union types, but abstains on shapes
-it cannot verify. An identifier argument must have one declaration and no
-detected writes, including `var` redeclarations through destructuring.
-For overloads, exactly one fixed-arity signature must accept the checked arguments.
-The edge points to that signature, not to a declaration with a matching spelling.
-Indirect calls, runtime receivers and unsupported argument forms stay unresolved.
-Unresolved calls retain the source span and reason, not a proposed destination.
-
-#### C# call binding
-
-The [server adapter](../../src/server/slices/repository-information/csharp-resolution.ts)
-starts one [self-contained Roslyn helper](../../tools/csharp/Program.cs) when
-an indexing job has new C# calls to bind. It reuses bindings only while the
-approved scope, inputs and compiler environment still agree. Declaration-only
-work, ordinary issue drafting and reading a snapshot do not start the helper.
-
-Only approved C# folders containing invocation syntax go to the helper.
-Each gets a separate in-memory compilation including its declaration-only files.
-This is not project discovery: even a matching namespace cannot join folders.
-The only metadata comes from the bundled core and dynamic-attribute assemblies.
-Roslyn resolves ordinary methods, aliases, shadowing and overloads. The server
-maps UTF-16 positions to original UTF-8 byte ranges and requires exactly one
-approved method declaration at the returned location. Delegates, late binding,
-virtual dispatch, incomplete groups, partial types, directives, global imports
-and compiler errors cannot prove a target. The compiler reports call locations
-in inactive conditional text as unsupported, without choosing project symbols.
-The compile-time `nameof` operator is not a call; an ordinary method with that
-name can still bind. An excluded or rejected `.cs` file
-makes its folder incomplete; the compiler never gets that file's name or text.
-A folder boundary can lose valid cross-folder calls; these links describe the
-approved inputs, not a project build.
-
-The [release](../../scripts/build-csharp.mjs) includes the app host, runtime,
-compiler assemblies and notices under `dist/server/csharp`. It runs an offline
-[binding check](../../scripts/smoke-csharp.mjs) on the build target and again
-after packaging. The server never searches `PATH` for an installed compiler.
-See [ADR 0045](../adr/0045-bind-csharp-calls-with-a-bundled-compiler.md).
+Version 4 stores exact [processing identities and section digests](data-model.md#repository-information).
+Versions 1–3 are recognized only for an explicit rebuild of a locally
+verified parent. They cannot supply evidence, trigger a download or authorize
+an adoption. See [ADR 0046](../adr/0046-verify-release-pinned-index-packs.md).
 
 ## Deployment
 

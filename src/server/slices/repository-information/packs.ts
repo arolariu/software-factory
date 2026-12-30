@@ -1,0 +1,298 @@
+import { rmdir, unlink } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { maxPackStorageBytes } from '../../../shared/slices/repository-information/limits.js';
+import type { PackPlanDto } from '../../../shared/slices/repository-information/schemas.js';
+import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
+import { languagePacks } from './catalog.js';
+import { checkPin, download, inventory, prepareStorage, publishBatch, verified } from './pack-download.js';
+import type { Pack, PackFile } from './types.js';
+
+interface Review {
+  packs: Pack[];
+  missing: PackFile[];
+  digest: string;
+  display: string;
+  expires: number;
+}
+
+interface Transfer {
+  controller: AbortController;
+  waiters: number;
+  bytes: number;
+  result?: Promise<Buffer>;
+}
+
+function catalog(release: readonly Pack[]) {
+  const packs = new Map(release.map(pack => [pack, structuredClone(pack)]));
+  const pins = new Map<string, PackFile>();
+  const ids = new Set<string>();
+  for (const pack of packs.values()) {
+    if (ids.has(pack.id) || ids.size >= 64) throw new Error('INVALID_PACK');
+    ids.add(pack.id);
+    for (const file of pack.files) {
+      checkPin(file);
+      const prior = pins.get(file.sha256);
+      if (prior && canonicalJson(prior) !== canonicalJson(file)) throw new Error('INVALID_PACK');
+      pins.set(file.sha256, file);
+    }
+  }
+  if (pins.size > 128) throw new Error('INVALID_PACK');
+  return {
+    pins,
+    select(input: readonly Pack[]) {
+      if (input.length > packs.size || new Set(input).size !== input.length) throw new Error('INVALID_PACK');
+      return input.map(pack => {
+        const selected = packs.get(pack);
+        if (!selected) throw new Error('INVALID_PACK');
+        return selected;
+      }).sort((a, b) => a.id < b.id ? -1 : 1);
+    },
+    resolve(file: PackFile) {
+      const pin = pins.get(file.sha256);
+      if (!pin || canonicalJson(pin) !== canonicalJson(file)) throw new Error('INVALID_PACK');
+      return pin;
+    },
+  };
+}
+
+async function inspect(packs: readonly Pack[], current: Awaited<ReturnType<typeof inventory>>, signal?: AbortSignal,
+  supplied?: (sha256: string) => boolean) {
+  const unique = new Map<string, PackFile>();
+  for (const pack of packs) for (const file of pack.files) unique.set(file.sha256, file);
+  if ([...unique.values()].reduce((sum, file) => sum + file.bytes, 0) > maxPackStorageBytes) throw new Error('PACK_FULL');
+  const files: PackPlanDto['files'] = [];
+  let missingBytes = 0;
+  for (const file of unique.values()) {
+    const { name, source, license, bytes, revision, sha256 } = file;
+    const path = current.paths.get(sha256);
+    if (path) await verified(path, file, signal);
+    // A concurrent approved transfer may have supplied this file after we joined the queue.
+    const installed = !!path && !supplied?.(sha256);
+    if (!installed) missingBytes += bytes;
+    const packIds = packs.filter(pack => pack.files.some(entry => entry.sha256 === sha256)).map(pack => pack.id);
+    files.push({ name, source, host: new URL(file.url).hostname, revision, license, bytes, packIds, installed });
+  }
+  const digest = sha256Hex(canonicalJson([packs, files]));
+  const view: PackPlanDto = {
+    digest, packs: packs.map(({ id, label, version }) => ({ id, label, version })),
+    files, missingBytes, storageBytes: missingBytes,
+  };
+  return { view, files: [...unique.values()] };
+}
+
+/** Register interest before queuing, but only the writer can start a download. */
+function transfers(fetcher: typeof fetch) {
+  const pending = new Map<string, Transfer>();
+  let active: Transfer | undefined;
+  function start(file: PackFile, transfer: Transfer) {
+    let held = 0;
+    for (const item of pending.values()) if (item.result) held += item.bytes;
+    if (held + file.bytes > maxPackStorageBytes) throw new Error('PACK_FULL');
+    // A late waiter can outlive the initiator, but cannot extend the transfer's own deadline.
+    const signal = AbortSignal.any([transfer.controller.signal, AbortSignal.timeout(240_000)]);
+    return download(file, fetcher, signal).catch((error: unknown) => {
+      signal.throwIfAborted();
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.message === 'INVALID_PACK')) throw error;
+      throw new Error('PACK_DOWNLOAD_FAILED');
+    });
+  }
+
+  return (files: readonly PackFile[], signal: AbortSignal) => {
+    const claims = new Map<string, Transfer>();
+    for (const { sha256, bytes } of files) {
+      const item = pending.get(sha256) ?? { controller: new AbortController(), waiters: 0, bytes };
+      item.waiters++;
+      pending.set(sha256, item);
+      claims.set(sha256, item);
+    }
+    return {
+      async acquire(file: PackFile) {
+        signal.throwIfAborted();
+        active = claims.get(file.sha256)!;
+        try {
+          active.result ??= start(file, active);
+          return await active.result;
+        } finally { active = undefined; }
+      },
+      release() {
+        let interest: 'shared' | 'last' | undefined;
+        for (const [key, item] of claims) {
+          if (item === active) interest = item.waiters > 1 ? 'shared' : 'last';
+          if (--item.waiters) continue;
+          pending.delete(key);
+          if (signal.aborted) item.controller.abort(signal.reason);
+        }
+        claims.clear();
+        return interest;
+      },
+    };
+  };
+}
+
+/** Limit admission by plan, but dispatch and recheck every waiter's own approval. */
+function writer(fetcher: typeof fetch) {
+  const claim = transfers(fetcher);
+  const jobs = new Map<string | symbol, number>();
+  let tail = Promise.resolve();
+  let writing: Promise<void>;
+  return {
+    busy: () => jobs.size > 0,
+    run(review: Review | undefined, signal: AbortSignal,
+      work: (signal: AbortSignal, files: ReturnType<typeof claim>) => Promise<void>) {
+      signal.throwIfAborted();
+      const key = review?.digest ?? Symbol();
+      const count = jobs.get(key) ?? 0;
+      if (count >= 8 || (!count && jobs.size >= 8)) throw new Error('PACK_BUSY');
+      jobs.set(key, count + 1);
+      const bounded = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+      const files = claim(review?.missing ?? [], bounded);
+      let started = false;
+      const done = tail.then(async () => {
+        bounded.throwIfAborted();
+        started = true;
+        writing = work(bounded, files);
+        await writing;
+        bounded.throwIfAborted();
+      }).finally(() => {
+        files.release();
+        const remaining = jobs.get(key)! - 1;
+        if (remaining) jobs.set(key, remaining);
+        else jobs.delete(key);
+      });
+      tail = done.catch(() => {});
+      return new Promise<void>((resolve, reject) => {
+        function cancel() {
+          const interest = files.release();
+          // A queued waiter can inherit the last claim on the writer's active stream.
+          if (!started && interest === 'last') {
+            const cancelled = () => reject(bounded.reason);
+            void writing.then(cancelled, cancelled);
+          } else if (!started || interest === 'shared') reject(bounded.reason);
+        }
+        bounded.addEventListener('abort', cancel, { once: true });
+        void done.then(resolve, reject).finally(() => bounded.removeEventListener('abort', cancel));
+      });
+    },
+  };
+}
+
+function requireApproval(review: Review | undefined, view: PackPlanDto): asserts review is Review {
+  if (!review || Date.now() >= review.expires || canonicalJson(view) !== review.display) {
+    throw new Error('PACK_REVIEW_CHANGED');
+  }
+}
+
+/** The optional catalog is a server composition input, never part of a review or repository. */
+export function packStore(root: string, fetcher: typeof fetch, release: readonly Pack[] = languagePacks) {
+  const authority = catalog(release);
+  const reviews = new WeakMap<PackPlanDto, Review>();
+  const live = new Map<string, number>();
+  const queue = writer(fetcher);
+  const acquired = new Map<string, number>();
+  let sequence = 0;
+  let ready: Promise<void> | undefined;
+  let removing = false;
+
+  async function scan(mode: 'read' | 'remove' = 'read') {
+    await (ready ??= prepareStorage(root).catch(error => {
+      ready = undefined;
+      throw error;
+    }));
+    const current = await inventory(root, authority.pins);
+    if (mode !== 'remove' && current.bytes > maxPackStorageBytes) throw new Error('PACK_FULL');
+    return current;
+  }
+
+  async function plan(input: readonly Pack[]): Promise<PackPlanDto> {
+    const packs = authority.select(input);
+    const { view, files } = await inspect(packs, await scan());
+    const missing = files.filter((_, i) => !view.files[i]!.installed);
+    reviews.set(view, { packs, missing, digest: view.digest, display: canonicalJson(view), expires: Date.now() + 300_000 });
+    return view;
+  }
+
+  async function install(view: PackPlanDto, signal: AbortSignal, beforeFile?: (completed: number) => Promise<void>,
+    checkOwner?: () => void) {
+    const review = reviews.get(view);
+    requireApproval(review, view);
+    if (removing) throw new Error('PACK_BUSY');
+    const joined = sequence;
+    try {
+      await queue.run(review, signal, async (bounded, files) => {
+        const current = await scan();
+        const checked = await inspect(review.packs, current, bounded, key => (acquired.get(key) ?? 0) > joined);
+        requireApproval(review, view);
+        if (checked.view.digest !== review.digest) throw new Error('PACK_REVIEW_CHANGED');
+        let completed = 0;
+        await publishBatch(root, { async acquire(file) {
+          if (beforeFile) await beforeFile(completed);
+          for (const reused of checked.files) {
+            const path = current.paths.get(reused.sha256);
+            if (path) await verified(path, reused, bounded);
+          }
+          bounded.throwIfAborted();
+          requireApproval(review, view);
+          checkOwner?.();
+          const bytes = await files.acquire(file);
+          completed++;
+          return bytes;
+        } }, checked.files, current, bounded);
+        for (const { sha256 } of checked.files) {
+          if (!current.paths.has(sha256)) acquired.set(sha256, ++sequence);
+        }
+      });
+    } finally { reviews.delete(view); }
+  }
+
+  async function seed(input: readonly Pack[], source: string, signal: AbortSignal) {
+    if (removing) throw new Error('PACK_BUSY');
+    const packs = authority.select(input);
+    await queue.run(undefined, signal, async bounded => {
+      const current = await scan();
+      const { files } = await inspect(packs, current, bounded);
+      await publishBatch(root, { source }, files, current, bounded);
+    });
+  }
+
+  async function lease(file: PackFile, signal?: AbortSignal) {
+    const pin = authority.resolve(file);
+    if (removing) throw new Error('PACK_BUSY');
+    const key = pin.sha256;
+    live.set(key, (live.get(key) ?? 0) + 1);
+    let held = true;
+    function release() {
+      if (!held) return;
+      held = false;
+      const count = live.get(key)! - 1;
+      if (count) live.set(key, count);
+      else live.delete(key);
+    }
+    try {
+      const path = (await scan()).paths.get(key);
+      if (!path) throw new Error('PACK_MISSING');
+      const bytes = await verified(path, pin, signal);
+      signal?.throwIfAborted();
+      return { bytes, release };
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  async function remove(file: PackFile) {
+    const key = authority.resolve(file).sha256;
+    if (queue.busy() || removing || live.has(key)) throw new Error('PACK_BUSY');
+    removing = true;
+    try {
+      const { paths } = await scan('remove');
+      const path = paths.get(key);
+      if (!path) return;
+      await unlink(path);
+      paths.delete(key);
+      const folder = dirname(path);
+      if (![...paths.values()].some(entry => dirname(entry) === folder)) await rmdir(folder);
+    } finally { removing = false; }
+  }
+
+  return { plan, install, seed, lease, remove };
+}

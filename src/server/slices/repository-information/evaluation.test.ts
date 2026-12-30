@@ -117,9 +117,9 @@ it('reads GitHub source and information trees by the tree IDs returned for their
 it('publishes derived evidence and refreshes only changed shards, including deletion to empty', async () => {
   const texts = new Map(corpusV1);
   const { service, index, owner, connectionId: id, state } = await evaluationFixture(texts);
-  expect((await index()).counts).toEqual({ files: 4, sections: 3, symbols: 1, references: 1, skipped: 0,
+  expect((await index()).counts).toEqual({ files: 4, sections: 3, symbols: 1, references: 0, skipped: 0,
     vectors: { sections: 3, symbols: 1 },
-    coverage: { resolved: 0, ambiguous: 0, missing: 1, unsupported: 0, malformed: 0 } });
+    coverage: { resolved: 0, ambiguous: 0, missing: 0, unsupported: 0, malformed: 0 } });
   const first = new Map(state.tree);
   const { files } = validateSnapshot(first);
   expect(files.find(f => f.file.path === 'Writer.ts')?.records).toMatchObject([{ signature: 'ReconcileWriter()' }]);

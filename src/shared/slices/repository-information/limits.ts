@@ -1,6 +1,7 @@
 import type { InformationStatusDto } from './schemas.js';
 
 export const maxSourceBytes = 524_288;
+export const maxPackStorageBytes = 64 * 1024 ** 2;
 
 type Limit = NonNullable<InformationStatusDto['limit']>;
 export class IndexLimit extends Error {

@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0031", "0034"]
+amended_by: ["0031", "0034", "0046"]
 ---
 
 # Agents and platform text are untrusted at every boundary
@@ -96,6 +96,9 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
   connectors. It handles `@`, `&` references and `<!--`, not other raw HTML.
 - 2026-12-25: the identity design is retired. Rule 10 now names the token holders itself, and
   rule 17 states the device-code controls that design listed under risks.
+- 2026-12-30, proposed [ADR 0046](0046-verify-release-pinned-index-packs.md)
+  specifies the guarded transport under rules 3 and 11 for owner-approved,
+  credential-free grammar and rule downloads. Neither host supplies the catalog.
 
 ## References
 

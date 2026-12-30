@@ -2,10 +2,10 @@
   import { onMount, tick } from 'svelte';
   import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
   import { INFORMATION_BRANCH } from '../../../shared/slices/repository-information/manifest.js';
-  import type { InformationDiscoveryDto, InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
+  import type { InformationDiscoveryDto, InformationStatusDto, PackPlanDto } from '../../../shared/slices/repository-information/schemas.js';
   import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
   import { accessProblem, problemCode } from '../../shell/http/client.js';
-  import { cancelIndex, discoverIndex, readIndex, recheckIndex, startIndex } from './api.js';
+  import { cancelIndex, discoverIndex, planIndex, readIndex, recheckIndex, startIndex } from './api.js';
 
   let { connection, confirm, busy }: {
     connection: ConnectionItemDto;
@@ -15,13 +15,14 @@
   const controller = new AbortController();
   const { signal } = controller;
   const states = { current: 'Current', stale: 'Out of date', not_indexed: 'Not indexed', empty: 'No eligible evidence', blocked: 'Blocked' };
-  const phases = { idle: '', reading: 'Reading repository', extracting: 'Indexing files', embedding: 'Encoding evidence locally',
+  const phases = { idle: '', downloading: 'Downloading and verifying language files', reading: 'Reading repository', extracting: 'Indexing files',
+    embedding: 'Encoding evidence locally',
     verifying: 'Verifying revisions', publishing: 'Publishing index', reconciling: 'Checking publication' };
   const messages = {
     ACCESS_DENIED: 'Check repository permissions and reconnect before indexing.',
     ADOPTION_REQUIRED: 'An existing index needs verification before this factory can use it.',
     INCOMPATIBLE: 'This index uses an unsupported format. Re-index with the factory that published it or update this factory.',
-    FOREIGN_BRANCH: 'The branch could not be verified. Check its contents before rechecking.',
+    FOREIGN_BRANCH: 'Could not verify this index. Check the branch and select the exact original groups for adoption.',
     BRANCH_DELETED: 'The index branch is missing. Restore the verified branch, then recheck.',
     BRANCH_OCCUPIED: 'Switch away from the information branch in all worktrees, then try again.',
     PUSH_REFUSED: 'GitHub refused the update. Check branch rules, signing requirements and write access, then recheck the index.',
@@ -34,14 +35,25 @@
     CANCELLED: 'Indexing cancelled. No changes were published.',
     TIMEOUT: 'Indexing timed out. Recheck the branch before retrying.',
     FAILED: 'Indexing failed. Check repository access and recheck the branch.',
+    PACK_REVIEW_CHANGED: 'The review expired or the required files changed. Review the folders again. Verified files are kept.',
+    PACK_MISSING: 'A required language file is missing. Review downloads again or provision the pack offline.',
+    PACK_BUSY: 'Language storage is busy. Wait for other transfers to finish, then retry.',
+    PACK_FULL: 'Free space on the factory host. Allow for the download plus 64 MiB free and a 64 MiB pack limit.',
+    INVALID_PACK: 'Language files failed verification. Check the pinned sources and repair the pack store offline before retrying.',
+    PACK_DOWNLOAD_FAILED: 'Language download failed. Check the factory’s connection to the listed sources or provision the files offline.',
+    PACK_STORAGE_FAILED: 'Cannot read or save language files. Check the factory data directory permissions and free space.',
+    PACK_TIMEOUT: 'Language download timed out. Check the factory’s connection or provision the files offline.',
   };
   const labels = { adopt: 'Verify and adopt', index: 'Index repository', reindex: 'Re-index repository' };
-  const formats = { markdown: 'Markdown', typescript: 'TypeScript', tsx: 'TSX', csharp: 'C#',
-    javascript: 'JavaScript', python: 'Python', go: 'Go', rust: 'Rust', java: 'Java' };
   type Group = InformationDiscoveryDto['groups'][number];
   let review = $state.raw<InformationDiscoveryDto>();
   let loading = $state.raw<AbortController>();
   let chosen = $state.raw(new Map<number, Group>());
+  let planning = $state.raw<AbortController>();
+  let plan = $state.raw<PackPlanDto>();
+  let planError = $state('');
+  const needsPlan = $derived([...chosen.values()].some(group => group.requiresPack));
+  const selected = $derived([...chosen.keys()].sort((a, b) => a - b));
   const visited = new Set<number>();
   const files = $derived([...chosen.values()].reduce((sum, group) => sum + group.files, 0));
   const bytes = $derived([...chosen.values()].reduce((sum, group) => sum + group.bytes, 0));
@@ -63,12 +75,19 @@
   const publishing = $derived(status?.phase === 'publishing' || status?.phase === 'reconciling');
   const action = $derived(status?.reason === 'ADOPTION_REQUIRED' ? 'adopt' :
     status?.state === 'not_indexed' ? 'index' : 'reindex');
+  const submitLabel = $derived(plan?.missingBytes
+    ? action === 'adopt' ? 'Download, verify and adopt' : 'Download and index'
+    : labels[action]);
+  const retryable = $derived(status?.reason?.startsWith('PACK_') || status?.reason === 'INVALID_PACK');
   const available = $derived(status?.source && (status.state !== 'blocked' || action === 'adopt') &&
     status.reason !== 'ACCESS_DENIED' && status.reason !== 'UNVERIFIED' && !error);
-  const ready = $derived(!loading && !busy && !active && !oversized && chosen.size > 0 && !!review);
+  const ready = $derived(!loading && !busy && !active && !oversized && chosen.size > 0 && !!review && (!needsPlan || !!plan));
 
   function count(value: number, noun: string) {
     return `${value.toLocaleString()} ${noun}${value === 1 ? '' : 's'}`;
+  }
+  function fileStatus(file: PackPlanDto['files'][number]) {
+    return `${file.installed ? 'Verified, reuse' : 'Download'} · ${count(file.bytes, 'byte')} · ${file.license}`;
   }
   function summary({ files, sections, symbols, references, skipped, coverage, vectors }: NonNullable<InformationStatusDto['counts']>) {
     const links = count(references, 'link') + (coverage
@@ -114,6 +133,36 @@
     return () => { controller.abort(); clearTimeout(timer); };
   });
 
+  function resetPlan() {
+    planning?.abort();
+    planning = undefined;
+    plan = undefined;
+    planError = '';
+  }
+  async function preview() {
+    resetPlan();
+    if (!review || oversized || !needsPlan) return;
+    planning = new AbortController();
+    const request = AbortSignal.any([signal, planning.signal]);
+    try {
+      const next = await planIndex(connection.id, { discovery: review.fingerprint, selected, action }, request);
+      if (request.aborted) return;
+      if ('reason' in next) planError = messages[next.reason];
+      else plan = next;
+    } catch (cause) {
+      if (request.aborted) return;
+      failed(cause);
+      resetReview();
+      await tick();
+      heading.focus();
+    } finally {
+      if (!request.aborted) planning = undefined;
+    }
+  }
+  async function retry() {
+    await load(true);
+    if (!signal.aborted && available && !active) await discover();
+  }
   function choose(groups: Group[], checked: boolean) {
     const next = new Map(chosen);
     for (const group of groups) {
@@ -121,8 +170,10 @@
       else next.delete(group.position);
     }
     chosen = next;
+    void preview();
   }
   function resetReview() {
+    resetPlan();
     loading?.abort();
     loading = undefined;
     review = undefined;
@@ -164,11 +215,11 @@
         error = 'The repository or connection changed. Recheck the index and review again.';
       } else {
         const offset = start ?? 0;
+        review = next;
         if (!visited.has(offset)) {
           choose(next.groups.filter(group => group.approved), true);
           visited.add(offset);
         }
-        review = next;
       }
     } catch (cause) {
       if (!request.aborted) failed(cause);
@@ -181,8 +232,9 @@
     const { source, head, audit } = current;
     const adopting = intent === 'adopt';
     return {
-      title: `${labels[intent]}?`, confirmLabel: labels[intent], cancelLabel: 'Cancel',
-      message: 'Only the selected groups will be saved locally, even if this operation fails or is cancelled. ' +
+      title: `${submitLabel}?`, confirmLabel: submitLabel, cancelLabel: 'Cancel',
+      message: (plan?.missingBytes ? `Download ${count(plan.missingBytes, 'byte')} to this factory first. Verified files will be kept. ` : '') +
+        'Only the selected groups will be saved locally, even if this operation fails or is cancelled. ' +
         (adopting ? 'Verification requires the exact original groups, including groups with only skipped files. This does not change Git history.' :
         'Everyone with repository access can read the derived terms, vectors, links and declarations in Git history.' +
         (connection.provider === 'github' && connection.host === 'github.com'
@@ -196,17 +248,21 @@
     if (!status?.source || !confirm || !ready || !review) return;
     const { source, head, generation } = status;
     const discovery = review.fingerprint;
-    const selected = [...chosen.keys()].sort((a, b) => a - b);
+    const positions = selected;
+    const reviewed = plan;
     const intent = action;
+    function stillReviewed() {
+      return !signal.aborted && ready && discovery === review?.fingerprint && reviewed === plan && positions === selected;
+    }
     const accepted = await confirm(confirmation(status, intent));
-    if (signal.aborted || !ready || discovery !== review?.fingerprint) return;
+    if (!stillReviewed()) return;
     if (!accepted) { submitButton?.focus(); return; }
     resetReview();
     pending = true;
     schedule();
     try {
       const result = await startIndex(connection.id, { generation, requestId: crypto.randomUUID(), action: intent,
-        discovery, selected, expectedHead: head, expectedSource: source }, signal);
+        discovery, selected: positions, expectedHead: head, expectedSource: source, ...(reviewed && { planDigest: reviewed.digest }) }, signal);
       if (!signal.aborted) accept(result);
     } catch (cause) {
       if (!signal.aborted) failed(cause);
@@ -244,7 +300,11 @@
         {:else}
           {`${count(chosen.size, 'group')} selected, ${count(files, 'file')}, ${count(bytes, 'byte')}.`}
           {#if oversized}Choose fewer groups. The limit is 5,000 files and 64 MiB.
-          {:else if !chosen.size}Choose at least one group to continue.{/if}
+          {:else if !chosen.size}Choose at least one group to continue.
+          {:else if planning}Checking language files…
+          {:else if planError}{planError}
+          {:else if plan?.missingBytes}{count(plan.missingBytes, 'byte')} to download.
+          {:else}No download needed.{/if}
         {/if}
       {:else if active}
         {publishing ? 'Publishing index. Cancellation is no longer possible.' : cancelling ? 'Cancelling' :
@@ -266,7 +326,9 @@
           <button type="button" disabled={!status?.operationId || cancelling} onclick={cancel}>Cancel indexing</button>
         {/if}
       {:else}
-        {#if available}
+        {#if retryable && !error}
+          <button type="button" bind:this={reviewButton} disabled={busy} onclick={retry}>Retry review</button>
+        {:else if available}
           <button type="button" bind:this={reviewButton} disabled={busy || !confirm} onclick={() => discover()}>
             Review folders and formats
           </button>
@@ -320,15 +382,36 @@
           <label>
             <input type="checkbox" checked={chosen.has(group.position)}
               onchange={event => choose([group], event.currentTarget.checked)} />
-            <span><bdi>{group.directory === '.' ? 'Repository root' : `./${group.directory}`}</bdi> · {formats[group.format]}</span>
+            <span><bdi>{group.directory === '.' ? 'Repository root' : `./${group.directory}`}</bdi> · {group.label}</span>
             <span class="size">{`${count(group.files, 'file')}, ${count(group.bytes, 'byte')}`}</span>
           </label>
         {/each}
       </fieldset>
+      {#if plan}
+        <div class="packs">
+          <strong>{plan.packs.map(pack => `${pack.label} v${pack.version}`).join(', ')}</strong>
+          {#each plan.files as file (file.name)}
+            <p><code>{file.name}</code> · {fileStatus(file)}
+              <br />{`${file.source} via ${file.host} @ `}<code>{file.revision}</code></p>
+          {/each}
+          {#if plan.files.some(file => file.license === 'UNLICENSED')}
+            <p>UNLICENSED means no distribution license is declared.</p>
+          {/if}
+          {#if plan.missingBytes}
+            <p>The first download may take a few minutes. The sources can see this factory’s IP address and the files requested.</p>
+          {/if}
+          <p><strong>{count(plan.missingBytes, 'byte')} to download</strong> · {count(plan.storageBytes, 'byte')} additional storage
+            {#if plan.storageBytes} · keep 64 MiB free{/if}</p>
+        </div>
+      {/if}
       <div class="row">
         {#if action === 'adopt'}<p>Choose the groups in the existing index. Verification does not change Git history.</p>{/if}
-        <button type="button" class="primary" bind:this={submitButton} aria-haspopup="dialog"
-          disabled={!ready || !confirm} onclick={start}>{labels[action]}</button>
+        {#if planError}
+          <button type="button" disabled={busy} onclick={preview}>Retry pack review</button>
+        {:else}
+          <button type="button" class="primary" bind:this={submitButton} aria-haspopup="dialog"
+            disabled={!ready || !confirm} onclick={start}>{submitLabel}</button>
+        {/if}
       </div>
     {/if}
   {/if}
@@ -342,6 +425,9 @@
   .row, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .actions { margin-inline-start: auto; }
   p { margin: 0; font-size: var(--text-label); }
+  .packs { min-inline-size: 0; font-variant-numeric: tabular-nums; }
+  .packs p { padding-block: var(--space-1); border-top: 1px solid var(--line); }
+  .packs code { white-space: normal; }
   fieldset {
     min-inline-size: 0; max-block-size: 36vh; overflow-y: auto; margin: 4px 0; padding: 0;
     border: 0; background: var(--surface); scrollbar-color: var(--stroke) var(--quiet);

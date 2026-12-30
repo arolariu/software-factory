@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { discoveryCache } from './discovery.js';
+import { languagePacks } from './catalog.js';
 import { collectInventory, readEligible, selectInventory } from './inventory.js';
 import { githubSource } from './github-source.js';
 
@@ -17,6 +18,15 @@ const reader = {
   read: async (_pin: typeof pin, entry: { path: string }) =>
     Buffer.from(entry.path === '.gitignore' ? '*.tmp.ts' : 'Other.cs'),
 };
+
+it('selects unique reviewable packs by group, not by suffix or ignored inputs', async () => {
+  const pack = { ...languagePacks.find(item => item.adapter === 'tree-sitter')!, id: 'manual', suffixes: ['.manual'] };
+  const list = async () => ['b/a.manual', 'a/b.manual', 'a.min.manual', 'vendor/a.manual', 'README.md'].map(path => file(path));
+  const inventory = await collectInventory({ ...reader, list }, pin, signal, [pack]);
+  expect(inventory.groups.map(g => [g.directory, g.format])).toEqual([['a', 'manual'], ['b', 'manual']]);
+  expect(selectInventory(inventory, [0, 1]).packs).toEqual([pack]);
+  expect(selectInventory(inventory, [1]).allowed('a/b.manual')).toBe(false);
+});
 
 it('evicts old reviews beyond eight or a combined 100,000 eligible files', async () => {
   const cache = discoveryCache(() => ({ digest: 'empty', groups: [] }));
@@ -165,8 +175,7 @@ it('reports oversized files only after path and ignore checks and never reads th
   expect(page).toMatchObject({ oversized: { count: 2, largestBytes: 800_001, maximumBytes: 524_288 }, skipped: 6,
     groups: [{ directory: 'docs', format: 'markdown', files: 1, bytes: 524_288 }] });
   expect(JSON.stringify(page)).not.toMatch(/elsewhere|large\.md|secret|vendor|unsupported|ignored|900002/u);
-  const { inventory } = cache.reviewed(ctx, { generation: 1, discovery: page.fingerprint, selected: [0],
-    expectedSource: page.source, expectedHead: null, requestId: 'first', action: 'index' });
+  const { inventory } = cache.reviewed(ctx, { discovery: page.fingerprint, selected: [0], action: 'index' });
   expect(selectInventory(inventory, [0]).files).toEqual([accepted]);
   expect(await readEligible(source, pin, oversized, signal)).toBeNull();
   expect(preload).toHaveBeenCalledExactlyOnceWith([rules], signal);
@@ -202,6 +211,14 @@ it('pins only the exact GitHub branch ref without requesting commit patches', as
   }
   const invalid = githubSource('42', async () => ({ id: 42, default_branch: '../main' }));
   await expect(invalid.pin(signal)).rejects.toThrow('Invalid source ref');
+});
+
+it('reports confirmed GitHub write loss without inventing a missing default branch', async () => {
+  const get = vi.fn(async () => ({ id: 42, permissions: { push: false } }));
+  const observed = vi.fn();
+  await expect(githubSource('42', get).pin(signal, observed)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(observed).toHaveBeenCalledExactlyOnceWith({ writable: false });
+  expect(get).toHaveBeenCalledOnce();
 });
 
 it('pins a non-main GitHub default and refuses a partial tree', async () => {
