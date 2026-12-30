@@ -1,6 +1,16 @@
+import { classify, nameGaps } from './admission.js';
 import type { EvidenceCandidate, EvidenceQuery } from './types.js';
 
 type Observation = EvidenceCandidate['observations'][number];
+
+interface RankedEvidence {
+  hits: readonly (EvidenceCandidate & { support: 'direct' | 'related' })[];
+  support: 'direct' | 'related' | 'none';
+  warning: 'PARTIAL_EVIDENCE' | null;
+  gaps: readonly { start: number; end: number }[];
+  rejected: number;
+  queryPolicyVersion: number;
+}
 
 const strength = { literal: 3, folded: 2, suffix: 1 };
 
@@ -43,13 +53,10 @@ function score(hit: EvidenceCandidate, best: ReadonlyMap<string, Observation>) {
   return { hit: { ...hit, observations }, name: namePriority(hit), fusion, graph };
 }
 
-// Discovery already projected original and expanded name matches and applied
-// exclusions. The caller admits eligible records before selection and caps after.
-export function selectCandidates(_query: EvidenceQuery, candidates: readonly EvidenceCandidate[]): readonly EvidenceCandidate[] {
-  const ranked = Array.from(groupById(candidates), ({ hit, best }) => score(hit, best));
+function select<T extends ReturnType<typeof score>>(ranked: T[]) {
   ranked.sort((a, b) => b.name - a.name || b.fusion - a.fusion || a.graph - b.graph || compare(a.hit.id, b.hit.id));
 
-  const selected: EvidenceCandidate[] = [];
+  const selected: T['hit'][] = [];
   const copies = new Set<string>();
   for (const { hit } of ranked) {
     if (copies.has(hit.duplicateKey)) continue;
@@ -58,4 +65,30 @@ export function selectCandidates(_query: EvidenceQuery, candidates: readonly Evi
     selected.push(hit);
   }
   return selected;
+}
+
+export function selectCandidates(_query: EvidenceQuery, candidates: readonly EvidenceCandidate[]): readonly EvidenceCandidate[] {
+  return select(Array.from(groupById(candidates), ({ hit, best }) => score(hit, best)));
+}
+
+export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidate[]): RankedEvidence {
+  const { limit = 8 } = query;
+  if (!Number.isInteger(limit) || limit < 1) throw new RangeError('INVALID_REQUEST');
+  const eligible = [];
+  let rejected = 0;
+  // Channel fragments of one ID can corroborate each other. A rejected ID
+  // must not suppress an eligible copy or overlapping span.
+  for (const { hit, best } of groupById(candidates)) {
+    const item = score(hit, best);
+    const support = classify(query, item.hit);
+    if (support) eligible.push({ ...item, hit: { ...item.hit, support } });
+    else rejected++;
+  }
+  const hits = select(eligible).slice(0, Math.min(20, limit));
+  const support = hits.some(hit => hit.support === 'direct') ? 'direct' : hits.length ? 'related' : 'none';
+  return {
+    hits, support, rejected, queryPolicyVersion: 2,
+    warning: support === 'related' ? 'PARTIAL_EVIDENCE' : null,
+    gaps: support === 'related' ? nameGaps(query.text, hits) : [],
+  };
 }

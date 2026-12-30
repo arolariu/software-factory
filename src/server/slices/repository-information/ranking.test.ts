@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { selectCandidates } from './ranking.js';
+import { rank, selectCandidates } from './ranking.js';
 import type { EvidenceCandidate, EvidenceQuery } from './types.js';
 
 function candidate(id: string, overrides: Partial<EvidenceCandidate> = {}): EvidenceCandidate {
@@ -10,6 +10,91 @@ function candidate(id: string, overrides: Partial<EvidenceCandidate> = {}): Evid
     ...overrides,
   };
 }
+
+describe('rank', () => {
+  it('does not treat a requested relationship as proof', () => {
+    const importer = candidate('a', {
+      title: 'Port.importBox', signature: 'Port.importBox(crate: Crate)', nameMatch: 'literal',
+    });
+    for (const text of [
+      'Port.importBox calls scan', 'scan calls Port.importBox', 'Add Acme to Port.importBox',
+      'Est-ce que Port.importBox accepte ce colis ?', '使用 Port.importBox 可以发货吗？',
+      `${'📦配送 depuis le quai '.repeat(200)}Port.importBox`,
+    ]) {
+      const result = rank({ text }, [importer]);
+      expect(result.support).toBe('related');
+      expect(result.warning).toBe('PARTIAL_EVIDENCE');
+      expect(result.gaps).toEqual([]);
+    }
+    const expanded = { ...importer, nameMatch: null, expandedNameMatch: 'literal' as const };
+    const related = rank({ text: 'Unpack', expanded: ['Port.importBox'] }, [expanded]);
+    expect(related.support).toBe('related');
+    expect(related.warning).toBe('PARTIAL_EVIDENCE');
+    expect(rank({ text: 'port.importbox' }, [{ ...importer, nameMatch: 'folded' }]).support).not.toBe('direct');
+    expect(rank({ text: '`importBox`' }, [{ ...importer, nameMatch: 'suffix' }]).support).not.toBe('direct');
+  });
+
+  it('keeps per-hit support and reports only provable original name gaps', () => {
+    const target = candidate('s', { title: 'go', signature: 'go(value: Label)', nameMatch: 'literal' });
+    const other = candidate('t', { title: 'goHome', signature: 'goHome()' });
+    const direct = rank({ text: 'go' }, [other, target]);
+    expect(direct.hits.map(hit => [hit.id, hit.support])).toEqual([['s', 'direct'], ['t', 'related']]);
+    expect(direct).toMatchObject({ support: 'direct', warning: null, gaps: [], rejected: 0, queryPolicyVersion: 2 });
+    const text = '📄 `go` + `Label` → `Home`';
+    const start = text.indexOf('Home');
+    expect(rank({ text }, [target, other]).gaps).toEqual([{ start, end: start + 4 }]);
+    expect(rank({ text }, [target, candidate('u', { kind: 'section' })]).gaps).toEqual([]);
+    expect(rank({ text }, [candidate('u')]).gaps).toEqual([]);
+  });
+
+  it('does not claim absence for a visible qualified member or ambiguous quoting', () => {
+    const member = candidate('s', { title: 'App.Draw.paint', signature: 'App.Draw.paint()', nameMatch: 'suffix' });
+    const text = 'Use `Draw.paint` and `paint` with ``uncertain`` or a "two word" title';
+    expect(rank({ text }, [member]).gaps).toEqual([]);
+    const other = '`Print.paint`';
+    expect(rank({ text: other }, [{ ...member, nameMatch: null }]).gaps).toEqual([{ start: 1, end: 12 }]);
+  });
+
+  it('abstains before dropping duplicates, overlaps or hits beyond the limit', () => {
+    const weak = candidate('a', { observations: [{ channel: 'semantic', rank: 1, score: 0.12 }] });
+    const unrelated = rank({ text: '轮胎' }, [weak]);
+    expect(unrelated.hits).toHaveLength(0);
+    expect(unrelated).toMatchObject({ support: 'none', warning: null, gaps: [], rejected: 1 });
+    const useful = candidate('b', { duplicateKey: weak.duplicateKey, path: weak.path,
+      observations: [{ channel: 'semantic', rank: 2, score: 0.84 }] });
+    const result = rank({ text: '轮胎', limit: 1 }, [weak, useful]);
+    expect(result.hits.map(hit => hit.id)).toEqual(['b']);
+    expect(result.rejected).toBe(1);
+  });
+
+  it('checks the requested limit even on empty input and bounds useful results', () => {
+    const input = Array.from({ length: 24 }, (_, i) => candidate(String(i)));
+    for (const limit of [0, -1, 1.5, NaN, Infinity]) expect(() => rank({ text: 'a', limit }, [])).toThrow();
+    expect(rank({ text: 'a' }, input).hits).toHaveLength(8);
+    expect(rank({ text: 'a', limit: 100 }, input).hits).toHaveLength(20);
+    expect(rank({ text: '  ' }, input).hits).toHaveLength(0);
+  });
+
+  it('classifies merged observations once and retains provenance through selection', () => {
+    const query = { text: 'schedule a pickup' };
+    const lexical = candidate('u', {
+      lexical: { documents: 16, length: 6, terms: [
+        { term: 'pickup', frequency: 1, original: true, expanded: false, documents: 1 },
+      ] },
+      observations: [{ channel: 'lexical', rank: 1, score: 1 }],
+    });
+    const semantic = { ...lexical, observations: [{ channel: 'semantic' as const, rank: 1, score: 0.68 }] };
+    const graph = { ...lexical, observations: [{ channel: 'graph' as const, rank: 1, score: 1, originId: 'z' }] };
+    const input = [graph, semantic, lexical, lexical];
+    const before = structuredClone(input);
+    const result = rank(query, input);
+    expect(result.support).toBe('related');
+    expect(result.hits[0]!.observations).toHaveLength(3);
+    expect(result.rejected).toBe(0);
+    expect(rank(query, input.toReversed())).toEqual(result);
+    expect(input).toEqual(before);
+  });
+});
 
 describe('selectCandidates', () => {
   it('prefers whole literal names and preserves overloads under ties', () => {
