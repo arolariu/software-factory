@@ -1,6 +1,6 @@
 import { hash, randomUUID } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
-import { statfs } from 'node:fs/promises';
+import { open, statfs } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import Value from 'typebox/value';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -11,7 +11,7 @@ import type { Pack, PackFile } from './types.js';
 
 vi.mock('node:fs/promises', async original => {
   const fs = await original<typeof import('node:fs/promises')>();
-  return { ...fs, statfs: vi.fn(fs.statfs) };
+  return { ...fs, open: vi.fn(fs.open), statfs: vi.fn(fs.statfs) };
 });
 
 const signal = new AbortController().signal;
@@ -428,6 +428,30 @@ it('checks free space before transfer and before publication', async () => {
   vi.mocked(statfs).mockResolvedValueOnce(space).mockResolvedValueOnce(full);
   await expect(store.install(await store.plan([firstPack]), signal)).rejects.toThrow('PACK_FULL');
   expect(request).toHaveBeenCalledTimes(1);
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it.each(['ENOSPC', 'EIO'])('preserves a streaming storage failure (%s) for the operation remedy', async code => {
+  const { store, root, request } = fixture();
+  const view = await store.plan([firstPack]);
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  vi.mocked(open).mockImplementationOnce(async (...args) => {
+    const handle = await fs.open(...args);
+    vi.spyOn(handle, 'writeFile').mockRejectedValueOnce(Object.assign(new Error('write failed'), { code }));
+    return handle;
+  });
+  await expect(store.install(view, signal)).rejects.toMatchObject({ code });
+  expect(request).toHaveBeenCalledOnce();
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it.each(['request', 'body'])('classifies a failed transport during %s without leaving staging', async phase => {
+  const { store, root } = fixture(async () => {
+    const failure = Object.assign(new Error('transport error'), { code: 'ECONNRESET' });
+    if (phase === 'request') throw failure;
+    return new Response(new ReadableStream({ start(controller) { controller.error(failure); } }));
+  });
+  await expect(store.install(await store.plan([firstPack]), signal)).rejects.toThrow('PACK_DOWNLOAD_FAILED');
   expect(readdirSync(root)).toEqual([]);
 });
 

@@ -134,6 +134,15 @@ function checkResponse(response: Response, file: PackFile, url: string) {
 
 export const modelHosts = Object.freeze(['huggingface.co', 'cas-bridge.xethub.hf.co', 'cdn-lfs.hf.co', 'cdn-lfs-us-1.hf.co']);
 
+async function transport<T>(signal: AbortSignal, read: () => Promise<T>) {
+  try { return await read(); }
+  catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.message === 'INVALID_PACK')) throw error;
+    throw new Error('PACK_DOWNLOAD_FAILED');
+  }
+}
+
 async function request(file: PackFile, fetcher: typeof fetch, signal: AbortSignal) {
   let url = file.url;
   for (let hop = 0; hop < 6; hop++) {
@@ -156,7 +165,7 @@ async function request(file: PackFile, fetcher: typeof fetch, signal: AbortSigna
 }
 
 async function stream(file: PackFile, fetcher: typeof fetch, signal: AbortSignal, output: FileHandle) {
-  const reader = await request(file, fetcher, signal);
+  const reader = await transport(signal, () => request(file, fetcher, signal));
   const stop = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener('abort', stop, { once: true });
   try {
@@ -164,7 +173,7 @@ async function stream(file: PackFile, fetcher: typeof fetch, signal: AbortSignal
     let received = 0;
     for (;;) {
       signal.throwIfAborted();
-      const { done, value } = await reader.read();
+      const { done, value } = await transport(signal, () => reader.read());
       signal.throwIfAborted();
       if (done) break;
       requireValid(received + value.byteLength <= file.bytes);

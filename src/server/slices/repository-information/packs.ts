@@ -100,11 +100,7 @@ function transfers(root: string, fetcher: typeof fetch) {
     if (held + file.bytes > maxPackStorageBytes) throw new Error('PACK_FULL');
     // A late waiter can outlive the initiator, but cannot extend the transfer's own deadline.
     const signal = AbortSignal.any([transfer.controller.signal, AbortSignal.timeout(240_000)]);
-    return download(root, file, fetcher, signal).catch((error: unknown) => {
-      signal.throwIfAborted();
-      if (error instanceof Error && (error.name === 'TimeoutError' || error.message === 'INVALID_PACK')) throw error;
-      throw new Error('PACK_DOWNLOAD_FAILED');
-    });
+    return download(root, file, fetcher, signal);
   }
 
   return (files: readonly PackFile[], signal: AbortSignal) => {
