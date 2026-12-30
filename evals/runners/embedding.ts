@@ -20,7 +20,7 @@ function corpus() {
   const controls = embeddingControls();
   if (fingerprint([...controls.files, ...controls.queries]) !== permanent) throw new Error('Changed permanent probes');
   const files = new Map([...controls.files, ...Object.entries(data.files).map(([path, text]) => [`cases/${path}`, text] as const)]);
-  files.set('limits.md', ' a'.repeat(520) + '\n' + Array.from({ length: 17 }, (_, i) => `# Span ${i}\n`).join(''));
+  files.set('limits.md', data.limits);
   return { files, cases: data.cases, probes: [...controls.queries] };
 }
 

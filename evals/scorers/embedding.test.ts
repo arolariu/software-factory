@@ -21,8 +21,13 @@ it('fails one bad direction even when macro recall is high', () => {
 });
 
 it('fails a changed dataset fingerprint', () => {
-  const data = freeze();
-  expect(() => verify({ ...data, cases: data.cases.slice(1) })).toThrow(/fingerprint/);
+  const { limits, ...data } = freeze();
+  expect(() => verify({ ...data, cases: data.cases.slice(1) }, limits)).toThrow(/dataset fingerprint/);
+});
+
+it('rejects a changed limits.md byte even when the ranked dataset is unchanged', () => {
+  const { limits, ...data } = freeze();
+  expect(() => verify(data, `${limits}\n`)).toThrow(/resource fixture/);
 });
 
 it('binds qualification to the original control rather than a reranked baseline', () => {

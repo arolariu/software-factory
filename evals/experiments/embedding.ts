@@ -3,15 +3,18 @@ import { readFileSync } from 'node:fs';
 import { qualification } from '../datasets/embedding-v1.js';
 
 export const dataset = '7dc8ddf3c972f5d41fe8f15a6be0a5e435f1b82ce655a0e5acc373037f5301f3';
+const limitsSha256 = 'c4bffbf4d67827ffd496b432574519da27a22c9474bf5c45ea5f6b827e16cc79';
 export const fingerprint = (value: unknown) => hash('sha256', JSON.stringify(value));
 
-export function verify(data: ReturnType<typeof qualification>) {
+export function verify(data: ReturnType<typeof qualification>, limits: string) {
   if (fingerprint(data) !== dataset) throw new Error('Changed dataset fingerprint');
-  return data;
+  if (hash('sha256', limits) !== limitsSha256) throw new Error('Changed limits.md resource fixture');
+  return { ...data, limits };
 }
 
 export function freeze() {
-  return verify(qualification());
+  const limits = ' a'.repeat(520) + '\n' + Array.from({ length: 17 }, (_, i) => `# Span ${i}\n`).join('');
+  return verify(qualification(), limits);
 }
 
 export const runtime = { tokenizer: '0.2.0', onnx: '1.30.0', batch: 16, maxTokens: 512,

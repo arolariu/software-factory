@@ -26,7 +26,9 @@ per target, nine distractors, 45 section and 36 declaration cases. Queries never
 paths. Rank by cosine over all 36 records; break ties by relative path. Score a rank
 past eight as zero, including for the sections-only reranking used for dilution. Run
 the six permanent probes against their own unchanged 13-record pool. A separate
-oversized, multi-batch file exercises token limits but does not enter either ranking.
+oversized, multi-batch file (`limits.md`) contributes to mean file encoding time
+but does not enter either ranking. Dry, smoke and full runs verify its exact bytes
+separately from the ranked dataset fingerprint.
 Repeated queries and the second connector must agree byte-for-byte; they do not
 increase the sample size.
 
