@@ -1,4 +1,6 @@
+import { setImmediate } from 'node:timers/promises';
 import SQLite from 'better-sqlite3';
+import { ApiFailure } from '../../core/http/problems.js';
 import { tokens } from './lexical.js';
 import type { IndexedFile } from './shards.js';
 import type { Corpus, EmbeddingModel, EvidenceCandidate, EvidenceQuery, EvidenceRecord } from './types.js';
@@ -6,9 +8,31 @@ import type { Corpus, EmbeddingModel, EvidenceCandidate, EvidenceQuery, Evidence
 export const maxCorpusBytes = 80 * 1024 ** 2;
 const channelSize = 64;
 const maxQueryTerms = 128;
+const batchSize = 1024;
+// BM25 recomputes corpus-wide phrase statistics on every SQLite execution.
+const lexicalBatchSize = 4096;
 
 type Observation = EvidenceCandidate['observations'][number];
 type Entry = Corpus['entries'][number];
+
+const cosine = Symbol('cosine');
+
+// Only the adapter that supplies Transformers' cos_sim can opt into its
+// batched equivalent. Other encoders keep their own pairwise function.
+export function bulkCosine(similarity: EmbeddingModel['similarity']) {
+  return Object.assign((a: Float32Array, b: Float32Array) => similarity(a, b), { [cosine]: true });
+}
+
+function dot(a: Float32Array, b: Float32Array) {
+  let sum = 0;
+  for (let i = 0, n = a.length; i < n; i++) sum += a[i]! * b[i]!;
+  return sum;
+}
+
+async function checkpoint(signal: AbortSignal) {
+  await setImmediate();
+  signal.throwIfAborted();
+}
 
 function decode(data: string, dimensions: number) {
   const bytes = Buffer.from(data, 'base64');
@@ -53,6 +77,18 @@ function postings(record: EvidenceRecord, remaining: number) {
   return words.map((term, i) => `${term} `.repeat(record.frequencies[i]!)).join('');
 }
 
+// Finish each statement before yielding. Concurrent borrowers have independent
+// keyset cursors, without retaining all matches or a busy SQLite iterator.
+function* pages<T extends { idx: number }>(size: number, read: (start: number, limit: number) => T[]) {
+  let start = 0;
+  for (;;) {
+    const rows = read(start, size);
+    yield rows;
+    if (rows.length < size) return;
+    start = rows.at(-1)!.idx + 1;
+  }
+}
+
 function searchIndex(db: SQLite.Database, entries: readonly Entry[]) {
   db.pragma('temp_store = MEMORY');
   db.pragma('page_size = 4096');
@@ -73,19 +109,24 @@ function searchIndex(db: SQLite.Database, entries: readonly Entry[]) {
       insert.run(i + 1, text);
     }
   })();
-  const named = db.prepare<[string], { idx: number }>('SELECT idx FROM names WHERE leaf = ?');
+  const named = db.prepare<[string, number, number], { idx: number }>(
+    'SELECT idx FROM names WHERE leaf = ? AND idx >= ? ORDER BY idx LIMIT ?');
   const frequency = db.prepare<[string], { doc: number }>('SELECT doc FROM vocabulary WHERE term = ?');
-  const lexical = db.prepare<[string], { idx: number; score: number }>(
-    'SELECT rowid - 1 AS idx, -bm25(postings) AS score FROM postings WHERE postings MATCH ?');
-  const pages = Number(db.pragma('page_count', { simple: true }));
+  const lexical = db.prepare<[string, number, number], { idx: number; score: number }>(
+    `SELECT rowid - 1 AS idx, -bm25(postings) AS score FROM postings
+     WHERE postings MATCH ? AND rowid >= ? ORDER BY rowid LIMIT ?`);
+  const pageCount = Number(db.pragma('page_count', { simple: true }));
   const size = Number(db.pragma('page_size', { simple: true }));
   return {
     // Includes the exact-name B-tree, FTS postings and shadow tables, with
     // extra room for page headers, native handles and prepared statements.
-    bytes: pages * (size + 256) + 64 * 1024,
-    named: (key: string) => named.iterate(key),
+    bytes: pageCount * (size + 256) + 64 * 1024,
+    named: (key: string) => pages(batchSize, (start, limit) => named.all(key, start, limit)),
     documents: (term: string) => frequency.get(word(term))?.doc ?? 0,
-    lexical: (terms: readonly string[]) => lexical.iterate(terms.map(term => `"${word(term)}"`).join(' OR ')),
+    lexical(terms: readonly string[]) {
+      const expression = terms.map(term => `"${word(term)}"`).join(' OR ');
+      return pages(lexicalBatchSize, (start, limit) => lexical.all(expression, start + 1, limit));
+    },
   };
 }
 
@@ -109,6 +150,10 @@ export function prepareCorpus(files: readonly IndexedFile[], dimensions: number)
       vectors.push(vector);
     }
   }
+  // Even normalized float32 vectors need their exact double-precision
+  // magnitudes. Preserve cos_sim's summation and division order for ties.
+  let norms = Float64Array.from(vectors, vector => Math.sqrt(dot(vector, vector)));
+  bytes += 128 + norms.byteLength;
   const db = new SQLite(':memory:');
   try {
     const index = searchIndex(db, entries);
@@ -117,10 +162,12 @@ export function prepareCorpus(files: readonly IndexedFile[], dimensions: number)
       score(i, query, similarity) {
         const vector = vectors[i];
         if (!vector) throw new Error('UNVERIFIED');
-        return similarity(query, vector);
+        if (typeof similarity === 'function') return similarity(query, vector);
+        return dot(query, vector) / (similarity.queryNorm * norms[i]!);
       },
       close() {
         vectors.length = 0;
+        norms = new Float64Array();
         db.close();
       },
     };
@@ -131,11 +178,23 @@ export function prepareCorpus(files: readonly IndexedFile[], dimensions: number)
   }
 }
 
-export function exclusions(corpus: Corpus, ids?: readonly string[]): ReadonlySet<string> {
+export function checkedExclusions(ids: readonly string[] = []) {
+  if (!Array.isArray(ids) || ids.length > 256) throw new ApiFailure('INVALID_REQUEST');
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    if (typeof id !== 'string' || id.length !== 64 || !/^[0-9a-f]+$/u.test(id)) throw new ApiFailure('INVALID_REQUEST');
+  }
+  return ids;
+}
+
+export async function exclusions(corpus: Corpus, ids: readonly string[] | undefined, signal: AbortSignal): Promise<ReadonlySet<string>> {
+  const checked = checkedExclusions(ids);
   const blocked = new Set<string>();
-  if (!ids?.length) return blocked;
-  const excluded = new Set(ids);
-  for (const { record, duplicateKey } of corpus.entries) {
+  if (!checked.length) return blocked;
+  const excluded = new Set(checked);
+  for (let i = 0; i < corpus.entries.length; i++) {
+    if (i && i % batchSize === 0) await checkpoint(signal);
+    const { record, duplicateKey } = corpus.entries[i]!;
     if (excluded.has(record.id) || excluded.has(record.sourceId)) blocked.add(duplicateKey);
   }
   return blocked;
@@ -159,22 +218,26 @@ function names(text: string) {
   };
 }
 
-function lexicalTerms(corpus: Corpus, text: string, expansion: string) {
+async function lexicalTerms(corpus: Corpus, text: string, expansion: string, signal: AbortSignal) {
   const original = new Set(tokens(text));
   const expanded = new Set(tokens(expansion));
-  const terms = [...new Set([...original, ...expanded])].map(term => ({
-    term, original: original.has(term), expanded: expanded.has(term), documents: corpus.documents(term),
-  })).filter(term => term.documents);
+  const terms = [];
+  let lookups = 0;
+  for (const term of new Set([...original, ...expanded])) {
+    if (++lookups % batchSize === 0) await checkpoint(signal);
+    const documents = corpus.documents(term);
+    if (documents) terms.push({ term, original: original.has(term), expanded: expanded.has(term), documents });
+  }
   // Bound the MATCH expression, favoring original and less common query terms.
   terms.sort((a, b) => Number(b.original) - Number(a.original) || a.documents - b.documents);
   return new Map(terms.slice(0, maxQueryTerms).map(item => [item.term, item]));
 }
 
-function queryFacts(corpus: Corpus, query: EvidenceQuery) {
+async function queryFacts(corpus: Corpus, query: EvidenceQuery, signal: AbortSignal) {
   const expansion = query.expanded?.join(' ') ?? '';
   const original = names(query.text);
   const expanded = names(expansion);
-  const terms = lexicalTerms(corpus, query.text, expansion);
+  const terms = await lexicalTerms(corpus, query.text, expansion, signal);
   return {
     leaves: new Set([...original.leaves, ...expanded.leaves]),
     terms: [...terms.keys()],
@@ -197,57 +260,73 @@ function queryFacts(corpus: Corpus, query: EvidenceQuery) {
 
 function channel() {
   const best: { entry: Entry; score: number }[] = [];
+  function precedes(item: typeof best[number], entry: Entry, score: number) {
+    return item.score > score || (item.score === score && item.entry.record.id < entry.record.id);
+  }
   function offer(entry: Entry, score: number) {
     if (!Number.isFinite(score)) throw new Error('MODEL_UNAVAILABLE');
+    if (best.length === channelSize && precedes(best[channelSize - 1]!, entry, score)) return;
     let low = 0, high = best.length;
     while (low < high) {
       const mid = (low + high) >>> 1;
-      const item = best[mid]!;
-      if (item.score > score || (item.score === score && item.entry.record.id < entry.record.id)) low = mid + 1;
+      if (precedes(best[mid]!, entry, score)) low = mid + 1;
       else high = mid;
     }
-    if (low === channelSize) return;
     best.splice(low, 0, { entry, score });
     if (best.length > channelSize) best.pop();
   }
   return { offer, best };
 }
 
-function exactMatches(corpus: Corpus, facts: ReturnType<typeof queryFacts>, blocked: ReadonlySet<string>, signal: AbortSignal) {
+async function exactMatches(corpus: Corpus, facts: Awaited<ReturnType<typeof queryFacts>>, blocked: ReadonlySet<string>,
+  signal: AbortSignal) {
   const exact = channel();
   const strength = { literal: 3, folded: 2, suffix: 1 };
+  let work = 0;
   for (const key of facts.leaves) {
-    for (const { idx } of corpus.named(key)) {
-      signal.throwIfAborted();
-      const entry = corpus.entries[idx]!;
-      if (blocked.has(entry.duplicateKey)) continue;
-      const original = facts.original.match(entry.record);
-      const expanded = facts.expanded.match(entry.record);
-      if (original) exact.offer(entry, strength[original]);
-      else if (expanded) exact.offer(entry, strength[expanded] / 4);
+    for (const rows of corpus.named(key)) {
+      for (const { idx } of rows) {
+        const entry = corpus.entries[idx]!;
+        if (blocked.has(entry.duplicateKey)) continue;
+        const original = facts.original.match(entry.record);
+        const expanded = facts.expanded.match(entry.record);
+        if (original) exact.offer(entry, strength[original]);
+        else if (expanded) exact.offer(entry, strength[expanded] / 4);
+      }
+      work += rows.length + 1;
+      if (work >= batchSize) {
+        await checkpoint(signal);
+        work = 0;
+      }
     }
   }
   return exact.best;
 }
 
-export function retrieve(corpus: Corpus, query: EvidenceQuery, vector: Float32Array, similarity: EmbeddingModel['similarity'],
-  signal: AbortSignal): readonly EvidenceCandidate[] {
+export async function retrieve(corpus: Corpus, query: EvidenceQuery, vector: Float32Array, similarity: EmbeddingModel['similarity'],
+  signal: AbortSignal): Promise<readonly EvidenceCandidate[]> {
   signal.throwIfAborted();
-  const blocked = exclusions(corpus, query.excluded);
-  const facts = queryFacts(corpus, query);
-  const exact = exactMatches(corpus, facts, blocked, signal);
+  const blocked = await exclusions(corpus, query.excluded, signal);
+  const facts = await queryFacts(corpus, query, signal);
+  const exact = await exactMatches(corpus, facts, blocked, signal);
   const lexical = channel(), semantic = channel();
   if (facts.terms.length) {
-    for (const { idx, score } of corpus.lexical(facts.terms)) {
-      signal.throwIfAborted();
-      const entry = corpus.entries[idx]!;
-      if (!blocked.has(entry.duplicateKey)) lexical.offer(entry, score);
+    for (const rows of corpus.lexical(facts.terms)) {
+      for (const { idx, score } of rows) {
+        const entry = corpus.entries[idx]!;
+        if (!blocked.has(entry.duplicateKey)) lexical.offer(entry, score);
+      }
+      if (rows.length === lexicalBatchSize) await checkpoint(signal);
     }
   }
-  for (const [i, entry] of corpus.entries.entries()) {
+  const scorer = cosine in similarity ? { queryNorm: Math.sqrt(dot(vector, vector)) } : similarity;
+  for (let i = 0; i < corpus.entries.length; i++) {
+    if (i && i % batchSize === 0) await checkpoint(signal);
     signal.throwIfAborted();
-    if (!blocked.has(entry.duplicateKey)) semantic.offer(entry, corpus.score(i, vector, similarity));
+    const entry = corpus.entries[i]!;
+    if (!blocked.has(entry.duplicateKey)) semantic.offer(entry, corpus.score(i, vector, scorer));
   }
+  signal.throwIfAborted();
 
   const observations = new Map<Entry, Observation[]>();
   function collect(name: Observation['channel'], best: typeof exact) {

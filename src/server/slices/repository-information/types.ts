@@ -111,10 +111,10 @@ export interface Corpus {
     readonly duplicateKey: string;
   }[];
   readonly bytes: number;
-  named(leaf: string): Iterable<{ idx: number }>;
+  named(leaf: string): Iterable<readonly { idx: number }[]>;
   documents(term: string): number;
-  lexical(terms: readonly string[]): Iterable<{ idx: number; score: number }>;
-  score(index: number, query: Float32Array, similarity: EmbeddingModel['similarity']): number;
+  lexical(terms: readonly string[]): Iterable<readonly { idx: number; score: number }[]>;
+  score(index: number, query: Float32Array, similarity: EmbeddingModel['similarity'] | { queryNorm: number }): number;
   close(): void;
 }
 

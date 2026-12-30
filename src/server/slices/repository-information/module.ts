@@ -3,6 +3,7 @@ import { githubPublication } from './github-publication.js';
 import { githubSource } from './github-source.js';
 import { operations } from './operations.js';
 import { evidenceReader } from './reader.js';
+import { bulkCosine } from './retrieval.js';
 import { informationStore } from './store.js';
 import type { InformationDeps } from './types.js';
 
@@ -12,7 +13,7 @@ export const localEmbedding: InformationDeps['embedding'] = {
   descriptor,
   async open(signal) {
     const model = await openLocalModel(signal);
-    return { descriptor: model.descriptor, encode: model.embed, query: model.query, similarity: model.similarity,
+    return { descriptor: model.descriptor, encode: model.embed, query: model.query, similarity: bulkCosine(model.similarity),
       budget: { maxTokens: model.maxPassageTokens, countTokens: model.countPassageTokens } };
   },
   close: closeLocalModel,

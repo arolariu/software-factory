@@ -5,7 +5,7 @@ import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { snapshotCache } from './cache.js';
 import { bindingDigest } from './discovery.js';
 import { contextChange, failure, knownHead, observe, openEncoder, requireBinding, scopeOf } from './operations.js';
-import { retrieve } from './retrieval.js';
+import { checkedExclusions, retrieve } from './retrieval.js';
 import type { informationStore } from './store.js';
 import type { CandidateResult, Corpus, EvidenceQuery, InformationDeps } from './types.js';
 
@@ -46,7 +46,8 @@ function checkedQuery(query: EvidenceQuery): EvidenceQuery {
   const limit = query.limit ?? 8;
   if (query.text.length > 8192 || !Number.isInteger(limit) || limit < 1 || (query.expanded?.length ?? 0) > 32 ||
     query.expanded?.some(term => term.length > 128)) throw new ApiFailure('INVALID_REQUEST');
-  return { text: query.text, limit, expanded: query.expanded?.slice() ?? [], excluded: query.excluded?.slice() ?? [] };
+  const excluded = checkedExclusions(query.excluded);
+  return { text: query.text, limit, expanded: query.expanded?.slice() ?? [], excluded: excluded.slice() };
 }
 
 async function discover(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus, query: EvidenceQuery, signal: AbortSignal) {

@@ -24,7 +24,11 @@ export function syntheticEncoder(dimensions = 384): Awaited<ReturnType<Informati
       signal.throwIfAborted();
       return encode(text);
     },
-    similarity: (a, b) => a.reduce((sum, value, i) => sum + value * b[i]!, 0),
+    similarity(a, b) {
+      let sum = 0;
+      for (let i = 0, n = a.length; i < n; i++) sum += a[i]! * b[i]!;
+      return sum;
+    },
   };
 }
 

@@ -2,9 +2,10 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
 import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
-import { prepareCorpus, retrieve } from './retrieval.js';
+import { verifyInstalledNative } from './native-runtime.js';
+import { bulkCosine, exclusions, prepareCorpus, retrieve } from './retrieval.js';
 import { validateSnapshot } from './snapshot.js';
-import type { EvidenceCandidate, EvidenceQuery } from './types.js';
+import type { EmbeddingModel, EvidenceCandidate, EvidenceQuery } from './types.js';
 
 const signal = new AbortController().signal;
 
@@ -122,6 +123,80 @@ it('excludes IDs, sources and identical spans before every cap, with stable ID t
     .toMatchObject({ candidates: [], reason: 'NO_MATCH' });
 });
 
+it('bounds exclusions before reading or copying oversized input and accepts 256 canonical IDs', async () => {
+  const { search, state, deps } = await fixture(new Map([['guide.md', 'guide']]));
+  const { files } = validateSnapshot(state.tree);
+  const corpus = prepareCorpus(files, 384);
+  onTestFinished(corpus.close);
+  const access = vi.spyOn(deps, 'access');
+  const many = Array<string>(257);
+  Object.defineProperty(many, '0', { get() { throw new Error('read past count limit'); } });
+  const long = ['a'.repeat(65)];
+  Object.defineProperty(long, 'slice', { value() { throw new Error('copied invalid ID'); } });
+  for (const excluded of [many, long, ['g'.repeat(64)], [''], Array<string>(1)]) {
+    await expect(search({ text: 'guide', excluded })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(exclusions(corpus, excluded, signal)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  expect(access).not.toHaveBeenCalled();
+  const ids = Array.from({ length: 255 }, (_, i) => i.toString(16).padStart(64, '0'));
+  ids.push(files[0]!.records[0]!.sourceId);
+  const result = search({ text: 'guide', excluded: ids });
+  ids.pop();
+  expect(await result).toMatchObject({ candidates: [], reason: 'NO_MATCH' });
+});
+
+it('interrupts scoring from a timer while concurrent scans keep independent ordered SQLite results', async () => {
+  const code = 'function charger() {}\n'.repeat(2100);
+  const { state } = await fixture(new Map([['a.js', code], ['b.js', `\n${code}`]]), syntheticEncoder(2));
+  const { files } = validateSnapshot(state.tree);
+  const ids = files.flatMap(file => file.records.map(record => record.id)).sort();
+  const corpus = prepareCorpus(files, 2);
+  onTestFinished(corpus.close);
+  const controller = new AbortController();
+  const query = { text: 'charger' };
+  const vector = Float32Array.of(0, 1);
+  let scored = 0;
+  const interrupted = async () => {
+    await retrieve(corpus, query, vector, () => {
+      if (++scored === 1) setImmediate(() => controller.abort());
+      return 1;
+    }, controller.signal);
+  };
+  const [, first, second] = await Promise.all([
+    expect(interrupted()).rejects.toMatchObject({ name: 'AbortError' }),
+    retrieve(corpus, query, vector, () => -1, signal),
+    retrieve(corpus, { ...query, excluded: [ids[0]!] }, vector, () => -1, signal),
+  ]);
+  expect(scored).toBeLessThan(ids.length);
+  for (const name of ['exact', 'lexical', 'semantic'] as const) {
+    expect(channel(first, name).map(hit => hit.candidate.id)).toEqual(ids.slice(0, 64));
+    expect(channel(second, name).map(hit => hit.candidate.id)).toEqual(ids.slice(1, 65));
+  }
+});
+
+it('preserves unrounded Transformers cosine scores and ID ties without replacing custom similarities', async () => {
+  await verifyInstalledNative();
+  const name = '@huggingface/transformers';
+  const { cos_sim } = await import(name) as { cos_sim: EmbeddingModel['similarity'] };
+  const encoder = syntheticEncoder(3);
+  const passage = Float32Array.of(0.26726124, -0.53452248, 0.80178373);
+  const other = Float32Array.of(-0.6, 0.8, 0);
+  const vector = Float32Array.of(0.8, 0, 0.6);
+  encoder.encode = async inputs => inputs.map(text => text.includes('gamma') ? other : passage);
+  const { state } = await fixture(new Map([['a.md', 'alpha'], ['b.md', 'beta'], ['c.md', 'gamma']]), encoder);
+  const { files } = validateSnapshot(state.tree);
+  const corpus = prepareCorpus(files, 3);
+  onTestFinished(corpus.close);
+  const dense = async (similarity: EmbeddingModel['similarity']) =>
+    channel(await retrieve(corpus, { text: 'delta' }, vector, similarity, signal), 'semantic');
+  const similarity = bulkCosine(cos_sim);
+  expect(similarity(vector, passage)).toBe(cos_sim(vector, passage));
+  const scores = await dense(similarity);
+  expect(scores.map(item => item.score)).toEqual([cos_sim(vector, passage), cos_sim(vector, passage), cos_sim(vector, other)]);
+  expect(scores[0]!.candidate.id < scores[1]!.candidate.id).toBe(true);
+  expect((await dense((_a, b) => -b[0]!))[0]!.candidate.path).toBe('c.md');
+});
+
 it('validates input before encoding and distinguishes empty queries, model limits and cancelled searches', async () => {
   const { search, encoder } = await fixture(new Map([['guide.md', 'guide']]));
   const infer = vi.spyOn(encoder, 'query');
@@ -214,7 +289,7 @@ it('charges the FTS pages even when only frequency values grow and releases the 
     expect(large.bytes).toBeGreaterThan(small.bytes);
     const query = { text: 'guide' };
     const vector = await encoder.query(query.text, signal);
-    expect(channel(retrieve(small, query, vector, encoder.similarity, signal), 'lexical')).toHaveLength(64);
+    expect(channel(await retrieve(small, query, vector, encoder.similarity, signal), 'lexical')).toHaveLength(64);
   } finally {
     small.close();
     large.close();
