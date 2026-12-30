@@ -5,11 +5,12 @@ import { failure, inspectSnapshot, type observe, openEncoder } from './operation
 import { maxCorpusBytes, prepareCorpus } from './retrieval.js';
 import { EvidenceFailure, grantBytes, queryGrants } from './selection.js';
 import type { informationStore } from './store.js';
-import type { Corpus } from './types.js';
+import type { Corpus, SnapshotKey } from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>> & {
   store: ReturnType<typeof informationStore>;
-  cacheKey: string;
+  head: string;
+  adopted: boolean;
   groups: readonly string[];
   check(): void;
   verify(): Promise<void>;
@@ -55,8 +56,6 @@ async function hydrate(ctx: Context, head: string, adopted: boolean, signal: Abo
 }
 
 interface Entry {
-  id: string;
-  owner: string;
   snapshot: string;
   corpus: Corpus;
   grants: ReturnType<typeof queryGrants>;
@@ -66,7 +65,7 @@ interface Entry {
 
 // Eviction removes eligibility immediately, not the cost of a live borrower.
 function pool() {
-  const available = new Map<string, Entry>();
+  const available = new Map<SnapshotKey, Entry>();
   let count = 0;
   let used = 0;
   function dispose(entry: Entry) {
@@ -75,7 +74,7 @@ function pool() {
     used -= entry.corpus.bytes + grantBytes;
     entry.corpus.close();
   }
-  function retire(key: string, entry: Entry) {
+  function retire(key: SnapshotKey, entry: Entry) {
     available.delete(key);
     entry.grants.clear();
     entry.retired = true;
@@ -90,7 +89,7 @@ function pool() {
     }
     if (!fits()) throw new Error('CACHE_UNAVAILABLE');
   }
-  function borrow(key: string, entry: Entry) {
+  function borrow(key: SnapshotKey, entry: Entry) {
     available.delete(key);
     available.set(key, entry);
     entry.borrowers++;
@@ -106,34 +105,25 @@ function pool() {
     };
   }
   return {
-    keys(id: string) {
-      return [...available].filter(([, entry]) => entry.id === id).map(([key]) => key);
-    },
-    narrow(ctx: Context, previous: ReadonlySet<string>) {
-      for (const key of previous) {
-        const entry = available.get(key);
-        if (key !== ctx.cacheKey && entry?.owner === ctx.owner.id && entry.id === ctx.id) entry.grants.clear();
-      }
-    },
-    clear(id?: string, cacheKey?: string) {
+    keys: () => available.keys(),
+    clear(id?: string, cacheKey?: SnapshotKey) {
       for (const [key, entry] of available) {
-        if ((!id || entry.id === id) && (!cacheKey || key === cacheKey)) retire(key, entry);
+        if ((!id || key.id === id) && (!cacheKey || key === cacheKey)) retire(key, entry);
       }
     },
-    get(key: string) {
+    get(key: SnapshotKey) {
       const entry = available.get(key);
       return entry && borrow(key, entry);
     },
     makeRoom,
-    put(ctx: Context, corpus: Corpus) {
+    put(key: SnapshotKey, ctx: Context, corpus: Corpus) {
       ctx.check();
       makeRoom(corpus.bytes + grantBytes);
       // A cleared handle must not spring back to life if the same grant is restored.
       const snapshot = randomUUID();
       count++;
       used += corpus.bytes + grantBytes;
-      return borrow(ctx.cacheKey, { corpus, id: ctx.id, owner: ctx.owner.id, snapshot,
-        grants: queryGrants(), borrowers: 0, retired: false });
+      return borrow(key, { corpus, snapshot, grants: queryGrants(), borrowers: 0, retired: false });
     },
   };
 }
@@ -157,9 +147,9 @@ export function snapshotCache() {
     signal.addEventListener('abort', cancel, { once: true });
     return promise;
   }
-  async function get(ctx: Context, head: string, adopted: boolean, signal: AbortSignal, warmOnly = false) {
+  async function get(key: SnapshotKey, ctx: Context, signal: AbortSignal, warmOnly = false) {
     signal.throwIfAborted();
-    const ready = cache.get(ctx.cacheKey);
+    const ready = cache.get(key);
     if (ready) return ready;
     if (warmOnly) throw new EvidenceFailure('UNVERIFIED');
     const queued = busy;
@@ -168,13 +158,13 @@ export function snapshotCache() {
     try {
       signal.throwIfAborted();
       if (queued) await ctx.verify();
-      const existing = cache.get(ctx.cacheKey);
+      const existing = cache.get(key);
       if (existing) return existing;
       cache.makeRoom(0);
-      const corpus = await hydrate(ctx, head, adopted, signal);
+      const corpus = await hydrate(ctx, ctx.head, ctx.adopted, signal);
       try {
         await ctx.verify();
-        return cache.put(ctx, corpus);
+        return cache.put(key, ctx, corpus);
       } catch (error) {
         corpus.close();
         throw error;
@@ -188,5 +178,5 @@ export function snapshotCache() {
       } else busy = false;
     }
   }
-  return { get, clear: cache.clear, keys: cache.keys, narrow: cache.narrow };
+  return { get, clear: cache.clear, keys: cache.keys };
 }

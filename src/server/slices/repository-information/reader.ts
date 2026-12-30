@@ -11,12 +11,12 @@ import { EvidenceFailure, readSelection, selected } from './selection.js';
 import type { informationStore } from './store.js';
 import {
   SourceFailure, type CandidateResult, type Corpus, type EvidenceQuery, type EvidenceSelection, type InformationDeps,
-  type ResolvedEvidence,
+  type ResolvedEvidence, type SnapshotKey,
 } from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>>;
 type Store = ReturnType<typeof informationStore>;
-type ActiveRead = { id: string; controller: AbortController; cacheKey?: string };
+type ActiveRead = { id: string; controller: AbortController; cacheKey?: SnapshotKey };
 
 function denied(error: unknown) {
   return failure(error) === 'ACCESS_DENIED' || (error instanceof ApiFailure &&
@@ -85,8 +85,8 @@ function admission(deps: InformationDeps, store: Store, ctx: Context) {
 async function checked(deps: InformationDeps, store: Store, owner: Requester, id: string, signal: AbortSignal) {
   const observed = await observe(deps, undefined, owner, id, signal);
   const trust = admission(deps, store, observed);
-  const ctx = { ...observed, ...trust, store, check, verify };
-  const descriptor = canonicalJson(ctx.embedding.descriptor);
+  const descriptor = canonicalJson(observed.embedding.descriptor);
+  const ctx = { ...observed, ...trust, descriptor, store, check, verify };
   function check() {
     signal.throwIfAborted();
     if (descriptor !== canonicalJson(deps.embedding.descriptor)) throw new Error('INCOMPATIBLE');
@@ -109,7 +109,7 @@ async function checked(deps: InformationDeps, store: Store, owner: Requester, id
 export function evidenceReader(deps: InformationDeps, store: Store) {
   const cache = snapshotCache();
   const active = new Set<ActiveRead>();
-  function invalidate(id: string | undefined, cacheKey: string | undefined, reason: unknown) {
+  function invalidate(id: string | undefined, cacheKey: SnapshotKey | undefined, reason: unknown) {
     cache.clear(id, cacheKey);
     for (const request of active) {
       if ((!id || request.id === id) && (!cacheKey || request.cacheKey === cacheKey)) request.controller.abort(reason);
@@ -118,17 +118,17 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
   function clear(id?: string) {
     invalidate(id, undefined, id ? new ApiFailure('ACCESS_DENIED') : undefined);
   }
-  function knownKeys(id: string) {
-    const keys = new Set(cache.keys(id));
+  function knownKeys(owner: Requester, id: string) {
+    const keys = new Set(cache.keys());
     for (const read of active) {
-      if (read.id === id && read.cacheKey) keys.add(read.cacheKey);
+      if (read.cacheKey && !read.controller.signal.aborted) keys.add(read.cacheKey);
     }
-    return keys;
+    return [...keys].filter(key => key.id === id && key.owner === owner.id);
   }
   async function current(owner: Requester, id: string, signal: AbortSignal, warmOnly = false) {
-    // A rejected admission can disprove existing evidence, not a newer read
-    // that obtained its own binding while this observation was in flight.
-    const previous = knownKeys(id);
+    // Capture identities, not just digests: an old observation must not
+    // retire a new incarnation of the same binding after restoration.
+    const previous = knownKeys(owner, id);
     const request: ActiveRead = { id, controller: new AbortController() };
     active.add(request);
     signal = AbortSignal.any([signal, request.controller.signal]);
@@ -138,27 +138,26 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       borrowed?.[Symbol.dispose]();
       borrowed = undefined;
     }
-    function failed(error: unknown, priorKeys?: ReadonlySet<string>): never {
+    function failed(error: unknown): never {
       // A caller cancellation must not mask a distinct, definitive provider denial.
       if (request.controller.signal.aborted || (signal.aborted && signal.reason === error)) throw signal.reason;
       if (!(error instanceof EvidenceFailure)) {
         request.controller.abort(error);
-        if (denied(error)) clear(id);
-        else if (error instanceof Error && rejectedSnapshot(error)) {
+        if (denied(error) || (error instanceof Error && rejectedSnapshot(error))) {
           if (request.cacheKey) invalidate(id, request.cacheKey, error);
-          // An incompatible descriptor gives the failed hydration a different key.
-          if (priorKeys && (!request.cacheKey || error.message === 'INCOMPATIBLE')) {
-            for (const key of priorKeys) invalidate(id, key, error);
-          }
+          else for (const key of previous) invalidate(id, key, error);
         }
       }
       throw error;
     }
     try {
       const ctx = await checked(deps, store, owner, id, signal);
-      request.cacheKey = ctx.cacheKey;
-      cache.narrow(ctx, previous);
-      const data = await cache.get(ctx, ctx.head, ctx.adopted, signal, warmOnly);
+      for (const key of previous) {
+        if (key.digest !== ctx.cacheKey) invalidate(id, key, new Error(key.model === ctx.descriptor ? 'UNVERIFIED' : 'INCOMPATIBLE'));
+      }
+      request.cacheKey = knownKeys(owner, id).find(key => key.digest === ctx.cacheKey) ??
+        { id, owner: owner.id, digest: ctx.cacheKey, model: ctx.descriptor };
+      const data = await cache.get(request.cacheKey, ctx, signal, warmOnly);
       borrowed = data;
       ctx.check();
       return {
@@ -181,7 +180,7 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       };
     } catch (error) {
       release();
-      return failed(error, previous);
+      return failed(error);
     }
   }
   async function candidates(owner: Requester, id: string, input: EvidenceQuery, signal: AbortSignal): Promise<CandidateResult> {

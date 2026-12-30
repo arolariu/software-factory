@@ -125,6 +125,14 @@ export class SourceFailure extends Error {
   }
 }
 
+// One identity per live binding, including its cold and queued readers.
+export interface SnapshotKey {
+  id: string;
+  owner: string;
+  digest: string;
+  model: string;
+}
+
 export interface Corpus {
   readonly entries: readonly {
     readonly file: Readonly<SourceFile>;
