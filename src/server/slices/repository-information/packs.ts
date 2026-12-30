@@ -5,7 +5,7 @@ import type { PackPlanDto } from '../../../shared/slices/repository-information/
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { languagePacks } from './catalog.js';
 import { defaultRecipe, recipes } from './model-catalog.js';
-import { checkPin, discard, download, inventory, modelHosts, prepareStorage, publishBatch, verified } from './pack-download.js';
+import { checkPin, createDownload, discard, inventory, modelHosts, prepareStorage, publishBatch, verified } from './pack-download.js';
 import type { Pack, PackFile } from './types.js';
 
 interface Review {
@@ -20,6 +20,7 @@ interface Transfer {
   controller: AbortController;
   waiters: number;
   bytes: number;
+  download?: ReturnType<typeof createDownload>;
   result?: Promise<string>;
 }
 
@@ -94,13 +95,15 @@ async function inspect(packs: readonly Pack[], current: Awaited<ReturnType<typeo
 function transfers(root: string, fetcher: typeof fetch) {
   const pending = new Map<string, Transfer>();
   let active: Transfer | undefined;
-  function start(file: PackFile, transfer: Transfer) {
+  function start(transfer: Transfer) {
     let held = 0;
     for (const item of pending.values()) if (item.result) held += item.bytes;
-    if (held + file.bytes > maxPackStorageBytes) throw new Error('PACK_FULL');
+    if (held + transfer.bytes > maxPackStorageBytes) throw new Error('PACK_FULL');
+    if (transfer.download) return transfer.download;
     // A late waiter can outlive the initiator, but cannot extend the transfer's own deadline.
     const signal = AbortSignal.any([transfer.controller.signal, AbortSignal.timeout(240_000)]);
-    return download(root, file, fetcher, signal);
+    transfer.download = createDownload(root, fetcher, signal);
+    return transfer.download;
   }
 
   return (files: readonly PackFile[], signal: AbortSignal) => {
@@ -113,12 +116,29 @@ function transfers(root: string, fetcher: typeof fetch) {
       claims.set(sha256, item);
     }
     return {
-      async acquire(file: PackFile) {
+      async acquire(file: PackFile, revalidate: () => Promise<void>, check: () => void) {
         signal.throwIfAborted();
-        active = claims.get(file.sha256)!;
+        const item = claims.get(file.sha256)!;
+        const existing = item.result;
+        async function authorize<T>(send: () => Promise<T>) {
+          try {
+            signal.throwIfAborted();
+            await revalidate();
+            check();
+            signal.throwIfAborted();
+          } catch (error) {
+            // Failed authority belongs to this writer, not to the shared transfer.
+            if (!existing) delete item.result;
+            throw error;
+          }
+          return send();
+        }
+        active = item;
         try {
-          active.result ??= start(file, active);
-          return await active.result;
+          if (existing) return await authorize(() => existing);
+          const download = start(item);
+          item.result = download(file, authorize);
+          return await item.result;
         } finally { active = undefined; }
       },
       release() {
@@ -241,16 +261,19 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
         requireApproval(review, view);
         if (checked.view.digest !== review.digest) throw new Error('PACK_REVIEW_CHANGED');
         let completed = 0;
-        await publishBatch(root, { async acquire(file) {
+        async function revalidate() {
           if (beforeFile) await beforeFile(completed);
           for (const reused of checked.files) {
             const path = current.paths.get(reused.sha256);
             if (path) await verified(path, reused, bounded);
           }
-          bounded.throwIfAborted();
+        }
+        function check() {
           requireApproval(review, view);
           checkOwner?.();
-          const bytes = await files.acquire(file);
+        }
+        await publishBatch(root, { async acquire(file) {
+          const bytes = await files.acquire(file, revalidate, check);
           completed++;
           return bytes;
         } }, checked.files, current, bounded);

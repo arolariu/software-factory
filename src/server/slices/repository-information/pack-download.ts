@@ -143,29 +143,24 @@ async function transport<T>(signal: AbortSignal, read: () => Promise<T>) {
   }
 }
 
-async function request(file: PackFile, fetcher: typeof fetch, signal: AbortSignal) {
-  let url = file.url;
-  for (let hop = 0; hop < 6; hop++) {
-    signal.throwIfAborted();
-    requireValid(process.env['NODE_TLS_REJECT_UNAUTHORIZED'] !== '0');
-    const response = await fetcher(url, {
-      signal, credentials: 'omit', redirect: file.kind ? 'manual' : 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
-      headers: { 'accept-encoding': 'identity' },
-    });
-    if (!file.kind || ![301, 302, 303, 307, 308].includes(response.status)) return checkResponse(response, file, url);
-    await response.body?.cancel();
-    const location = response.headers.get('location');
-    requireValid(!response.redirected && (!response.url || response.url === url) && !!location && location.length <= 16_384);
-    const next = new URL(location!, url);
-    requireValid(next.protocol === 'https:' && !next.username && !next.password && !next.port && !next.hash &&
-      modelHosts.includes(next.hostname));
-    url = next.href;
-  }
-  throw new Error('INVALID_PACK');
+async function request(url: string, file: PackFile, fetcher: typeof fetch, signal: AbortSignal) {
+  signal.throwIfAborted();
+  requireValid(process.env['NODE_TLS_REJECT_UNAUTHORIZED'] !== '0');
+  const response = await fetcher(url, {
+    signal, credentials: 'omit', redirect: file.kind ? 'manual' : 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+    headers: { 'accept-encoding': 'identity' },
+  });
+  if (!file.kind || ![301, 302, 303, 307, 308].includes(response.status)) return checkResponse(response, file, url);
+  await response.body?.cancel();
+  const location = response.headers.get('location');
+  requireValid(!response.redirected && (!response.url || response.url === url) && !!location && location.length <= 16_384);
+  const next = new URL(location!, url);
+  requireValid(next.protocol === 'https:' && !next.username && !next.password && !next.port && !next.hash &&
+    modelHosts.includes(next.hostname));
+  return next.href;
 }
 
-async function stream(file: PackFile, fetcher: typeof fetch, signal: AbortSignal, output: FileHandle) {
-  const reader = await transport(signal, () => request(file, fetcher, signal));
+async function stream(file: PackFile, reader: ReturnType<typeof checkResponse>, signal: AbortSignal, output: FileHandle) {
   const stop = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener('abort', stop, { once: true });
   try {
@@ -188,19 +183,36 @@ async function stream(file: PackFile, fetcher: typeof fetch, signal: AbortSignal
   }
 }
 
-export async function download(root: string, file: PackFile, fetcher: typeof fetch, signal: AbortSignal) {
-  const stage = join(root, staging + randomUUID());
-  await directory(root);
-  await mkdir(stage, { mode: 0o700 });
-  try {
-    const path = join(stage, file.sha256);
-    await using output = await open(path, 'wx', 0o600);
-    await stream(file, fetcher, signal, output);
-    return path;
-  } catch (error) {
-    await discard(stage);
-    throw error;
-  }
+export function createDownload(root: string, fetcher: typeof fetch, signal: AbortSignal) {
+  // A new writer may resume a validated redirect only for the same approved source.
+  let source: string, url: string, hops = 0;
+  return async (file: PackFile, authorize: <T>(send: () => Promise<T>) => Promise<T>) => {
+    if (source !== file.url) {
+      source = url = file.url;
+      hops = 0;
+    }
+    const stage = join(root, staging + randomUUID());
+    await directory(root);
+    await mkdir(stage, { mode: 0o700 });
+    try {
+      const path = join(stage, file.sha256);
+      await using output = await open(path, 'wx', 0o600);
+      while (hops < 6) {
+        signal.throwIfAborted();
+        const response = await authorize(() => transport(signal, () => request(url, file, fetcher, signal)));
+        if (typeof response !== 'string') {
+          await stream(file, response, signal, output);
+          return path;
+        }
+        url = response;
+        hops++;
+      }
+      throw new Error('INVALID_PACK');
+    } catch (error) {
+      await discard(stage);
+      throw error;
+    }
+  };
 }
 
 async function space(root: string, occupied: number, extra: number) {

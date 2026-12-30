@@ -392,7 +392,7 @@ Restoring the earlier value does not restore consent.
 The browser sends the plan's `digest` as `planDigest` on the operation, never
 a file, URL or version. A missing digest cannot authorize a transfer. Changed
 requirements need a new decision. The server rechecks authority and both tips
-before requesting each file and after installation. A verified file can
+before each request, including a model redirect, and after installation. A verified file can
 serve another repository, but its download approval cannot.
 
 The [build](../../scripts/build-artifacts.mjs) copies just the generic parser

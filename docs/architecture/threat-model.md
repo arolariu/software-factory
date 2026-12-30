@@ -300,10 +300,13 @@ minutes. No browser field supplies a path or URL. The operation rechecks the
 live binding before requests, after download and before publication. Logout
 or a changed binding cannot authorize further requests or publication.
 The store rechecks each caller's review and current files when its turn
-starts. Before each transfer it verifies reused files again and then checks
-that the owner's session, scope, receipt and review remain valid. Overlapping plans
+starts. After opening the staging file and before each request, including
+redirects, it verifies reused files again and checks that the owner's session,
+scope, receipt and review remain valid. Overlapping plans
 can share a transfer by pinned digest, never another caller's approval. A caller's
 cancellation or timeout stops a download only when no other caller needs it.
+A new writer can continue a redirect only for the same approved source and
+within the original transfer deadline.
 
 [Downloads](../../src/server/slices/repository-information/pack-download.ts)
 use only the exact HTTPS paths in [ADR 0046](../adr/0046-verify-release-pinned-index-packs.md),

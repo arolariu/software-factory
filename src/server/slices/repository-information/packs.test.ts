@@ -32,6 +32,77 @@ const graph = { ...shared, source: model, license: 'MIT', name: 'onnx/model.onnx
   url: `https://huggingface.co/${model}/resolve/${revision}/onnx/model.onnx`, kind: 'model' } as const;
 const modelPack = { ...firstPack, files: [graph] };
 
+it.each(['expiry', 'revocation'])('stops before the initial request on %s during stage open', async change => {
+  const { store, root, request } = fixture();
+  const view = await store.plan([firstPack]);
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  let revoked = false;
+  vi.mocked(open).mockImplementationOnce(async (...args) => {
+    const handle = await fs.open(...args);
+    if (change === 'expiry') clock.mockReturnValue(Date.now() + 300_001);
+    else revoked = true;
+    return handle;
+  });
+  const work = store.install(view, signal, undefined, () => {
+    if (revoked) throw new Error('ACCESS_DENIED');
+  });
+  await expect(work).rejects.toThrow(change === 'expiry' ? 'PACK_REVIEW_CHANGED' : 'ACCESS_DENIED');
+  expect(request).not.toHaveBeenCalled();
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it.each(['expiry', 'binding', 'source'] as const)('refuses a redirect after a change in %s', async change => {
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  let moved = false;
+  const { root, request } = fixture(async url => {
+    if (url !== graph.url) return new Response('abc');
+    moved = true;
+    if (change === 'expiry') clock.mockReturnValue(Date.now() + 300_001);
+    return Response.redirect('https://cdn-lfs.hf.co/model');
+  });
+  const store = packStore(root, request, [modelPack]);
+  const work = store.install(await store.plan([modelPack]), signal, async () => {
+    if (moved && change === 'source') throw new Error('SOURCE_CHANGED');
+  }, () => {
+    if (moved && change === 'binding') throw new Error('ACCESS_DENIED');
+  });
+  await expect(work).rejects.toThrow({ expiry: 'PACK_REVIEW_CHANGED', binding: 'ACCESS_DENIED', source: 'SOURCE_CHANGED' }[change]);
+  expect(request).toHaveBeenCalledOnce();
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it.each(['cancelled', 'revoked', 'different source'])('rechecks a second waiter before continuing a redirect (%s)', async change => {
+  const started = Promise.withResolvers<void>(), reply = Promise.withResolvers<Response>();
+  const cdn = 'https://cdn-lfs.hf.co/model';
+  const source = 'fixture/alternative';
+  const other = { ...graph, source, url: graph.url.replace(model, source) };
+  const alternate = { ...modelPack, id: 'alternate', files: [other] };
+  let revoked = false, authorized = false;
+  const { root, request } = fixture(async url => {
+    if (url === graph.url) { started.resolve(); return reply.promise; }
+    return new Response(authorized ? 'abc' : 'bad');
+  });
+  const store = packStore(root, request, [modelPack, alternate]);
+  const controller = new AbortController();
+  const first = store.install(await store.plan([modelPack]), controller.signal, undefined, () => {
+    if (revoked) throw new Error('ACCESS_DENIED');
+  });
+  await started.promise;
+  const view = await store.plan([change === 'different source' ? alternate : modelPack]);
+  const second = store.install(view, signal, async () => { authorized = true; });
+  const results = Promise.allSettled([first, second]);
+  if (change === 'cancelled') controller.abort();
+  else revoked = true;
+  reply.resolve(Response.redirect(cdn));
+  expect(await results).toEqual([
+    { status: 'rejected', reason: change === 'cancelled' ? controller.signal.reason : new Error('ACCESS_DENIED') },
+    { status: 'fulfilled', value: undefined },
+  ]);
+  expect(request.mock.calls.map(([url]) => url)).toEqual([graph.url, change === 'different source' ? other.url : cdn]);
+  expect((await store.plan([modelPack])).missingBytes).toBe(0);
+});
+
 it('streams an approved graph privately through manual HTTPS redirects and seeds its exact nested layout', async () => {
   const cdn = 'https://cas-bridge.xethub.hf.co/xet-bridge-us/fixture?opaque=1';
   let stream!: ReadableStreamDefaultController<Uint8Array>;
