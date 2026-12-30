@@ -119,7 +119,9 @@ it('measures v3 abstention misses separately from false proof and partial import
   for (const group of ['negatives', 'unrelated'] as const) {
     const results = [];
     for (const text of controls[group]) results.push(await search(text));
-    reportNoHits(group, results);
+    const misses = reportNoHits(group, results);
+    // Keep the four successful abstentions as a floor, not a target.
+    if (group === 'negatives') expect(misses).toBeLessThanOrEqual(1);
     for (const result of results) {
       expectNoFalseProof(result);
       expect(result.gaps).toHaveLength(0);
@@ -189,6 +191,7 @@ it('keeps v3 action and noise targets distinct from unsupported claims', async (
   const result = await symbols(declarations.text);
   const cancellation = reportTargets('cancellation', declarations.titles, result.hits.map(hit => hit.title));
   expect(cancellation.missing).toBe(0);
+  expect(cancellation.extra).toBeLessThanOrEqual(1);
   expect(result.support).toBe('related');
 });
 
@@ -203,7 +206,8 @@ it('never derives support or gaps from excluded copies of a v3 passage', async (
   const isCopy = (hit: EvidenceCandidate) => material(files, hit).trimEnd() === body;
   expect(all.hits.some(isCopy)).toBe(true);
   const partial = await search(text, { excluded: [copied.sourceId] });
-  reportTargets('one exclusion', [remainingPath], partial.hits.map(hit => hit.path));
+  expect(reportTargets('one exclusion', [remainingPath], partial.hits.map(hit => hit.path)).extra).toBeLessThanOrEqual(1);
+  expect(partial.support).toBe('related');
   expect(partial.candidates.some(hit => hit.duplicateKey === copied.duplicateKey)).toBe(false);
   expect(partial.hits.some(hit => hit.duplicateKey === copied.duplicateKey)).toBe(false);
   expectNoFalseProof(partial);
@@ -213,7 +217,7 @@ it('never derives support or gaps from excluded copies of a v3 passage', async (
   const variants = new Map(all.candidates.filter(isCopy).map(hit => [hit.duplicateKey, hit.sourceId]));
   expect(variants.size).toBe(2);
   const remaining = await search(text, { excluded: [...variants.values()] });
-  reportTargets('both exclusions', [remainingPath], remaining.hits.map(hit => hit.path));
+  expect(reportTargets('both exclusions', [remainingPath], remaining.hits.map(hit => hit.path)).extra).toBe(0);
   expect(remaining.candidates.some(hit => hit.path === remainingPath)).toBe(true);
   expect(remaining.candidates.some(isCopy)).toBe(false);
   expect(remaining.hits.some(isCopy)).toBe(false);
