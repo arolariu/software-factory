@@ -780,7 +780,8 @@ describe('desktop server bundle', () => {
     .map(dirname)
     .sort();
 
-  it('bundles the desktop server without starting a second one', async () => {
+  it('bundles emitted JavaScript without generated UI types or starting a second server', async () => {
+    writeFileSync(join(root, 'tsconfig.json'), '{"extends":"./missing-generated-ui-config.json"}');
     writeFileSync(join(root, 'main.js'), "if (import.meta.main) console.log('second server');\nexport const name = 'desktop';");
     writeFileSync(join(root, 'desktop-sidecar.js'), "import { name } from './main.js';\nif (import.meta.main) console.log(name);");
     await bundleDesktopServer({ input: join(root, 'desktop-sidecar.js'), outDir, sql });

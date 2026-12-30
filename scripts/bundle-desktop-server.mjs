@@ -21,6 +21,7 @@ export async function bundleDesktopServer({ input, workers = [], outDir, sql }) 
   await using build = await rolldown({
     input: [input, ...workers],
     platform: 'node',
+    tsconfig: false, // Inputs are emitted JS; the portal's generated $app config may not exist yet.
     external: OUTSIDE,
     plugins: [{
       name: 'one-main-module',
