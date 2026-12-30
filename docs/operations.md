@@ -539,7 +539,8 @@ requires the exact original groups, including ones with only skipped files.
 
 Review expires after five minutes. If the selection, revisions, access or
 local files change, recheck and review again. **Cancel indexing** can stop
-a pending transfer; verified files stay available. **Retry review** checks
+a pending transfer even when GitHub is unavailable. It checks the signed-in
+owner and active operation locally. Verified files stay available. **Retry review** checks
 again without repeating the operation. If a download fails, check outbound
 HTTPS to the hosts below or [provision offline](#provision-language-packs-offline).
 For a busy store, wait for active transfers. For a full store, check the

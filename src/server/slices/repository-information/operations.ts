@@ -435,14 +435,17 @@ export function operations(deps: InformationDeps, store: Store) {
     return status(owner, id);
   }
   async function cancel(owner: Requester, id: string, operationId: string) {
-    const ctx = await observe(owner, id);
-    const job = active.get(ctx.key);
-    if (!job || job.operationId !== operationId || job.context.owner.id !== owner.id || job.context.id !== id ||
-      job.context.generation !== ctx.generation || !store.previous(id, ctx.generation, operationId)) {
+    const job = [...active.values()].find(job => job.context.owner.id === owner.id &&
+      job.context.id === id && job.operationId === operationId);
+    if (!job) throw new ApiFailure('ACTION_UNAVAILABLE');
+    const ctx = job.context;
+    requireBinding(deps, ctx);
+    const receipt = store.previous(id, ctx.generation, operationId);
+    if (receipt?.sequence !== job.sequence || receipt.repositoryKey !== ctx.key || receipt.state !== (job.sent ? 'sent' : 'staging')) {
       throw new ApiFailure('ACTION_UNAVAILABLE');
     }
     if (!job.sent) job.controller.abort();
-    return describe(deps, store, retry, ctx, job);
+    return { ...baseStatus(ctx, job), source: null, head: null };
   }
   function installedOnly(owner: Requester, id: string, command: InformationCommandDto, session?: string) {
     if (command.planDigest) return;
@@ -508,6 +511,9 @@ export function operations(deps: InformationDeps, store: Store) {
       if (failure(error) === 'ACCESS_DENIED') retry.clear(id);
       if (!job.sent) store.finish(job.sequence, null);
       failed = operationFailure(job, error);
+      if (job.phase === 'downloading' && failed.reason === 'CANCELLED') {
+        return { ...baseStatus(ctx), source: null, head: null, ...failed };
+      }
     } finally {
       active.delete(ctx.key);
       advance(job, 'idle');

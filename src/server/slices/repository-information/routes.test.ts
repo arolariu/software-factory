@@ -23,7 +23,7 @@ async function authenticatedRoutes(texts?: Map<string, string>) {
   const headers = { cookie: 'factory_session=one', origin, 'x-csrf-token': 'fixture' };
   const url = `/api/connections/${connectionId}/repository-information`;
   const discover = (payload: object = {}) => app.inject({ url: `${url}/discover`, method: 'POST', headers, payload });
-  return { app, headers, url, owner, connectionId, state, deps, discover, reader: (await deps.access(owner, connectionId)).reader };
+  return { app, headers, url, owner, connectionId, service, state, deps, discover, reader: (await deps.access(owner, connectionId)).reader };
 }
 
 it('does not download on listing, settings, or unconfirmed review', async () => {
@@ -295,6 +295,48 @@ it.each(['download', 'timeout', 'invalid', 'cancel', 'logout', 'reconnect', 'sou
       expect((await post('/plan', next)).json().missingBytes).toBe(0);
     }
   });
+
+it('cancels only the bound pending download without remote reads during a GitHub outage', async () => {
+  const { app, url, headers, owner, connectionId: id, service, state, deps, discover } =
+    await authenticatedRoutes(new Map([['a.ts', 'class A {}']]));
+  const root = mkdtempSync(join(tmpdir(), 'offline-cancel-'));
+  onTestFinished(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
+  const post = (path: string, payload: object) => app.inject({ url: url + path, method: 'POST', headers, payload });
+  const started = Promise.withResolvers<AbortSignal>(), resume = Promise.withResolvers<void>();
+  const access = deps.access;
+  deps.access = async (...args) => ({ ...await access(...args), host: 'github.com' });
+  deps.localGeneration = () => state.generation;
+  deps.sessionOwner = () => owner;
+  deps.packs = packStore(root, async (_, init) => {
+    started.resolve(init!.signal!);
+    await resume.promise;
+    init!.signal!.throwIfAborted();
+    return new Response('unexpected');
+  });
+  const page = (await discover()).json();
+  const selection = { discovery: page.fingerprint, selected: [0], action: 'index' };
+  const plan = (await post('/plan', selection)).json();
+  const work = post('/operations', { ...selection, planDigest: plan.digest, requestId: 'offline',
+    generation: state.generation, expectedHead: null, expectedSource: page.source }).then(reply => reply.json());
+  const signal = await Promise.race([started.promise, work.then(() => { throw new Error('Download did not start'); })]);
+  const offline = vi.spyOn(deps, 'access').mockRejectedValue(new Error('private remote failure'));
+  try {
+    await expect.soft(service.cancel({ id: 'other' }, id, 'offline')).rejects.toThrow('ACTION_UNAVAILABLE');
+    await expect.soft(service.cancel(owner, 'other', 'offline')).rejects.toThrow('ACTION_UNAVAILABLE');
+    await expect.soft(service.cancel(owner, id, 'wrong')).rejects.toThrow('ACTION_UNAVAILABLE');
+    state.generation++;
+    await expect.soft(service.cancel(owner, id, 'offline')).rejects.toThrow('ACCESS_DENIED');
+    state.generation--;
+    expect(signal.aborted).toBe(false);
+    const reply = await post('/operations/offline/cancel', {});
+    expect.soft(reply.statusCode).toBe(200);
+    expect.soft(signal.aborted).toBe(true);
+    expect(reply.json()).toMatchObject({ phase: 'downloading', source: null, head: null, counts: null, audit: null });
+  } finally { resume.resolve(); await work; }
+  expect(await work).toMatchObject({ reason: 'CANCELLED', source: null, head: null });
+  expect(offline).not.toHaveBeenCalled();
+  expect(state.writes).toBe(0);
+});
 
 it('reviews a read-only adoption separately, and never uses an earlier download approval for another choice', async () => {
   const { app, headers, url, state, deps, discover } = await authenticatedRoutes();
