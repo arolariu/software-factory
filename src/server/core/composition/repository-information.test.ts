@@ -122,7 +122,7 @@ it('retires pending reviews and staged retries on Classic disconnect', async () 
   expect(pair.classic.costs().updates).toBe(0);
 });
 
-it('binds only committed approved C# overloads on both configured connectors', async () => {
+it('distinguishes committed approved C# overloads without inferring calls on both configured connectors', async () => {
   const pair = await pairedRepositories(new Map([
     ['Api.cs', 'namespace Catalog; static class Api { public static void Run(string s) {} public static void Run(int i) {} }'],
     ['Client.cs', `using Alias = Catalog.Api;
@@ -137,11 +137,12 @@ it('binds only committed approved C# overloads on both configured connectors', a
     const result = await index(review.groups.filter(g => ['.', 'conditional'].includes(g.directory)).map(g => g.position));
     const api = result.records.find(f => f.file.path === 'Api.cs')!;
     const client = result.records.find(f => f.file.path === 'Client.cs')!;
-    expect(client.edges.filter(e => e.kind === 'call')).toMatchObject([
-      { state: 'resolved', target: api.records.at(-1)!.id }, { state: 'unsupported', target: null },
+    expect(api.records.slice(-2)).toMatchObject([
+      { signature: 'Catalog.Api.Run(s: string)' }, { signature: 'Catalog.Api.Run(i: int)' },
     ]);
+    expect(client.edges.map(e => e.kind)).toEqual(['defines', 'defines', 'defines']);
     const feature = result.records.find(f => f.file.path === 'conditional/Feature.cs')!;
-    expect(feature.edges.filter(e => e.kind === 'call')).toMatchObject([{ start: 41, end: 44, state: 'unsupported', target: null }]);
+    expect(feature.edges.map(e => e.kind)).toEqual(['defines', 'defines']);
     expect(JSON.stringify(result.records)).not.toMatch(/privatecanary|Alias\.Run|never evaluate/u);
     expect(result.individual).toBe(0);
     expect(result.blobGets).toBe(0);
@@ -150,7 +151,7 @@ it('binds only committed approved C# overloads on both configured connectors', a
   expect(snapshots[0]).toEqual(snapshots[1]);
 });
 
-it('binds only committed approved TypeScript overloads on both configured connectors', async () => {
+it('keeps committed approved TypeScript overloads and only explicit imports on both configured connectors', async () => {
   const pair = await pairedRepositories(new Map([
     ['api.ts', `export function run(n: string): string;
       export function run(n: number): number;
@@ -167,9 +168,10 @@ it('binds only committed approved TypeScript overloads on both configured connec
     const result = await index(review.groups.filter(g => g.directory === '.').map(g => g.position));
     const api = result.records.find(f => f.file.path === 'api.ts')!;
     const client = result.records.find(f => f.file.path === 'client.tsx')!;
-    expect(client.edges.filter(e => e.kind === 'call')).toMatchObject([
-      { target: null }, { state: 'resolved', target: api.records[1]!.id }, { state: 'ambiguous', target: null },
+    expect(api.records).toMatchObject([
+      { signature: 'run(n: string)' }, { signature: 'run(n: number)' }, { signature: 'run(n: string | number)' },
     ]);
+    expect(client.edges.map(e => e.kind)).toEqual(['defines', 'import']);
     expect(JSON.stringify(result.records)).not.toMatch(/privatecanary|hidden/u);
     expect(result.individual).toBe(0);
     expect(result.blobGets).toBe(0);

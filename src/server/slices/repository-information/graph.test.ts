@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { sha256Hex } from '../../core/security/digest.js';
-import { extractDeclarations } from './declarations.js';
+import { extractDeclarations } from './syntax.test-helper.js';
 import { extractDocument, referenceKeys } from './documents.js';
 import { resolveGraph } from './graph.js';
 import { profileFor } from './profile.js';
@@ -83,6 +83,7 @@ it('recognizes exact relative module paths without inferring a binding, bare pac
   const { entries } = await graph({ 'entry.ts': text, 'one/run.js': 'export function Run() {}',
     'two/run.js': 'export function Run() {}' });
   const edges = entries[0]!.edges.filter(e => e.kind === 'import');
+  expect(entries[0]!.edges.map(edge => edge.kind)).toEqual(['defines', 'import']);
   expect(edges).toMatchObject([{ source: sha256Hex('entry.ts'), target: sha256Hex('one/run.js'), state: 'resolved' }]);
   expect(Buffer.from(text).subarray(edges[0]!.start, edges[0]!.end).toString()).toBe('./one/run.js');
   expect(entries[2]!.inbound).toBe(0);

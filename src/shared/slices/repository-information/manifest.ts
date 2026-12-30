@@ -44,7 +44,8 @@ const profile = strictObject({
   identifiers: strictObject({ camel: count, pascal: count, snake: count, other: count }),
   passages: count, terms: statistic, distinct: statistic,
 });
-export const informationManifest = strictObject({
+// Frozen wire formats identify a previously verified head; they are never published or adopted.
+export const v2Manifest = strictObject({
   schemaVersion: Type.Literal(2),
   ...provenance,
   selectionDigest: Type.String({ pattern: '^[a-f0-9]{64}$' }),
@@ -57,6 +58,43 @@ export const informationManifest = strictObject({
     parserVersions: strictObject({ markdown: version, ...languages }),
     counts: strictObject({ ...coverage, skipped: count, coverage: referenceCoverage }),
     profile, shards,
+  }),
+});
+const recipeLabel = Type.String({ minLength: 1, maxLength: 256, pattern: '^[^\\s\\x00-\\x1f\\x7f]+$' });
+const structural = v2Manifest.properties.indexMetadata.properties;
+export const v3Manifest = strictObject({
+  ...v2Manifest.properties,
+  schemaVersion: Type.Literal(3),
+  indexMetadata: strictObject({
+    ...structural,
+    embedding: strictObject({
+      modelId: recipeLabel, modelRevision: recipeLabel, tokenizerVersion: recipeLabel,
+      dimensions: Type.Integer({ minimum: 1, maximum: 4096 }),
+      inputRecipe: recipeLabel, pooling: recipeLabel, normalization: recipeLabel, quantization: recipeLabel,
+      assetDigest: Type.String({ pattern: '^[a-f0-9]{64}$' }),
+    }),
+    counts: strictObject({
+      ...structural.counts.properties, vectors: strictObject({ sections: count, symbols: count }),
+    }),
+  }),
+});
+export const formatId = Type.String({ pattern: '^(?!constructor$|prototype$)[a-z][a-z0-9-]{0,31}$' });
+const digest = Type.String({ pattern: '^[a-f0-9]{64}$' });
+const packIdentity = Type.Union([
+  strictObject({ id: formatId, version, adapter: Type.Literal('markdown') }),
+  strictObject({ id: formatId, version, adapter: Type.Literal('tree-sitter'), abi: version, grammarDigest: digest, rulesDigest: digest }),
+]);
+export const informationManifest = strictObject({
+  schemaVersion: Type.Literal(4),
+  ...provenance,
+  selectionDigest: digest,
+  indexMetadata: strictObject({
+    policyVersion: version, chunkerVersion: version, graphVersion: version, lexicalVersion: version,
+    icuVersion: structural.icuVersion,
+    packs: Type.Array(packIdentity, { minItems: 1, maxItems: 64 }),
+    counts: strictObject({ ...coverage, skipped: count, coverage: referenceCoverage }),
+    profile: strictObject({ ...profile.properties, formats: Type.Record(formatId, count, { additionalProperties: false }) }),
+    shards,
   }),
 });
 export type InformationManifestDto = Static<typeof informationManifest>;
@@ -77,7 +115,9 @@ export const legacyManifest = strictObject({
   }),
 });
 
-function validManifest(value: InformationManifestDto | Static<typeof legacyManifest>) {
+type Historical = Static<typeof v2Manifest> | Static<typeof v3Manifest>;
+
+function validManifest(value: Historical | InformationManifestDto | Static<typeof legacyManifest>) {
   const { counts, shards } = value.indexMetadata;
   const date = new Date(value.lastIndexedAt);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value.lastIndexedAt.slice(0, 10) &&
@@ -89,14 +129,41 @@ function validManifest(value: InformationManifestDto | Static<typeof legacyManif
     shards.reduce((sum, entry) => sum + entry.bytes, 0) <= 64 * 1024 * 1024;
 }
 
-export function parseInformationManifest(value: unknown): InformationManifestDto {
-  if (!Value.Check(informationManifest, value) || !validManifest(value)) {
-    throw new Error('Invalid repository information manifest');
-  }
+function validStructural(value: Historical | InformationManifestDto) {
   const { references, skipped, coverage: { resolved, missing, ambiguous, unsupported, malformed } } = value.indexMetadata.counts;
-  if (references !== resolved + missing + ambiguous + unsupported || malformed > skipped) {
+  return validManifest(value) && references === resolved + missing + ambiguous + unsupported && malformed <= skipped;
+}
+
+export function parseHistoricalManifest(value: unknown, schema: 2 | 3): Historical {
+  const invalid = new Error('Invalid repository information manifest');
+  if (schema === 2) {
+    if (!Value.Check(v2Manifest, value) || !validStructural(value)) throw invalid;
+    return value;
+  }
+  if (!Value.Check(v3Manifest, value) || !validStructural(value)) throw invalid;
+  const { counts: { vectors, sections, symbols }, profile } = value.indexMetadata;
+  if (vectors.sections < sections || vectors.symbols !== symbols || vectors.sections + vectors.symbols !== profile.passages) throw invalid;
+  return value;
+}
+
+type Identity = Static<typeof packIdentity>;
+
+function matches(pack: Identity, pin: Identity | undefined) {
+  if (!pin || pack.version !== pin.version || pack.adapter !== pin.adapter) return false;
+  return pack.adapter === 'markdown' || (pin.adapter === 'tree-sitter' && pack.abi === pin.abi &&
+    pack.grammarDigest === pin.grammarDigest && pack.rulesDigest === pin.rulesDigest);
+}
+
+export function parseInformationManifest(value: unknown, catalog: readonly Identity[]): InformationManifestDto {
+  if (!Value.Check(informationManifest, value) || !validStructural(value)) {
     throw new Error('Invalid repository information manifest');
   }
+  const { packs, profile: { formats, passages }, counts } = value.indexMetadata;
+  const pins = new Map(catalog.map(pack => [pack.id, pack]));
+  if (pins.size !== catalog.length || Object.keys(formats).length !== packs.length ||
+    packs.some((pack, i) => (i > 0 && packs[i - 1]!.id >= pack.id) || !Object.hasOwn(formats, pack.id) ||
+      !matches(pack, pins.get(pack.id))) || Object.values(formats).reduce((sum, n) => sum + n, 0) !== counts.files ||
+    passages < counts.symbols + counts.sections) throw new Error('Invalid repository information manifest');
   return value;
 }
 

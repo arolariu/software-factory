@@ -8,6 +8,8 @@ import { createRegistry } from '../../slices/identity/github-hosts.js';
 import { localFixture } from '../../slices/repo-connectors/local-git/fixtures.test-helper.js';
 import { createLocalGitConnector, createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
+import { formatFor, languagePacks } from '../../slices/repository-information/catalog.js';
+import { seedFixture } from '../../slices/repository-information/syntax.test-helper.js';
 import { createConfiguredPortal } from './portal.js';
 
 const transport = vi.hoisted(() => ({
@@ -148,8 +150,12 @@ async function createPair(files: ReadonlyMap<string, string>) {
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture' }]);
   const { paths, request } = scriptedGitHub(git, () => commit);
   const repositoriesRoot = join(data, 'repositories');
+  const packsRoot = join(data, 'packs');
+  const formats = new Set([...files.keys()].map(path => formatFor(path, languagePacks)));
+  const syntax = languagePacks.filter(pack => pack.files.length && formats.has(pack.id));
+  if (syntax.length) await seedFixture(packsRoot, syntax);
   const vaultKey = randomBytes(32);
-  const open = () => createConfiguredPortal(db, { origin: 'https://factory.example', registry, localSelections, repositoriesRoot },
+  const open = () => createConfiguredPortal(db, { origin: 'https://factory.example', registry, localSelections, repositoriesRoot, packsRoot },
     openCredentialVault(join(data, 'vault.sqlite'), vaultKey), randomBytes(32), request);
   let portal = open();
   const cleanup = () => portal.close();

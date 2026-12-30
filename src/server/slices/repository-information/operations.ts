@@ -45,7 +45,7 @@ async function observe(deps: InformationDeps, retry: { clear(id: string): void }
   const head = await git.head();
   const key = sha256Hex(canonicalJson([access.host ?? 'local', pin.repositoryId]));
   const source = { ref: pin.ref, commit: pin.commit };
-  return { ...access, git, pin, head, key, source, id, owner };
+  return { ...access, git, pin, head, key, source, id, owner, packs: deps.packs };
 }
 
 function failure(error: unknown): InformationStatusDto['reason'] {
@@ -92,9 +92,9 @@ function inspectSnapshot(store: Store, ctx: Context, tree: SnapshotTree, author:
   const receipt = knownHead(store, ctx);
   const known = !!receipt;
   const { manifest, prior } = inspectTree(tree, ctx.pin, author, known);
+  if (receipt && (receipt.scopeDigest || receipt.digest) && receipt.digest !== treeDigest(tree)) throw new Error('FOREIGN_BRANCH');
   let admitted = false;
   if (prior && receipt?.scopeDigest) {
-    if (receipt.digest !== treeDigest(tree)) throw new Error('FOREIGN_BRANCH');
     const scope = scopeOf(store, ctx);
     admitted = receipt.scopeDigest === scope.digest && prior.manifest.selectionDigest === selectionDigest(scope.groups);
   }
@@ -141,7 +141,7 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
   const { previous, prior } = await previousSnapshot(store, ctx, adopted, action);
   check();
   const input: Parameters<typeof buildSnapshot>[0] = {
-    reader: ctx.reader, pin: ctx.pin, author: ctx.author, prior, inventory, now: () => new Date(),
+    reader: ctx.reader, packs: ctx.packs, pin: ctx.pin, author: ctx.author, prior, inventory, now: () => new Date(),
     progress(phase, done, total) {
       advance(job, phase);
       job.done = done;
@@ -260,8 +260,8 @@ async function describe(deps: InformationDeps, store: Store, retry: ReturnType<t
     const { lastIndexedAt, lastIndexedBy, indexMetadata } = manifest;
     status.audit = { lastIndexedAt, lastIndexedBy, source: manifest.source };
     const { files, sections, symbols, references, skipped } = indexMetadata.counts;
-    status.counts = 'coverage' in indexMetadata.counts
-      ? indexMetadata.counts : { files, sections, symbols, references, skipped };
+    status.counts = { files, sections, symbols, references, skipped,
+      ...('coverage' in indexMetadata.counts && { coverage: indexMetadata.counts.coverage }) };
     if (verify) return { ...status, reason: 'ADOPTION_REQUIRED' };
     status.state = admitted ? freshness(manifest, source) : 'stale';
     if (!ctx.writable) status.reason = 'ACCESS_DENIED';

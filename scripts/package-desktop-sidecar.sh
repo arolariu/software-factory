@@ -355,11 +355,6 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
     process.exit();
   '
 ) || fail 'The staged server needs something that the app does not ship'
-"$packaged_node" "$repo/scripts/smoke-typescript-worker.mjs" \
-  "$stage/dist/server/core/composition/typescript-worker.js" "$stage" ||
-  fail 'The staged TypeScript worker could not bind an approved call'
-"$stage/$node_executable" "$repo/scripts/smoke-csharp.mjs" "$stage/dist/server/csharp" ||
-  fail 'The staged C# compiler could not bind an approved call'
 
 if [[ $mode == stage ]]; then
   printf 'Staged %s desktop runtime in %s\n' "$target" "$stage"

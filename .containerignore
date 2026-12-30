@@ -19,16 +19,6 @@ catalog/languages/**
 scripts/**
 !scripts/verify-language-packs.mjs
 !scripts/build-artifacts.mjs
-!scripts/build-csharp.mjs
-!scripts/smoke-csharp.mjs
-!tools/
-tools/**
-!tools/csharp/
-tools/csharp/**
-!tools/csharp/Factory.Binding.csproj
-!tools/csharp/global.json
-!tools/csharp/packages.json
-!tools/csharp/Program.cs
 !scripts/bundle-desktop-server.mjs
 !scripts/desktop-targets.json
 !scripts/healthcheck.sh
@@ -45,7 +35,6 @@ scripts/licenses/**
 !scripts/run-ts-entry.mjs
 !scripts/rust-licenses.mjs
 !scripts/set-version.sh
-!scripts/smoke-typescript-worker.mjs
 !scripts/ts-loader.mjs
 !scripts/unpack-desktop-package.sh
 !scripts/update.sh

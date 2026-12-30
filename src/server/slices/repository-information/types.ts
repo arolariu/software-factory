@@ -64,23 +64,19 @@ export interface SourceReader {
   preload?(files: readonly SourceFile[], signal: AbortSignal): Promise<void>;
 }
 
-export type EvidenceRecord = IndexedFile['records'][number];
+type EvidenceRecord = IndexedFile['records'][number];
 
 export interface ExtractedFile {
   file: SourceFile;
   records: EvidenceRecord[];
   links: { kind: 'link' | 'import'; url: string; start: number; end: number }[];
   parseFailed?: boolean;
-  calls?: number;
 }
 
-export type AnalyzedFile = Pick<IndexedFile, 'file' | 'records' | 'links' | 'bindings'>;
-export interface ApprovedUnit {
-  path: string;
-  text: string;
-  targets: readonly Pick<EvidenceRecord, 'id' | 'start' | 'end'>[];
-}
-export type VerifiedReference = NonNullable<IndexedFile['bindings']>[number] & { source: string };
+export type AnalyzedFile = Pick<IndexedFile, 'file' | 'records' | 'links'>;
+export type FileFacts = Pick<AnalyzedFile, 'file' | 'links'> & {
+  records: (Extract<EvidenceRecord, { kind: 'declaration' }> | Omit<Extract<EvidenceRecord, { kind: 'section' }>, 'digest'>)[];
+};
 export interface ResolvedGraph {
   entries: Pick<IndexedFile, 'edges' | 'inbound'>[];
   coverage: Omit<InformationManifestDto['indexMetadata']['counts']['coverage'], 'malformed'>;

@@ -1,22 +1,21 @@
-import { posix } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { parseInformationManifest, type InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
-import { csharpVersion, dotnetVersion, resolveCsharp } from './csharp-resolution.js';
-import { extractDeclarations } from './declarations.js';
-import { extractDocument, referenceKeys } from './documents.js';
+import { packIdentities } from './catalog.js';
+import { extractors } from './declarations.js';
+import { referenceKeys } from './documents.js';
 import { resolveGraph } from './graph.js';
 import { bound, collectInventory, groupId, readEligible, selectionDigest, selectInventory } from './inventory.js';
-import { compilerFor, policyVersion } from './policy.js';
+import { policyVersion } from './policy.js';
 import { profileFor } from './profile.js';
 import { checkIndexBytes, countsFor, schemaText, validateSnapshot, type IndexedFile } from './shards.js';
-import { resolveTypescript, typescriptVersion } from './typescript-resolution.js';
-import type { AnalyzedFile, ApprovedUnit, BuildResult, SourceFile, SourcePin, SourceReader } from './types.js';
+import type { AnalyzedFile, BuildResult, InformationDeps, SourceFile, SourcePin, SourceReader } from './types.js';
 
 export { validateSnapshot };
 
 interface BuildInput {
   reader: SourceReader;
+  packs?: InformationDeps['packs'];
   inventory: ReturnType<typeof selectInventory>;
   pin: SourcePin;
   prior: ReturnType<typeof validateSnapshot> | null;
@@ -26,46 +25,35 @@ interface BuildInput {
 }
 
 function versions(icuVersion = process.versions['icu']) {
-  return { policyVersion, chunkerVersion: 3, lexicalVersion: 2, icuVersion, graphVersion: 4,
-    typescriptVersion, csharpVersion, dotnetVersion,
-    parserVersions: { markdown: 4, typescript: 5, tsx: 5, javascript: 1, csharp: 6, python: 2, go: 2, rust: 2, java: 2 } };
+  return { policyVersion, chunkerVersion: 3, lexicalVersion: 2, icuVersion, graphVersion: 5 };
 }
 
-export function compatible(manifest: Pick<InformationManifestDto, 'indexMetadata'>, mode: 'reuse' | 'rebuild' = 'reuse') {
-  const { counts: _counts, shards: _shards, profile: _profile, ...previous } = manifest.indexMetadata;
+export function compatible(manifest: InformationManifestDto, mode: 'reuse' | 'rebuild' = 'reuse') {
+  const { counts: _counts, shards: _shards, profile: _profile, packs: _packs, ...previous } = manifest.indexMetadata;
   const expected = versions(mode === 'rebuild' ? previous.icuVersion : undefined);
   if (mode === 'rebuild' && previous.policyVersion === 3) expected.policyVersion = 3;
   return canonicalJson(previous) === canonicalJson(expected);
 }
 
-const compilers = { typescript: resolveTypescript, csharp: resolveCsharp };
-type Jobs = Record<keyof typeof compilers, { units: ApprovedUnit[]; needed: boolean }> & {
-  incompleteCsharp: Set<string>; callingCsharp: Set<string>;
-};
+type Extractors = Awaited<ReturnType<typeof extractors>>;
 
-async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, jobs: Jobs) {
-  const text = await readEligible(input.reader, input.pin, file, signal);
+async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, adapters: Extractors) {
+  const { inventory } = input;
+  const text = await readEligible(input.reader, input.pin, file, signal, inventory.catalog);
   if (!text?.trim()) return null;
-  const markdown = /\.md$/iu.test(file.path);
-  const doc = markdown ? extractDocument(file, text) : await extractDeclarations(file, text);
+  const doc = await adapters.forPath(file.path).extract(file, text, signal);
   if (doc.parseFailed) return 'malformed';
-  const compiler = compilerFor(file.path);
-  if (compiler) {
-    jobs[compiler].needed ||= !!doc.calls;
-    if (compiler === 'csharp' && doc.calls) jobs.callingCsharp.add(posix.dirname(file.path));
-    jobs[compiler].units.push({ path: file.path, text, targets: doc.records.map(({ id, start, end }) => ({ id, start, end })) });
-  } else if (!doc.records.length && (markdown || !doc.links.length)) return null;
-  const entry: AnalyzedFile = { file, records: doc.records, links: referenceKeys(doc, input.inventory.allowed) };
-  return { entry, calls: compiler ? doc.calls ?? 0 : 0 };
+  if (!doc.records.length && !doc.links.some(link => link.kind === 'import')) return null;
+  return { file, records: doc.records, links: referenceKeys(doc, inventory.allowed, inventory.catalog) };
 }
 
 // Keep import-only files when they lead to approved records, never because of a denied path.
 function scoped(entries: AnalyzedFile[], recordBytes: number) {
   const sources = new Map<string, string[]>();
   const targets = new Set<string>();
-  for (const { file, links, records, bindings } of entries) {
+  for (const { file, links, records } of entries) {
     const id = sha256Hex(file.path);
-    if (records.length || bindings) targets.add(id);
+    if (records.length) targets.add(id);
     else for (const pathId of new Set(links.map(link => link.pathId))) {
       if (!sources.has(pathId)) sources.set(pathId, []);
       sources.get(pathId)!.push(id);
@@ -75,11 +63,10 @@ function scoped(entries: AnalyzedFile[], recordBytes: number) {
   let size = recordBytes;
   const approved: AnalyzedFile[] = [];
   for (const entry of entries) {
-    const { file, links, bindings } = entry;
+    const { file, links } = entry;
     if (!targets.has(sha256Hex(file.path))) continue;
     const retained = links.filter(link => targets.has(link.pathId));
     size += Buffer.byteLength(canonicalJson(retained));
-    if (bindings) size += Buffer.byteLength(canonicalJson(bindings));
     checkIndexBytes(size);
     approved.push({ ...entry, links: retained });
   }
@@ -103,18 +90,19 @@ function pack(input: BuildInput, approved: AnalyzedFile[], malformed: number, un
     tree.set(path, text);
     return { path, kind: 'records', bytes, digest: sha256Hex(text) };
   });
-  const indexMetadata = { ...versions(), profile: profileFor(files),
+  const { packs, catalog, groups } = input.inventory;
+  const indexMetadata = { ...versions(), packs: packIdentities(packs), profile: profileFor(files, packs),
     counts: countsFor(files, skipped, graph.coverage, malformed), shards };
   const previous = input.prior?.manifest;
-  const digest = selectionDigest(input.inventory.groups);
+  const digest = selectionDigest(groups);
   const noOp = unchanged && previous?.selectionDigest === digest && canonicalJson(indexMetadata) === canonicalJson(previous.indexMetadata);
   const manifest = noOp ? previous : parseInformationManifest({
-    schemaVersion: 2, repositoryId: input.pin.repositoryId, selectionDigest: digest,
+    schemaVersion: 4, repositoryId: input.pin.repositoryId, selectionDigest: digest,
     source: { ref: input.pin.ref, commit: input.pin.commit },
     lastIndexedAt: input.now().toISOString(), lastIndexedBy: { name: input.author }, indexMetadata,
-  });
+  }, packIdentities(catalog));
   tree.set('manifest.json', canonicalJson(manifest));
-  validateSnapshot(tree);
+  validateSnapshot(tree, catalog);
   return { kind: noOp ? 'unchanged' : 'prepared', tree, manifest };
 }
 
@@ -123,15 +111,16 @@ async function previousInputs({ pin, reader, inventory }: BuildInput, prior: Ret
   signal: AbortSignal) {
   const { source, indexMetadata: { counts } } = prior.manifest;
   const published = prior.files.map(entry => entry.file);
-  if (!counts.skipped) return { files: published, incompleteCsharp: new Set<string>() };
+  if (!counts.skipped) return published;
   if (source.commit === pin.commit) {
     if (counts.skipped !== inventory.skipped + inventory.files.length - published.length) return null;
-    return inventory;
+    return inventory.files;
   }
   try {
-    const historical = await collectInventory(reader, { ...pin, ...source }, signal);
+    const historical = await collectInventory(reader, { ...pin, ...source }, signal, inventory.catalog);
     const approved = new Set(inventory.groups);
-    return selectInventory(historical, historical.groups.filter(group => approved.has(groupId(group))).map(group => group.position));
+    const positions = historical.groups.filter(group => approved.has(groupId(group))).map(group => group.position);
+    return selectInventory(historical, positions).files;
   } catch (error) {
     signal.throwIfAborted();
     // A rewritten history can make the old revision unreachable. Rebuild only from the reviewed tip.
@@ -140,100 +129,44 @@ async function previousInputs({ pin, reader, inventory }: BuildInput, prior: Ret
   }
 }
 
-function changedCompilers(previous: Pick<BuildInput['inventory'], 'files' | 'incompleteCsharp'>,
-  inventory: BuildInput['inventory'], current: Map<string, string>) {
-  const rebind = new Set<keyof typeof compilers>();
-  for (const file of previous.files) {
-    const compiler = compilerFor(file.path);
-    if (!compiler) continue;
-    const dir = posix.dirname(file.path);
-    if (current.get(file.path) !== file.blob || (compiler === 'csharp' &&
-      previous.incompleteCsharp.has(dir) !== inventory.incompleteCsharp.has(dir))) rebind.add(compiler);
-  }
-  return rebind;
-}
-
 function compatiblePrior({ prior, pin, inventory }: BuildInput) {
   return prior && prior.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
-    compatible(prior.manifest) && prior.manifest.selectionDigest === selectionDigest(inventory.groups) ? prior : null;
+    compatible(prior.manifest) && prior.manifest.selectionDigest === selectionDigest(inventory.groups) &&
+    canonicalJson(prior.manifest.indexMetadata.packs) === canonicalJson(packIdentities(inventory.packs)) ? prior : null;
 }
 
 async function reusable(input: BuildInput, signal: AbortSignal) {
   const { inventory } = input;
   const prior = compatiblePrior(input);
-  const old = new Map<string, IndexedFile>();
-  const omitted = new Set<string>();
-  const clean = { old, omitted, rebind: new Set<keyof typeof compilers>(), malformed: 0 };
+  const clean = { old: new Map<string, IndexedFile>(), omitted: new Set<string>(), malformed: 0 };
   if (!prior) return clean;
-  const published = new Map(prior.files.map(entry => [entry.file.path, entry]));
-  // With no possible additions or compiler inputs the old shards suffice, even without source history.
-  if (inventory.files.every(file => published.has(file.path) && !compilerFor(file.path))) {
-    return { ...clean, old: published };
-  }
+  const old = new Map(prior.files.map(entry => [entry.file.path, entry]));
+  if (inventory.files.every(file => old.has(file.path))) return { ...clean, old };
   const previous = await previousInputs(input, prior, signal);
   if (!previous) return clean;
-  const paths = new Map(previous.files.map(file => [file.path, file.blob]));
+  const paths = new Map(previous.map(file => [file.path, file.blob]));
   if (prior.files.some(({ file }) => paths.get(file.path) !== file.blob)) return clean;
   const current = new Map(inventory.files.map(file => [file.path, file.blob]));
   // A former omission can become a target, or supply an intermediate export, even with no prior shard.
+  const missing = previous.filter(file => !old.has(file.path));
   if (inventory.files.some(file => !paths.has(file.path)) ||
-    previous.files.some(file => !published.has(file.path) && current.get(file.path) !== file.blob)) return clean;
-  const rebind = changedCompilers(previous, inventory, current);
-  for (const [path, entry] of published) {
-    const compiler = compilerFor(path);
-    if (!compiler || !rebind.has(compiler)) old.set(path, entry);
-  }
-  for (const file of previous.files) if (!published.has(file.path)) omitted.add(file.path);
-  return { old, omitted, rebind, malformed: prior.manifest.indexMetadata.counts.coverage.malformed };
+    missing.some(file => current.get(file.path) !== file.blob)) return clean;
+  const omitted = new Set(missing.map(file => file.path));
+  return { old, omitted, malformed: prior.manifest.indexMetadata.counts.coverage.malformed };
 }
 
-function skipOmission(path: string, plan: Awaited<ReturnType<typeof reusable>>) {
-  if (!plan.omitted.has(path)) return false;
-  // Re-screen unpublished units only for a compiler rebuilding its complete program.
-  const compiler = compilerFor(path);
-  return !compiler || !plan.rebind.has(compiler);
+function reuse({ file, records, links }: IndexedFile, selected: Set<string>) {
+  return { file, records, links: links.filter(link => selected.has(link.pathId)) };
 }
 
-function reuse({ file, records, links, bindings }: IndexedFile, selected: Set<string>) {
-  return { entry: { file, records, links: links.filter(link => selected.has(link.pathId)), ...(bindings && { bindings }) },
-    calls: bindings?.length ?? 0 };
-}
-
-async function bind(entries: AnalyzedFile[], jobs: Jobs, signal: AbortSignal) {
-  if (!jobs.typescript.needed && !jobs.csharp.needed) return;
-  const bySource = new Map(entries.map(entry => [sha256Hex(entry.file.path), entry]));
-  let total = entries.reduce((sum, entry) => sum + entry.links.length + (entry.bindings?.length ?? 0), 0);
-  for (const language of ['typescript', 'csharp'] as const) {
-    if (!jobs[language].needed) continue;
-    let { units } = jobs[language];
-    // A rejected file might supply an overload or a global alias. Retain call sites but no targets.
-    if (language === 'csharp') {
-      units = units.filter(unit => jobs.callingCsharp.has(posix.dirname(unit.path)));
-      for (const unit of units) if (jobs.incompleteCsharp.has(posix.dirname(unit.path))) unit.targets = [];
-    }
-    for (const { source, ...binding } of await compilers[language](units, signal)) {
-      const entry = bySource.get(source);
-      if (!entry) throw new Error('Invalid binding source');
-      const bindings = entry.bindings ??= [];
-      bound('References', 'items', ++total, 262_144);
-      bound('References', 'items', entry.links.length + bindings.length + 1, 4096);
-      bindings.push(binding);
-    }
-  }
-}
-
-export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Promise<BuildResult> {
+async function assemble(input: BuildInput, signal: AbortSignal, adapters: Extractors) {
   const { reader, pin, prior, progress, inventory } = input;
-  progress?.('reading', 0, 0);
-  signal.throwIfAborted();
   const reusePlan = await reusable(input, signal);
   const { old, omitted } = reusePlan;
   const selectedPathIds = new Set(old.size ? inventory.files.map(file => sha256Hex(file.path)) : []);
-  const pending = inventory.files.filter(file => !skipOmission(file.path, reusePlan) && old.get(file.path)?.file.blob !== file.blob);
+  const pending = inventory.files.filter(file => !omitted.has(file.path) && old.get(file.path)?.file.blob !== file.blob);
   if (pending.length) await reader.preload?.(pending, signal);
   const entries: AnalyzedFile[] = [];
-  const jobs: Jobs = { typescript: { units: [], needed: false }, csharp: { units: [], needed: false },
-    incompleteCsharp: new Set(inventory.incompleteCsharp), callingCsharp: new Set() };
   let malformed = reusePlan.malformed;
   let recordBytes = 0;
   let references = 0;
@@ -247,19 +180,16 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
     signal.throwIfAborted();
     const existing = old.get(file.path);
     progress?.('extracting', index, inventory.files.length);
-    if (skipOmission(file.path, reusePlan)) continue;
-    const result = existing?.file.blob === file.blob
-      ? reuse(existing, selectedPathIds) : await extract(input, file, signal, jobs);
-    if (!result || result === 'malformed') {
-      if (file.path.endsWith('.cs')) jobs.incompleteCsharp.add(posix.dirname(file.path));
-      // The prior aggregate already includes every unchanged malformed omission.
-      if (result && !omitted.has(file.path)) malformed++;
+    if (omitted.has(file.path)) continue;
+    const entry = existing?.file.blob === file.blob
+      ? reuse(existing, selectedPathIds) : await extract(input, file, signal, adapters);
+    if (!entry || entry === 'malformed') {
+      if (entry) malformed++;
       continue;
     }
     // Bound pending links now, but charge publication bytes only after pruning skipped destinations.
-    const { entry } = result;
-    references += entry.links.length + result.calls;
-    bound('References', 'items', entry.links.length + result.calls, 4096);
+    references += entry.links.length;
+    bound('References', 'items', entry.links.length, 4096);
     bound('References', 'items', references, 262_144);
     if (entry.records.length) {
       recordBytes += Buffer.byteLength(canonicalJson(entry.records));
@@ -267,9 +197,19 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
     }
     entries.push(entry);
   }
-  await bind(entries, jobs, signal);
   signal.throwIfAborted();
   const unchanged = prior?.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
     prior.manifest.source.commit === pin.commit;
   return pack(input, scoped(entries, recordBytes), malformed, unchanged);
+}
+
+export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Promise<BuildResult> {
+  input.progress?.('reading', 0, 0);
+  signal.throwIfAborted();
+  const adapters = await extractors(input.inventory.packs, input.packs, signal);
+  try {
+    return await assemble(input, signal, adapters);
+  } finally {
+    adapters.release();
+  }
 }

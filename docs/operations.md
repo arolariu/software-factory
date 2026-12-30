@@ -54,8 +54,6 @@ status. The server sends the HTML shell only for page navigations.
 ## Linux container
 
 The [Containerfile](../Containerfile) builds the portal and server.
-Its separate pinned SDK stage builds the self-contained Linux x64 C# compiler.
-The final image includes the compiler and notices but no SDK or package feed.
 The image build runs the full server and shared suite with two test workers
 to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
@@ -224,12 +222,11 @@ the staged product and `npm run desktop:package` to build the current host's
 package under `src-tauri/target/desktop-package`. To specify the target and a new
 output directory, use `npm run desktop:package -- <target> <output>`.
 Staging the Node sidecar alone (`bash scripts/package-desktop-sidecar.sh --stage`)
-does not require Rust. Staging and packaging require `curl` and the
-[pinned .NET SDK](../tools/csharp/global.json), not a system runtime on the
-installed machine. The native smoke tests, development shell and package
+does not require Rust. Staging and packaging require `curl`.
+The native smoke tests, development shell and package
 build still require the pinned Rust toolchain.
 Desktop CI and the release workflow [unpack the finished distribution](../scripts/unpack-desktop-package.sh)
-and run the offline C# binding check using its own Node and compiler.
+and check that its own Node runtime starts.
 What the [packager](../scripts/package-desktop-sidecar.sh) makes names no publisher, so
 treat it as a test build.
 
@@ -544,7 +541,7 @@ and ordinary issue drafting never publish an index. To stop using it,
 stop indexing; no branch deletion or schema downgrade is needed. This release
 does not change Create New Issue.
 
-The [source policy](../src/server/slices/repository-information/policy.ts)
+The [format catalog](../src/server/slices/repository-information/catalog.ts)
 recognizes Markdown (`.md`), TypeScript (`.ts`), TSX (`.tsx`), C# (`.cs`),
 JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), Python (`.py`), Go (`.go`),
 Rust (`.rs`) and Java (`.java`) in any eligible folder.
@@ -555,18 +552,16 @@ exclusions and sensitive names remain excluded regardless of negations.
 Unsupported and excluded entries contribute to the
 skipped count, not to the choices. Text and secret checks run after selection.
 A skipped file is not evidence. The parser does not execute
-the project. The bundled Tree-sitter grammars parse declarations locally.
-Structural indexing needs no model. Markdown sections longer than 4,096
+the project. Code requires [verified language packs](adr/0046-verify-release-pinned-index-packs.md)
+in this factory's store. The portal cannot install missing packs yet. Markdown
+needs no pack download, and structural indexing needs no model.
+Markdown sections longer than 4,096
 UTF-8 bytes are split into exact byte ranges and counted as one section.
-The index reports links separately from declarations. It checks TypeScript
-and TSX functions and [C# method calls](architecture/README.md#c-call-binding)
-against selected files without loading your project settings or dependencies.
-C# checks stay within each approved folder; incomplete groups and dynamic
-calls do not produce a destination. **Resolved** means one verified
-destination, **missing** means no known destination, **ambiguous** means the
-checker could not establish a unique match, and **unsupported** includes
-runtime calls and calls inside inactive C# branches. The C# `nameof` operator
-is not a call. Only resolved links select a target. Malformed code files count as skipped.
+The index reports explicit links and supported relative imports separately
+from declarations. It does not resolve calls. **Resolved** means one verified
+destination, **missing** means no known destination and **ambiguous** means
+more than one match, such as two overloads with the same name. Only resolved
+links select a target. Malformed code files count as skipped.
 See [what each parser recognizes](architecture/README.md#structural-index-capabilities).
 
 Review skips source files larger than 512 KiB (524,288 bytes) without
@@ -580,12 +575,11 @@ groups covering at most 5,000 files (64 MiB total). Classic Git and cached GitHu
 them. The source listing can occupy up to 320,000,000 bytes, including
 paths and Git metadata.
 During extraction the factory allows up to 262,144 references across the
-whole build, including TypeScript and C# calls and links to selected files later
-skipped. Each compiler has a two-minute deadline. Cancelling a check or
+whole build, including links to selected files later skipped. Cancelling a check or
 exceeding its limits stops indexing without publishing partial results.
 The index can hold 4,096 shards, each with up to 4,096 records, 4,096
 references and at most 4 MiB. A record holds up to 512 distinct lexical terms.
-The complete version 2 index, including its schema and manifest, must
+The complete version 4 index, including its schema and manifest, must
 fit in 64 MiB of UTF-8 JSON. The factory checks the sizes of an existing
 index before reading its blobs. If these limits are exceeded, Settings shows
 the measured count or byte size and the limit, without naming a source file.
@@ -618,7 +612,7 @@ object store and an isolated index, never the checkout or an upstream.
   command; inspect the branch history before taking recovery action. After
   reconnecting, recheck can settle the previous connection's receipt, but
   the new connection still needs to verify and adopt that head.
-- **Verify and adopt** checks an existing version 2 snapshot against its pinned
+- **Verify and adopt** checks an existing version 4 snapshot against its pinned
   source without writing to Git. This also works with read-only access after
   an upgrade or a change that invalidated local approval. Review the displayed
   author, timestamp and head, then choose exactly the groups used to publish
@@ -631,7 +625,7 @@ object store and an isolated index, never the checkout or an upstream.
 - A locally verified index appears **Out of date** after a change to ICU
   word segmentation or an upgrade from case-insensitive ignore matching.
   Review your groups again after the ignore policy changes; previous approvals
-  do not carry over. The same rebuild applies to a locally verified version 1 index.
+  do not carry over. The same rebuild applies to locally verified version 1–3 indexes.
   Choose **Re-index repository** to rebuild from committed files. An unfamiliar
   index in these cases cannot be adopted. Rebuild it on the original installation
   first. For a newer format, update the factory instead of downgrading the branch.

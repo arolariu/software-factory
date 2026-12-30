@@ -4,7 +4,7 @@ date: 2026-11-28
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0032", "0045"]
+amended_by: ["0032"]
 ---
 
 # Backend: one Node.js process running a Fastify modular monolith
@@ -109,5 +109,3 @@ The decision covers:
     stops it afterwards ([turn runner](../../src/server/slices/runs/runtimes/factory-managed/sessions/turn-runner.ts)).
     The development trials are gone.
   - The server also starts `git`.
-- 2026-12-29: Proposed [ADR 0045](0045-bind-csharp-calls-with-a-bundled-compiler.md)
-  adds a server-supervised offline compiler child for C# repository indexing.

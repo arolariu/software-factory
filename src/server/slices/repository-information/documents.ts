@@ -7,6 +7,7 @@ import parse from 'remark-parse';
 import { unified } from 'unified';
 import { visit } from 'unist-util-visit';
 import { sha256Hex } from '../../core/security/digest.js';
+import { formatFor, languagePacks } from './catalog.js';
 import { bound } from './inventory.js';
 import { byteOffsets, evidenceIds, lexical, proseTerms } from './lexical.js';
 import type { AnalyzedFile, ExtractedFile, SourceFile } from './types.js';
@@ -69,6 +70,10 @@ function sections(tree: DocumentTree, path: string, at: (offset: number) => numb
   return starts;
 }
 
+export function sectionDigest(text: string) {
+  return sha256Hex(text.trimEnd());
+}
+
 export function extractDocument(file: SourceFile, text: string): ExtractedFile {
   const bom = text.startsWith('\uFEFF') ? 1 : 0;
   const input = text.slice(bom);
@@ -88,7 +93,8 @@ export function extractDocument(file: SourceFile, text: string): ExtractedFile {
       while (end < stop && (bytes[end]! & 0xc0) === 0x80) end--;
       const terms = proseTerms(searchable.subarray(start, end).toString());
       const ids = evidenceIds(file.path, key, file.blob, start, end);
-      result.records.push({ ...ids, title, anchorId, kind: 'section', start, end, ...lexical(terms) });
+      const digest = sectionDigest(bytes.subarray(start, end).toString());
+      result.records.push({ ...ids, title, anchorId, digest, kind: 'section', start, end, ...lexical(terms) });
       bound('Section records', 'items', result.records.length, 4096);
       start = end;
     }
@@ -96,7 +102,7 @@ export function extractDocument(file: SourceFile, text: string): ExtractedFile {
   return result;
 }
 
-export function referenceKeys({ file, links }: ExtractedFile, allowed: (path: string) => boolean): AnalyzedFile['links'] {
+export function referenceKeys({ file, links }: ExtractedFile, allowed: (path: string) => boolean, catalog = languagePacks): AnalyzedFile['links'] {
   return links.flatMap(({ url, ...origin }) => {
     const [relative, anchor, extra] = url.split('#');
     if (extra !== undefined) return [];
@@ -106,7 +112,9 @@ export function referenceKeys({ file, links }: ExtractedFile, allowed: (path: st
       const path = decoded ? posix.join(posix.dirname(file.path), decoded) : file.path;
       if (!allowed(path)) return [];
       const name = anchor ? decodeURIComponent(anchor) : '';
-      const anchorId = name ? sha256Hex(/\.md$/iu.test(path) ? name.toLowerCase() : name) : null;
+      const format = formatFor(path, catalog);
+      const document = catalog.some(pack => pack.id === format && pack.adapter === 'markdown');
+      const anchorId = name ? sha256Hex(document ? name.toLowerCase() : name) : null;
       return [{ ...origin, pathId: sha256Hex(path), anchorId }];
     } catch (error) {
       if (error instanceof URIError) return [];

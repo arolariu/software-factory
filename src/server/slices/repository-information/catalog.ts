@@ -1,6 +1,7 @@
 import Type from 'typebox';
 import Value from 'typebox/value';
 import { nullable, strictObject } from '../../../shared/core/schemas.js';
+import type { InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
 import type { LanguagePack, PackFile } from './types.js';
 
 function grammar(language: string, bytes: number, sha256: string): PackFile {
@@ -87,6 +88,14 @@ export function formatFor(path: string, packs: readonly LanguagePack[]): string 
   if (packs !== languagePacks) validateFormats(packs);
   const suffix = path.slice(path.lastIndexOf('.'));
   return packs.find(pack => pack.suffixes.includes(pack.ignoreCase ? suffix.toLowerCase() : suffix))?.id ?? null;
+}
+
+export function packIdentities(packs: readonly LanguagePack[]): InformationManifestDto['indexMetadata']['packs'] {
+  return packs.map(pack => {
+    const { id, version, adapter } = pack;
+    return adapter === 'markdown' ? { id, version, adapter } :
+      { id, version, adapter, abi: pack.abi, grammarDigest: pack.files[0].sha256, rulesDigest: pack.files[1].sha256 };
+  }).sort((a, b) => a.id < b.id ? -1 : 1);
 }
 
 const symbol = Type.String({ pattern: '^(?!constructor$|prototype$)[a-z][a-z0-9_]{0,63}$' });

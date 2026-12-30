@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { discoveryCache } from './discovery.js';
+import { languagePacks } from './catalog.js';
 import { collectInventory, readEligible, selectInventory } from './inventory.js';
 import { githubSource } from './github-source.js';
 
@@ -17,6 +18,15 @@ const reader = {
   read: async (_pin: typeof pin, entry: { path: string }) =>
     Buffer.from(entry.path === '.gitignore' ? '*.tmp.ts' : 'Other.cs'),
 };
+
+it('selects unique reviewable packs by group, not by suffix or ignored inputs', async () => {
+  const pack = { ...languagePacks.find(item => item.adapter === 'tree-sitter')!, id: 'manual', suffixes: ['.manual'] };
+  const list = async () => ['b/a.manual', 'a/b.manual', 'a.min.manual', 'vendor/a.manual', 'README.md'].map(path => file(path));
+  const inventory = await collectInventory({ ...reader, list }, pin, signal, [pack]);
+  expect(inventory.groups.map(g => [g.directory, g.format])).toEqual([['a', 'manual'], ['b', 'manual']]);
+  expect(selectInventory(inventory, [0, 1]).packs).toEqual([pack]);
+  expect(selectInventory(inventory, [1]).allowed('a/b.manual')).toBe(false);
+});
 
 it('evicts old reviews beyond eight or a combined 100,000 eligible files', async () => {
   const cache = discoveryCache(() => ({ digest: 'empty', groups: [] }));

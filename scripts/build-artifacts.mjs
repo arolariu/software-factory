@@ -97,12 +97,7 @@ export function buildArtifacts(options = {}) {
 if (import.meta.main) {
   try {
     if (process.argv[2] === '--clean-server') cleanServerBuildOutputs();
-    else {
-      buildArtifacts();
-      const os = { win32: 'win', linux: 'linux', darwin: 'osx' }[process.platform];
-      const release = resolve(import.meta.dirname, '../.csharp', `${os}-${process.arch}`);
-      cpSync(release, resolve(import.meta.dirname, '../dist/server/csharp'), { recursive: true });
-    }
+    else buildArtifacts();
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

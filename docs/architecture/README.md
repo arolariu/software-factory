@@ -389,16 +389,12 @@ destinations, reference definitions, HTML and autolinks before extracting terms.
 YAML and TOML front matter are not evidence. Adding eligible paths can require
 re-reading unchanged documents and modules: omitted links have no stored target.
 The factory recomputes the profile and graph from approved facts on every build.
-TypeScript calls can depend on intermediate files and C# calls on other overloads.
-A change in selected compiler inputs invalidates that language's bindings. When a
-prior build skipped files, a moved tip can require listing the old pinned tree
-and applying its committed ignore rules to the same selection. Compare inputs
-that yielded no shard too. Stable omissions do not force another parse or
-compiler pass on a document edit. Rebinding re-screens omitted inputs only for
-the affected language. The prior malformed count already includes unchanged
-omissions, even those screened again. A change in ignored or oversized C# siblings
-can invalidate bindings even when the skipped count stays constant.
-The compiler never requests additional blobs.
+When a prior build skipped files, a moved tip can require listing the old
+pinned tree and applying its committed ignore rules to the same selection.
+If an omitted input changed, a previously missing link may now resolve.
+Otherwise the factory reuses those omissions, including the malformed count,
+without re-reading their contents. Record reuse requires matching processing
+versions and pack identities.
 Adoption checks the manifest’s selection digest against the confirmed groups
 before reading source content. At an older source commit, the factory applies
 the same group digests to that tree’s eligible files, not the current page
@@ -414,8 +410,13 @@ Neither the issue composer nor its drafting sessions depend on this index.
 
 #### Structural index capabilities
 
-The [Tree-sitter queries](../../src/server/slices/repository-information/declarations.ts)
-use the bundled grammars, never builds, project plugins or repository code.
+The [release catalog](../../src/server/slices/repository-information/catalog.ts)
+maps a suffix to a stable format ID and a Markdown or Tree-sitter adapter.
+Before reading selected blobs, the [adapter](../../src/server/slices/repository-information/declarations.ts)
+leases each required grammar and capture document from the verified pack
+store. It checks the grammar ABI and turns closed JSON mappings into fixed
+queries. Extraction runs offline, without builds, project plugins, repository
+code execution or inferred calls. Markdown requires no external assets.
 Records identify declarations by their original identifier byte span, not a body.
 Parameter annotations are kept only when every named node belongs to the
 grammar's supported type syntax. A literal, expression, comment or unknown
@@ -425,9 +426,9 @@ The table gives representative supported forms, not exhaustive language coverage
 | Format | Records | Outgoing references beyond containment or definition |
 |---|---|---|
 | Markdown | GFM headings, duplicate GitHub slugs, preamble and section passages | Inline links and uses of reference definitions to exact relative files and fragments |
-| TypeScript, TSX | Named classes, interfaces, methods, function signatures, type aliases and variables | Exact relative imports and re-exports, plus compiler-verified direct function calls |
+| TypeScript, TSX | Named classes, interfaces, methods, function signatures, type aliases and variables | Exact relative imports and re-exports |
 | JavaScript | Named classes, methods, functions and variables | Same static relative paths as TypeScript |
-| C# | Namespaces, classes, structs, records, interfaces, methods, constructors and properties | Compiler-verified method calls within an approved folder |
+| C# | Namespaces, classes, structs, records, interfaces, methods, constructors and properties | None |
 | Python | Classes and functions, including methods | None |
 | Go | Named types, functions and methods with simple receivers | None |
 | Rust | Named types, modules, traits, functions and methods in simple `impl` blocks | None |
@@ -442,63 +443,10 @@ case-sensitive qualified declaration title in the named file. Duplicate declarat
 stay ambiguous. Missing or ambiguous fragments have no target. Omitted files
 have no links or inbound counts.
 
-#### TypeScript call binding
-
-When approved `.ts` or `.tsx` files contain calls, indexing can start one
-[worker thread](../../src/server/slices/repository-information/typescript-resolution.ts)
-for the job. Only the worker loads the pinned TypeScript compiler. The same
-worker entry ships in the container and beside the bundled desktop server.
-Its V8 limits are 512 MiB old generation, 32 MiB young generation and 4 MiB
-stack. Aborting the job or reaching the two-minute compiler deadline terminates
-it. A worker failure stops staging; there is no syntax-only fallback.
-
-The [in-memory compiler host](../../src/server/slices/repository-information/typescript-compiler.ts)
-partitions modules by relative dependencies and forces module scope. It accepts
-exact relative `.ts` and `.tsx` paths and an extensionless relative path to
-`.ts` without a competing `.tsx`. It does not guess packages, directory indexes
-or JavaScript substitutions. It follows static aliases and re-exports, including
-calls qualified by a namespace import. A direct call needs a unique implementation
-and a compiler signature whose identifier byte range matches an indexed declaration.
-The host supplies no standard library. The worker checks annotations on the
-overloads, implementation and argument declarations before using the compiler’s
-types: `string[]` can otherwise collapse to `{}` and accept a number. It follows
-non-generic aliases to keyword, literal and union types, but abstains on shapes
-it cannot verify. An identifier argument must have one declaration and no
-detected writes, including `var` redeclarations through destructuring.
-For overloads, exactly one fixed-arity signature must accept the checked arguments.
-The edge points to that signature, not to a declaration with a matching spelling.
-Indirect calls, runtime receivers and unsupported argument forms stay unresolved.
-Unresolved calls retain the source span and reason, not a proposed destination.
-
-#### C# call binding
-
-The [server adapter](../../src/server/slices/repository-information/csharp-resolution.ts)
-starts one [self-contained Roslyn helper](../../tools/csharp/Program.cs) when
-an indexing job has new C# calls to bind. It reuses bindings only while the
-approved scope, inputs and compiler environment still agree. Declaration-only
-work, ordinary issue drafting and reading a snapshot do not start the helper.
-
-Only approved C# folders containing invocation syntax go to the helper.
-Each gets a separate in-memory compilation including its declaration-only files.
-This is not project discovery: even a matching namespace cannot join folders.
-The only metadata comes from the bundled core and dynamic-attribute assemblies.
-Roslyn resolves ordinary methods, aliases, shadowing and overloads. The server
-maps UTF-16 positions to original UTF-8 byte ranges and requires exactly one
-approved method declaration at the returned location. Delegates, late binding,
-virtual dispatch, incomplete groups, partial types, directives, global imports
-and compiler errors cannot prove a target. The compiler reports call locations
-in inactive conditional text as unsupported, without choosing project symbols.
-The compile-time `nameof` operator is not a call; an ordinary method with that
-name can still bind. An excluded or rejected `.cs` file
-makes its folder incomplete; the compiler never gets that file's name or text.
-A folder boundary can lose valid cross-folder calls; these links describe the
-approved inputs, not a project build.
-
-The [release](../../scripts/build-csharp.mjs) includes the app host, runtime,
-compiler assemblies and notices under `dist/server/csharp`. It runs an offline
-[binding check](../../scripts/smoke-csharp.mjs) on the build target and again
-after packaging. The server never searches `PATH` for an installed compiler.
-See [ADR 0045](../adr/0045-bind-csharp-calls-with-a-bundled-compiler.md).
+Version 4 stores exact [processing identities and section digests](data-model.md#repository-information).
+Versions 1–3 are recognized only for an explicit rebuild of a locally
+verified parent. They cannot supply evidence, trigger a download or authorize
+an adoption. See [ADR 0046](../adr/0046-verify-release-pinned-index-packs.md).
 
 ## Deployment
 

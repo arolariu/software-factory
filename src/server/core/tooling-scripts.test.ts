@@ -48,29 +48,28 @@ describe('tooling scripts', () => {
     while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
   });
 
-  it('rejects an unpacked desktop distribution without the compiler, even when staging has it', () => {
+  it('requires the unpacked desktop distribution to supply its own working Node runtime', () => {
     // The workflow can put TMPDIR on a noexec mount. This synthetic extractor needs to run.
-    const root = mkdtempSync(join(repoRoot, '.csharp', 'package test '));
+    const root = mkdtempSync(join(repoRoot, '.factory-desktop-package.test '));
     tempDirs.push(root);
     writeFileSync(join(root, 'fixture.AppImage'), `#!/usr/bin/env bash
 set -eu
 [[ $1 == --appimage-extract ]]
 mkdir -p runtime/bin runtime/dist/server
 printf '{}' > runtime/runtime.json
-printf '%s\\n' '#!/usr/bin/env bash' 'exec "$TEST_NODE" "$@"' > runtime/bin/node
-chmod +x runtime/bin/node
-if [[ -n $TEST_COMPILER ]]; then ln -s "$TEST_COMPILER" runtime/dist/server/csharp; fi
+if [[ -n $TEST_NODE ]]; then
+  printf '%s\\n' '#!/usr/bin/env bash' 'exec "$TEST_NODE" "$@"' > runtime/bin/node
+  chmod +x runtime/bin/node
+fi
 `);
-    const unpack = (folder: string, compiler: string) => execFileSync('bash', [
+    const unpack = (folder: string, node: string) => execFileSync('bash', [
       '-c', 'uname() { echo Linux; }; source scripts/unpack-desktop-package.sh "$@"',
       'fixture', root, join(root, folder),
     ], {
       cwd: repoRoot, encoding: 'utf8', stdio: 'pipe',
-      env: { ...process.env, CI: 'false', TEST_NODE: process.execPath, TEST_COMPILER: compiler },
+      env: { ...process.env, CI: 'false', TEST_NODE: node },
     });
-    const os = { win32: 'win', darwin: 'osx', linux: 'linux' }[process.platform as 'win32' | 'darwin' | 'linux'];
-    const compiler = join(repoRoot, '.csharp', `${os}-${process.arch}`).replaceAll('\\', '/');
-    expect(unpack('complete', compiler).trim()).toBe(join(root, 'complete/runtime').replaceAll('\\', '/'));
+    expect(unpack('complete', process.execPath).trim()).toBe(join(root, 'complete/runtime').replaceAll('\\', '/'));
     expect(() => unpack('incomplete', '')).toThrow();
   });
 
@@ -627,7 +626,7 @@ describe('licenses of the Rust crates', () => {
 });
 
 interface DesktopBundler {
-  bundleDesktopServer: (options: { input: string; worker?: string; outDir: string; sql: string[] }) => Promise<string[]>;
+  bundleDesktopServer: (options: { input: string; outDir: string; sql: string[] }) => Promise<string[]>;
   keepOnlyPackages: (nodeModules: string, names: readonly string[]) => void;
   thirdPartyLicenses: (nodeModules: string, names: readonly string[]) => string;
 }
@@ -690,19 +689,6 @@ describe('desktop server bundle', () => {
     await bundleDesktopServer({ input: join(root, 'desktop-sidecar.js'), outDir, sql });
     expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('desktop\n');
     for (const folder of ['schema', 'migrations']) expect(readdirSync(join(outDir, folder))).toEqual(['invented.sql']);
-  });
-
-  it('ships the indexing worker beside the sidecar without loading its compiler on startup', async () => {
-    install({ typescript: ['@typescript/old'], '@typescript/old': [], unused: [] });
-    const input = join(root, 'desktop-sidecar.js');
-    const worker = join(root, 'typescript-worker.js');
-    writeFileSync(input, 'console.log("idle");');
-    writeFileSync(worker, 'import compiler from "typescript"; console.log(compiler());');
-    const loaded = await bundleDesktopServer({ input, worker, outDir, sql });
-    keepOnlyPackages(nodeModules, loaded);
-    expect(installed()).toEqual(['@typescript/old', 'typescript']);
-    expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('idle\n');
-    expect(run(process.execPath, [join(outDir, 'typescript-worker.js')])).toBe('typescript\n');
   });
 
   it('runs with only the packages that it still loads', async () => {

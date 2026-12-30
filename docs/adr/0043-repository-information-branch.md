@@ -31,11 +31,15 @@ repository information.
    MAY include locations, links, sanitized declarations and lexical statistics.
    It MUST NOT contain source files, secrets, prompts or personal data beyond
    the Git audit fields. Structural indexing MUST work without inference.
+   It MUST use the [release catalog](0046-verify-release-pinned-index-packs.md)
+   and explicit structural links, never compiler binding or inferred calls.
 3. A versioned manifest MUST record source identity, indexing time, Git author,
    processing versions, coverage and shard digests. Author names are audit
    information, not proof of authority. A different installation MUST verify
    a supported snapshot against the source and obtain explicit adoption before
    use. A legacy snapshot MAY be rebuilt only from a locally verified head.
+   Version 4 MUST pin the selected formats and their processing identities.
+   Readers MUST NOT adopt versions 1–3 or overwrite unknown formats.
 4. Readers MUST verify access, freshness and the trusted information head.
    Missing or stale evidence MUST NOT trigger a write or automatic fallback.
    A drafting session MUST remain tool-free.

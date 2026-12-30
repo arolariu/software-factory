@@ -12,7 +12,6 @@ fail() {
 mkdir -- "$2"
 packages=$(cd -- "$1" && pwd)
 unpacked=$(cd -- "$2" && pwd)
-scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 node_executable=bin/node
 
 find_package() {
@@ -57,8 +56,7 @@ runtime=$(find "$unpacked" -type f -name runtime.json -print -quit)
 runtime=$(dirname -- "$runtime")
 # Exercise the installed runtime, not the pre-bundle stage. Stdout is the
 # single path consumed by the supervisor checks.
-"$runtime/$node_executable" "$scripts/smoke-csharp.mjs" "$runtime/dist/server/csharp" >&2 ||
-  fail 'The unpacked C# compiler could not bind an approved call'
+"$runtime/$node_executable" --version >/dev/null || fail 'The unpacked Node runtime could not start'
 if command -v cygpath >/dev/null; then
   runtime=$(cygpath -m "$runtime")
 fi

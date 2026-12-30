@@ -35,7 +35,7 @@
     FAILED: 'Indexing failed. Check repository access and recheck the branch.',
   };
   const labels = { adopt: 'Verify and adopt', index: 'Index repository', reindex: 'Re-index repository' };
-  const formats = { markdown: 'Markdown', typescript: 'TypeScript', tsx: 'TSX', csharp: 'C#',
+  const formats: Record<string, string> = { markdown: 'Markdown', typescript: 'TypeScript', tsx: 'TSX', csharp: 'C#',
     javascript: 'JavaScript', python: 'Python', go: 'Go', rust: 'Rust', java: 'Java' };
   type Group = InformationDiscoveryDto['groups'][number];
   let review = $state.raw<InformationDiscoveryDto>();
@@ -317,7 +317,7 @@
           <label>
             <input type="checkbox" checked={chosen.has(group.position)}
               onchange={event => choose([group], event.currentTarget.checked)} />
-            <span><bdi>{group.directory === '.' ? 'Repository root' : `./${group.directory}`}</bdi> · {formats[group.format]}</span>
+            <span><bdi>{group.directory === '.' ? 'Repository root' : `./${group.directory}`}</bdi> · {formats[group.format] ?? group.format}</span>
             <span class="size">{`${count(group.files, 'file')}, ${count(group.bytes, 'byte')}`}</span>
           </label>
         {/each}

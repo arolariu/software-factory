@@ -1,16 +1,19 @@
 import { canonicalJson } from '../../core/security/digest.js';
 import { collectInventory, groupId, selectionDigest, selectInventory } from './inventory.js';
 import { checkLegacyHead, legacySchemaText } from './legacy.js';
+import { checkHistoricalHead, v2SchemaText, v3SchemaText } from './historical.js';
 import { buildSnapshot, compatible, validateSnapshot } from './snapshot.js';
 import type { SnapshotTree, SourcePin } from './types.js';
 
 function readHead(tree: SnapshotTree, trusted: boolean) {
-  if (tree.get('schema.json') !== legacySchemaText) {
+  const schema = tree.get('schema.json');
+  if (schema !== legacySchemaText && schema !== v2SchemaText && schema !== v3SchemaText) {
     const prior = validateSnapshot(tree);
     return { manifest: prior.manifest, prior };
   }
   if (!trusted) throw new Error('INCOMPATIBLE');
-  return { manifest: checkLegacyHead(tree), prior: null };
+  const manifest = schema === legacySchemaText ? checkLegacyHead(tree) : checkHistoricalHead(tree, schema === v2SchemaText ? 2 : 3);
+  return { manifest, prior: null };
 }
 
 export function inspectTree(tree: SnapshotTree, pin: SourcePin, author: string, trusted: boolean) {
@@ -35,7 +38,7 @@ export async function rebuildImported(
   const selected = new Map(inventory.files.map(file => [file.path, file.blob]));
   if (snapshot.files.some(({ file }) => selected.get(file.path) !== file.blob)) throw new Error('FOREIGN_BRANCH');
   if (pin.commit !== input.pin.commit) {
-    const historical = await collectInventory(input.reader, pin, signal);
+    const historical = await collectInventory(input.reader, pin, signal, inventory.catalog);
     const approved = new Set(inventory.groups);
     const positions = historical.groups.filter(group => approved.has(groupId(group))).map(group => group.position);
     inventory = selectInventory(historical, positions);

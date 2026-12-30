@@ -74,7 +74,7 @@ not an MIT grant. The rule commit must remain reachable.
 The [server store](../../src/server/slices/repository-information/packs.ts)
 can now verify, install and lease files under the
 [storage and transfer limits](../architecture/threat-model.md#repository-information).
-Nothing invokes installation from the portal yet. Owner confirmation and
-integration with indexing remain open in
-[#210](https://github.com/arolariu/software-factory/pull/210). The existing
-indexer still uses bundled grammars and compiler binding.
+The [indexer](../architecture/README.md#structural-index-capabilities) uses
+only verified leases for syntax extraction. Owner confirmation for installing
+missing packs and runtime-only distribution remain open in
+[#210](https://github.com/arolariu/software-factory/pull/210).

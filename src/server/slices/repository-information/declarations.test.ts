@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { extractDeclarations } from './declarations.js';
+import { extractDeclarations } from './syntax.test-helper.js';
 
 const extract = (path: string, text: string) =>
   extractDeclarations({ path, size: Buffer.byteLength(text), blob: 'b'.repeat(40) }, text);

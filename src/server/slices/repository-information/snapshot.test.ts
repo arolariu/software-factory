@@ -4,6 +4,8 @@ import { evidenceId } from './lexical.js';
 import { resolveGraph } from './graph.js';
 import { profileFor } from './profile.js';
 import { inspectTree } from './adoption.js';
+import { languagePacks, packIdentities } from './catalog.js';
+import { fixtureStore } from './syntax.test-helper.js';
 import { buildSnapshot as build, validateSnapshot } from './snapshot.js';
 import { collectInventory, groupId, selectionDigest, selectInventory } from './inventory.js';
 import type { SourceReader } from './types.js';
@@ -21,10 +23,10 @@ const input = { reader, pin, author: 'Fixture', prior: null, now: () => new Date
 
 async function buildSnapshot(options: Omit<Parameters<typeof build>[0], 'inventory'>, signal: AbortSignal) {
   const inventory = await collectInventory(options.reader, options.pin, signal);
-  return build({ ...options, inventory: selectInventory(inventory, inventory.groups.map(g => g.position)) }, signal);
+  return build({ ...options, packs: await fixtureStore(), inventory: selectInventory(inventory, inventory.groups.map(g => g.position)) }, signal);
 }
 
-it('reads only an edited document beside persistent omissions but revisits new targets and incomplete C# groups', async () => {
+it('reads only an edited document beside persistent omissions but revisits new targets', async () => {
   const before = new Map([
     ['home.md', '# Home\n[Guide](empty.md)'], ['notes.md', '# First'], ['empty.md', ' '],
     ['bad.py', 'def ('], ['other.ts', '\0'], ['.gitignore', '*.ignored.cs'], ['omit.ignored.cs', ''],
@@ -45,7 +47,7 @@ it('reads only an edited document beside persistent omissions but revisits new t
   const options = { ...input, reader: source };
   const prior = validateSnapshot((await buildSnapshot(options, signal)).tree);
   expect(prior.manifest.indexMetadata.counts.coverage.malformed).toBe(1);
-  expect(prior.files.find(f => f.file.path === 'View.cs')!.bindings?.[0]?.target).toBeNull();
+  expect(prior.files.find(f => f.file.path === 'View.cs')).not.toHaveProperty('bindings');
   reads.length = 0;
   expect((await buildSnapshot({ ...options, prior }, signal)).kind).toBe('unchanged');
   expect(reads).toEqual([]);
@@ -58,16 +60,16 @@ it('reads only an edited document beside persistent omissions but revisits new t
   const complete = { ...options, pin: { ...pin, commit: 'e'.repeat(40) } };
   const rebound = await buildSnapshot({ ...complete, prior }, signal);
   expect(rebound.tree).toEqual((await buildSnapshot(complete, signal)).tree);
-  expect(rebound.manifest.indexMetadata.counts.coverage.resolved).toBe(2);
+  expect(rebound.manifest.indexMetadata.counts.coverage.resolved).toBe(0);
   after.set('empty.md', '# Now visible');
   const visible = { ...options, pin: { ...pin, commit: 'f'.repeat(40) } };
   const changed = await buildSnapshot({ ...visible, prior }, signal);
   expect(changed.tree).toEqual((await buildSnapshot(visible, signal)).tree);
-  expect(changed.manifest.indexMetadata.counts.coverage.resolved).toBe(3);
+  expect(changed.manifest.indexMetadata.counts.coverage.resolved).toBe(1);
   expect([...changed.tree.values()].join('')).not.toMatch(/bad\.py|other\.ts|ignored\.cs|unused\.ts/u);
 });
 
-it.each(['empty', 'mixed'])('rebinds only TypeScript inputs beside %s omissions', async scenario => {
+it.each(['empty', 'mixed'])('reads only the edited declaration file beside %s omissions', async scenario => {
   const before = new Map([['app.ts', 'function run() {} run();']]);
   if (scenario === 'mixed') {
     before.set('bad.py', 'def (');
@@ -95,7 +97,7 @@ it.each(['empty', 'mixed'])('rebinds only TypeScript inputs beside %s omissions'
   reads.length = preloaded.length = 0;
   const moved = { ...options, pin: { ...pin, commit: 'd'.repeat(40) } };
   const edit = await buildSnapshot({ ...moved, prior }, signal);
-  const expected = scenario === 'empty' ? ['app.ts'] : ['app.ts', 'binary.ts', 'broken.ts', 'unused.ts'];
+  const expected = ['app.ts'];
   expect(reads).toHaveLength(expected.length);
   expect(reads).toEqual(expected);
   expect(preloaded).toEqual(expected);
@@ -164,7 +166,8 @@ it('publishes structural evidence offline without vectors', async () => {
   const first = await buildSnapshot(input, signal);
   const { manifest, files } = validateSnapshot(first.tree);
   const file = files[0]!;
-  expect(manifest.schemaVersion).toBe(2);
+  expect(manifest.schemaVersion).toBe(4);
+  expect(manifest.indexMetadata.packs).toEqual([{ id: 'markdown', version: 4, adapter: 'markdown' }]);
   expect(file).not.toHaveProperty('vectors');
   expect(manifest.indexMetadata).not.toHaveProperty('embedding');
   expect(manifest.indexMetadata.counts).toEqual({ files: 2, sections: 2, symbols: 0, references: 1, skipped: 0,
@@ -187,7 +190,7 @@ it('accepts a 256-character identifier posting only in its exact signature spell
   const shard = manifest.indexMetadata.shards[0]!;
   shard.digest = sha256Hex(body);
   shard.bytes = Buffer.byteLength(body);
-  manifest.indexMetadata.profile = profileFor(files);
+  manifest.indexMetadata.profile = profileFor(files, languagePacks.filter(pack => pack.id === 'typescript'));
   const altered = new Map(tree).set(shard.path, body).set('manifest.json', canonicalJson(manifest));
   expect(() => validateSnapshot(altered)).toThrow('Invalid evidence span');
 });
@@ -306,8 +309,10 @@ async function fullIndex() {
   const count = 1024;
   indexMetadata.counts = { files: 16, symbols: 16 * count, sections: 0, references: 0, skipped: 0,
     coverage: { resolved: 0, missing: 0, ambiguous: 0, unsupported: 0, malformed: 0 } };
-  const profile = profileFor([]);
-  profile.formats.typescript = 16;
+  const packs = languagePacks.filter(pack => pack.id === 'typescript');
+  indexMetadata.packs = packIdentities(packs);
+  const profile = profileFor([], packs);
+  profile.formats['typescript'] = 16;
   profile.identifiers.other = profile.passages = 16 * count;
   indexMetadata.profile = profile;
   indexMetadata.shards = Array.from({ length: 16 }, (_, i) => ({
@@ -366,7 +371,7 @@ it('charges only scoped links near 64 MiB when a reused import target disappears
   };
   const prior = validateSnapshot((await buildSnapshot({ ...input, reader: source }, signal)).tree);
   contents.delete('z.js');
-  for (const path of docs) contents.set(path, '#\nx\n'.repeat(1100));
+  for (const path of docs) contents.set(path, '#\nx\n'.repeat(1075));
   const next = { ...input, reader: source, pin: { ...pin, commit: 'c'.repeat(40) } };
   const incremental = (await buildSnapshot({ ...next, prior }, signal)).manifest;
   expect(incremental.indexMetadata.counts).toMatchObject({ files: 17, references: 0 });

@@ -291,7 +291,8 @@ during work; that does not probe upstream access. No rejected model text enters 
 ## Repository information
 
 The server has a private [pack store](../../src/server/slices/repository-information/packs.ts)
-under `packs/` in the instance data directory. No portal command uses it yet.
+under `packs/` in the instance data directory. Indexing can lease files;
+no portal command installs them yet.
 A review is valid for five minutes in its issuing store. Its public fields
 and digest are not a source of URLs or repository authority. The caller must
 separately check the owner's approval and repository binding. The store rechecks
@@ -348,37 +349,26 @@ declarations expose information to every repository reader, including through
 history. An owner must confirm publication. Access revocation blocks future
 portal reads but cannot retract data already cloned.
 
-The TypeScript worker receives only ephemeral approved paths, screened text
-and declaration spans and IDs. Its compiler host cannot read a checkout,
-project configuration, plugins, packages, `.d.ts` files or ambient libraries.
-It performs no emit, network requests or execution of indexed code. Compiler
-diagnostics and exception text do not leave the worker. A thread bounds
-resource use and permits cancellation; it is not an OS sandbox.
-
-The [C# child](../../src/server/slices/repository-information/csharp-resolution.ts)
-is server-only. The trusted installation, not the indexed repository, supplies
-the executable, working directory and fixed assemblies. Protect this directory
-like the server itself. The server checks both Roslyn assembly digests before
-launch and the exact compiler and runtime identities on return. It supplies no
-shell, arguments, token, user configuration, startup hooks or diagnostic port.
-Only numeric group IDs and approved screened UTF-8 bytes go over stdin.
-The [helper](../../tools/csharp/Program.cs) parses regular C# in memory, with
-no project evaluation, dependency lookup, analyzers, generators, emit, network
-or execution. Stdout contains a version header, counts, offsets, result codes
-and file ordinals; stderr is discarded. The server validates the closed frame
-before using any result. A failure, abort or two-minute deadline stops staging.
-The 64 MiB source limit, 262,144-call limit and 512 MiB managed heap limit
-bound work, not total process memory. The child runs as the factory user,
-not in a separate OS sandbox. The desktop page gets no new native permission.
+The [syntax adapter](../../src/server/slices/repository-information/declarations.ts)
+leases both verified assets before processing approved blobs, even with a
+warm grammar. Only the pinned WASM runs in the server’s local parser. The
+server checks its ABI and translates bounded, closed JSON mappings to fixed
+query templates. A pack cannot supply scripts, paths, arbitrary queries,
+project discovery or call targets. A missing or incompatible pack stops
+staging; no implicit download, bundled fallback or smaller scope is allowed.
+Common checks enforce the 512 KiB file limit, identifier and signature
+filters, supported relative links, byte spans and graph endpoints. The
+section digest can reveal equality or allow a guess about short text.
+Keep it inside the index, never in telemetry or public identifiers.
 
 An author name, a digest or a valid schema alone does not establish trust.
-Bind receipts to the connection generation and repository. A version 2
+Bind receipts to the connection generation and repository. A version 4
 selection digest is portable, not permission. Compare it to the exact approved
 groups, even for empty evidence, before looking up historical inputs.
 Reapply historical ignore rules and require identical eligible membership,
 paths, blobs and sizes for those groups before reading any ordinary source
 blob. Rebuild from that source before adoption, including after local consent
-was lost. Never adopt version 1 or an unknown layout, or replace a newer
+was lost. Never adopt versions 1–3 or an unknown layout, or replace a newer
 format. Only a locally verified legacy head permits
 a clean rebuild on owner request.
 Check access and both refs again before publishing or confirming adoption.
