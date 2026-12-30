@@ -51,6 +51,15 @@ it('requires the portable selection digest even when there are no shards', () =>
   expect(read({ ...empty, selectionDigest }).selectionDigest).toBe(selectionDigest);
 });
 
+it('admits only bounded counts of pruned references for approved inventory positions', () => {
+  const counts = { ...indexMetadata.counts, skipped: 64, references: 1, coverage: { ...indexMetadata.counts.coverage, resolved: 1 } };
+  const withPruned = (prunedReferences: unknown) => ({ ...manifest, indexMetadata: { ...indexMetadata, counts, prunedReferences } });
+  expect(read(withPruned([1, 0]))).toEqual(withPruned([1, 0]));
+  for (const bad of [[1], [0, 0], [0, -1], [4097, 0], [0, 'hidden.js'], Array(66).fill(1), Array(64).fill(4096)]) {
+    expect(() => read(withPruned(bad))).toThrow();
+  }
+});
+
 it.each([
   { schemaVersion: 1 }, { schemaVersion: 3 }, { lastIndexedAt: '2026-02-31T01:02:03Z' },
   { lastIndexedBy: { name: '  ' } }, { lastIndexedBy: { name: 'Fixture', email: 'extra' } },

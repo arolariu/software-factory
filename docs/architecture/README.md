@@ -393,8 +393,11 @@ When a prior build skipped files, a moved tip can require listing the old
 pinned tree and applying its committed ignore rules to the same selection.
 If an omitted input changed, a previously missing link may now resolve.
 Otherwise the factory reuses those omissions, including the malformed count,
-without re-reading their contents. Record reuse requires matching processing
-versions and pack identities.
+without re-reading their contents. When selected links were pruned, the version
+4 manifest keeps only their counts in approved inventory order, not omitted
+paths or target hashes. Reuse charges these counts alongside retained links
+against the same extraction limits as a fresh build. Changed sources replace
+their counts. Record reuse requires matching processing versions and pack identities.
 Adoption checks the manifest’s selection digest against the confirmed groups
 before reading source content. At an older source commit, the factory applies
 the same group digests to that tree’s eligible files, not the current page

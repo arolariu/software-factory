@@ -29,7 +29,8 @@ function versions(icuVersion = process.versions['icu']) {
 }
 
 export function compatible(manifest: InformationManifestDto, mode: 'reuse' | 'rebuild' = 'reuse') {
-  const { counts: _counts, shards: _shards, profile: _profile, packs: _packs, ...previous } = manifest.indexMetadata;
+  const { counts: _counts, shards: _shards, profile: _profile, packs: _packs, prunedReferences: _pruned, ...previous } =
+    manifest.indexMetadata;
   const expected = versions(mode === 'rebuild' ? previous.icuVersion : undefined);
   if (mode === 'rebuild' && previous.policyVersion === 3) expected.policyVersion = 3;
   return canonicalJson(previous) === canonicalJson(expected);
@@ -73,7 +74,8 @@ function scoped(entries: AnalyzedFile[], recordBytes: number) {
   return approved;
 }
 
-function pack(input: BuildInput, approved: AnalyzedFile[], malformed: number, unchanged: boolean): BuildResult {
+function pack(input: BuildInput, approved: AnalyzedFile[], malformed: number, unchanged: boolean,
+  prunedReferences: number[]): BuildResult {
   bound('Index shards', 'items', approved.length, 4096);
   const skipped = input.inventory.skipped + input.inventory.files.length - approved.length;
   const graph = resolveGraph(approved);
@@ -92,6 +94,7 @@ function pack(input: BuildInput, approved: AnalyzedFile[], malformed: number, un
   });
   const { packs, catalog, groups } = input.inventory;
   const indexMetadata = { ...versions(), packs: packIdentities(packs), profile: profileFor(files, packs),
+    ...(prunedReferences.some(Boolean) && { prunedReferences }),
     counts: countsFor(files, skipped, graph.coverage, malformed), shards };
   const previous = input.prior?.manifest;
   const digest = selectionDigest(groups);
@@ -138,12 +141,14 @@ function compatiblePrior({ prior, pin, inventory }: BuildInput) {
 async function reusable(input: BuildInput, signal: AbortSignal) {
   const { inventory } = input;
   const prior = compatiblePrior(input);
-  const clean = { old: new Map<string, IndexedFile>(), omitted: new Set<string>(), malformed: 0 };
+  const clean = { old: new Map<string, IndexedFile>(), omitted: new Set<string>(), pruned: new Map<string, number>(), malformed: 0 };
   if (!prior) return clean;
   const old = new Map(prior.files.map(entry => [entry.file.path, entry]));
   if (inventory.files.every(file => old.has(file.path))) return { ...clean, old };
   const previous = await previousInputs(input, prior, signal);
   if (!previous) return clean;
+  const { prunedReferences, counts } = prior.manifest.indexMetadata;
+  if (prunedReferences && prunedReferences.length !== previous.length) return clean;
   const paths = new Map(previous.map(file => [file.path, file.blob]));
   if (prior.files.some(({ file }) => paths.get(file.path) !== file.blob)) return clean;
   const current = new Map(inventory.files.map(file => [file.path, file.blob]));
@@ -152,11 +157,35 @@ async function reusable(input: BuildInput, signal: AbortSignal) {
   if (inventory.files.some(file => !paths.has(file.path)) ||
     missing.some(file => current.get(file.path) !== file.blob)) return clean;
   const omitted = new Set(missing.map(file => file.path));
-  return { old, omitted, malformed: prior.manifest.indexMetadata.counts.coverage.malformed };
+  const pruned = new Map<string, number>();
+  for (const [i, count] of prunedReferences?.entries() ?? []) {
+    const { path, blob } = previous[i]!;
+    if (count && current.get(path) === blob) pruned.set(path, count);
+  }
+  return { old, omitted, pruned, malformed: counts.coverage.malformed };
 }
 
 function reuse({ file, records, links }: IndexedFile, selected: Set<string>) {
   return { file, records, links: links.filter(link => selected.has(link.pathId)) };
+}
+
+// Persist only counts in approved inventory order. A pruned destination has no stored name or digest.
+function referenceBudget(pruned: Map<string, number>) {
+  const charges = new Map<string, number>();
+  let total = 0;
+  return {
+    charge(path: string, links: number) {
+      const count = links + (pruned.get(path) ?? 0);
+      bound('References', 'items', count, 4096);
+      total += count;
+      bound('References', 'items', total, 262_144);
+      charges.set(path, count);
+    },
+    remaining(files: SourceFile[], approved: AnalyzedFile[]) {
+      for (const { file, links } of approved) charges.set(file.path, charges.get(file.path)! - links.length);
+      return files.map(file => charges.get(file.path) ?? 0);
+    },
+  };
 }
 
 async function assemble(input: BuildInput, signal: AbortSignal, adapters: Extractors) {
@@ -169,7 +198,7 @@ async function assemble(input: BuildInput, signal: AbortSignal, adapters: Extrac
   const entries: AnalyzedFile[] = [];
   let malformed = reusePlan.malformed;
   let recordBytes = 0;
-  let references = 0;
+  const budget = referenceBudget(reusePlan.pruned);
   let lastYield = performance.now();
   for (const [index, file] of inventory.files.entries()) {
     // Batched reads and reused entries may never return control to HTTP on their own.
@@ -180,7 +209,10 @@ async function assemble(input: BuildInput, signal: AbortSignal, adapters: Extrac
     signal.throwIfAborted();
     const existing = old.get(file.path);
     progress?.('extracting', index, inventory.files.length);
-    if (omitted.has(file.path)) continue;
+    if (omitted.has(file.path)) {
+      budget.charge(file.path, 0);
+      continue;
+    }
     const entry = existing?.file.blob === file.blob
       ? reuse(existing, selectedPathIds) : await extract(input, file, signal, adapters);
     if (!entry || entry === 'malformed') {
@@ -188,9 +220,7 @@ async function assemble(input: BuildInput, signal: AbortSignal, adapters: Extrac
       continue;
     }
     // Bound pending links now, but charge publication bytes only after pruning skipped destinations.
-    references += entry.links.length;
-    bound('References', 'items', entry.links.length, 4096);
-    bound('References', 'items', references, 262_144);
+    budget.charge(file.path, entry.links.length);
     if (entry.records.length) {
       recordBytes += Buffer.byteLength(canonicalJson(entry.records));
       checkIndexBytes(recordBytes);
@@ -200,7 +230,8 @@ async function assemble(input: BuildInput, signal: AbortSignal, adapters: Extrac
   signal.throwIfAborted();
   const unchanged = prior?.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
     prior.manifest.source.commit === pin.commit;
-  return pack(input, scoped(entries, recordBytes), malformed, unchanged);
+  const approved = scoped(entries, recordBytes);
+  return pack(input, approved, malformed, unchanged, budget.remaining(inventory.files, approved));
 }
 
 export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Promise<BuildResult> {

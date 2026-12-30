@@ -289,6 +289,63 @@ it('bounds selected references during extraction, counting only current targets 
   });
 });
 
+it('charges pruned references from skipped and retained sources before incremental graph expansion', async () => {
+  const link = 'import "./empty.js";\n';
+  const declaration = 'export class Visible {}';
+  const before = new Map([['empty.js', ''], ['x.js', declaration]]);
+  for (let i = 0; i < 64; i++) before.set(`${i}.js`, link.repeat(4096) + (i % 2 ? declaration : ''));
+  const after = new Map(before).set('x.js', link + declaration);
+  const content = (commit: string) => commit === pin.commit ? before : after;
+  const reads: string[] = [];
+  const source: SourceReader = {
+    ...reader, list: async ({ commit }) => [...content(commit)].map(([path, text]) =>
+      ({ path, blob: sha256Hex(text).slice(0, 40), size: text.length })),
+    read: async ({ commit }, file) => {
+      reads.push(file.path);
+      return Buffer.from(content(commit).get(file.path)!);
+    },
+  };
+  const options = { ...input, reader: source };
+  const prior = validateSnapshot((await buildSnapshot(options, signal)).tree);
+  expect(prior.manifest.indexMetadata.counts).toMatchObject({ files: 33, references: 0 });
+  expect(JSON.stringify(prior)).not.toMatch(new RegExp(`empty\\.js|${sha256Hex('empty.js')}`));
+  const moved = { ...options, pin: { ...pin, commit: 'd'.repeat(40) } };
+  for (const baseline of [null, prior]) {
+    reads.length = 0;
+    await expect(buildSnapshot({ ...moved, prior: baseline }, signal).then(r => r.kind)).rejects.toMatchObject({
+      message: 'LIMIT_EXCEEDED', limit: { resource: 'References', actual: 262_145, maximum: 262_144 },
+    });
+    if (baseline) expect(reads).toEqual(['x.js']);
+  }
+  after.set('1.js', link.repeat(4095) + declaration);
+  const balanced = { ...moved, pin: { ...pin, commit: 'e'.repeat(40) } };
+  const edit = await buildSnapshot({ ...balanced, prior }, signal);
+  expect(edit.tree).toEqual((await buildSnapshot(balanced, signal)).tree);
+});
+
+it('restores pruned import chains when their omitted destination becomes indexable', async () => {
+  const before = new Map([['entry.js', 'import "./bridge.js"; export class Entry {}'],
+    ['bridge.js', 'import "./empty.js";'], ['empty.js', '']]);
+  const after = new Map(before).set('empty.js', 'export class Target {}');
+  const content = (commit: string) => commit === pin.commit ? before : after;
+  const source: SourceReader = {
+    ...reader, list: async ({ commit }) => [...content(commit)].map(([path, text]) =>
+      ({ path, blob: sha256Hex(text).slice(0, 40), size: text.length })),
+    read: async ({ commit }, file) => Buffer.from(content(commit).get(file.path)!),
+  };
+  const options = { ...input, reader: source };
+  const prior = validateSnapshot((await buildSnapshot(options, signal)).tree);
+  expect(prior.manifest.indexMetadata.counts).toMatchObject({ files: 1, references: 0 });
+  for (const path of ['empty.js', 'bridge.js']) {
+    expect(JSON.stringify(prior)).not.toContain(path);
+    expect(JSON.stringify(prior)).not.toContain(sha256Hex(path));
+  }
+  const moved = { ...options, pin: { ...pin, commit: 'd'.repeat(40) } };
+  const visible = await buildSnapshot({ ...moved, prior }, signal);
+  expect(visible.tree).toEqual((await buildSnapshot(moved, signal)).tree);
+  expect(visible.manifest.indexMetadata.counts).toMatchObject({ files: 3, references: 2, coverage: { resolved: 2 } });
+});
+
 it.each([
   [100_001, 1, { resource: 'Source entries', unit: 'items', actual: 100_001, maximum: 100_000 }],
   [5001, 1, { resource: 'Source files', unit: 'items', actual: 5001, maximum: 5000 }],

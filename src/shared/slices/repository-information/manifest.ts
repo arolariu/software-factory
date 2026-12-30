@@ -92,6 +92,7 @@ export const informationManifest = strictObject({
     policyVersion: version, chunkerVersion: version, graphVersion: version, lexicalVersion: version,
     icuVersion: structural.icuVersion,
     packs: Type.Array(packIdentity, { minItems: 1, maxItems: 64 }),
+    prunedReferences: Type.Optional(Type.Array(Type.Integer({ minimum: 0, maximum: 4096 }), { maxItems: 5000 })),
     counts: strictObject({ ...coverage, skipped: count, coverage: referenceCoverage }),
     profile: strictObject({ ...profile.properties, formats: Type.Record(formatId, count, { additionalProperties: false }) }),
     shards,
@@ -154,8 +155,15 @@ function matches(pack: Identity, pin: Identity | undefined) {
     pack.grammarDigest === pin.grammarDigest && pack.rulesDigest === pin.rulesDigest);
 }
 
+function validPruning({ prunedReferences, counts }: InformationManifestDto['indexMetadata']) {
+  if (!prunedReferences) return true;
+  const pruned = prunedReferences.reduce((sum, n) => sum + n, 0);
+  return prunedReferences.length > counts.files && prunedReferences.length <= counts.files + counts.skipped &&
+    pruned > 0 && pruned + counts.references <= 262_144;
+}
+
 export function parseInformationManifest(value: unknown, catalog: readonly Identity[]): InformationManifestDto {
-  if (!Value.Check(informationManifest, value) || !validStructural(value)) {
+  if (!Value.Check(informationManifest, value) || !validStructural(value) || !validPruning(value.indexMetadata)) {
     throw new Error('Invalid repository information manifest');
   }
   const { packs, profile: { formats, passages }, counts } = value.indexMetadata;
