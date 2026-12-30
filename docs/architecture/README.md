@@ -461,6 +461,10 @@ One lazy CPU session takes a single query or up to 64 passages from one
 file. Both use unprefixed text and at most 512 tokens including special tokens.
 The server uses one tokenizer for synchronous counting and for padding inputs.
 Markdown splits prefer word boundaries and recheck the actual token count.
+Version 5 chooses splits without trailing section whitespace so copies keep
+the same passage digests. The final citation retains original whitespace up
+to the 4,096-byte UTF-8 boundary. The encoder receives that whitespace only
+if it fits the token budget.
 An oversized signature fails with its measured token count and limit, never a
 truncated signature. A dedicated
 [inference worker](../../src/server/slices/repository-information/inference-worker.ts)

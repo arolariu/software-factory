@@ -29,6 +29,22 @@ it('keeps anchors and byte spans across token splits', () => {
   expect(() => extractDocument(original.file, '🚀', { ...budget, maxTokens: 11 })).toThrow('LIMIT_EXCEEDED');
 });
 
+it('keeps the original citation when only trailing whitespace exceeds the token budget', () => {
+  const text = '水🚀 \r\n';
+  const budget = { maxTokens: 2, countTokens: (span: string) => Array.from(span).length };
+  const { records, passages } = extractDocument(extract('guide.md', text).file, text, budget);
+  expect(records).toMatchObject([{ start: 0, end: 10, digest: sectionDigest('水🚀') }]);
+  expect(passages).toEqual(['水🚀']);
+});
+
+it('does not split a UTF-8 space or make empty evidence at the citation byte limit', () => {
+  const content = 'é'.repeat(2047);
+  const text = content + ' \u3000\n';
+  const { records, passages } = extract('guide.md', text);
+  expect(records).toMatchObject([{ start: 0, end: 4095, digest: sectionDigest(content) }]);
+  expect(passages).toEqual([content + ' ']);
+});
+
 it('measures and returns only the masked passage, never metadata or Markdown destinations', () => {
   const text = '---\nmeta: hidden\n---\n# [Guide](hidden.md)\n[Read][ref] ![Map](hidden.png)\n\n[ref]: hidden.md';
   const measured: string[] = [];

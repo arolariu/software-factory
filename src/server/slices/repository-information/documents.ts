@@ -107,10 +107,15 @@ function splitAt(bytes: Buffer, masked: Buffer, start: number, end: number, maxi
   return offset ? start + Buffer.byteLength(prefix.slice(0, offset)) : end;
 }
 
+function citationEnd(bytes: Buffer, start: number, stop: number) {
+  let end = Math.min(stop, start + 4096);
+  while (end < stop && (bytes[end]! & 0xc0) === 0x80) end--;
+  return end;
+}
+
 function passage(bytes: Buffer, masked: Buffer, start: number, stop: number, budget?: PassageBudget | null) {
   if (budget === null) {
-    let end = Math.min(stop, start + 4096);
-    while (end < stop && (bytes[end]! & 0xc0) === 0x80) end--;
+    const end = citationEnd(bytes, start, stop);
     return { text: masked.toString('utf8', start, end), end };
   }
   let end = stop - start <= 4096 ? stop : splitAt(bytes, masked, start, start + 4096, start + 4096);
@@ -121,6 +126,22 @@ function passage(bytes: Buffer, masked: Buffer, start: number, stop: number, bud
     if (actual <= budget.maxTokens) return { text, end };
     end = splitAt(bytes, masked, start, start + Math.floor((end - start) / 2), end - 1);
     if (end === start) throw new IndexLimit({ resource: 'Section records', unit: 'tokens', actual, maximum: budget.maxTokens });
+  }
+}
+
+function* sectionPassages(bytes: Buffer, masked: Buffer, start: number, stop: number, budget?: PassageBudget | null) {
+  // Choose every split before restoring trailing source whitespace, so copies share passage digests.
+  const contentEnd = budget === null ? stop : start + Buffer.byteLength(bytes.toString('utf8', start, stop).trimEnd());
+  const content = masked.subarray(0, contentEnd);
+  while (start < contentEnd) {
+    const span = passage(bytes, content, start, contentEnd, budget);
+    if (span.end === contentEnd && contentEnd < stop) {
+      span.end = citationEnd(bytes, start, stop);
+      const padded = masked.toString('utf8', start, span.end);
+      if (!budget || budget.countTokens(padded) <= budget.maxTokens) span.text = padded;
+    }
+    yield { start, ...span };
+    start = span.end;
   }
 }
 
@@ -143,15 +164,13 @@ export function extractDocument(file: SourceFile, text: string, budget?: Passage
   for (const [index, { offset, title, key, anchorId }] of starts.entries()) {
     const stop = starts[index + 1]?.offset ?? bytes.length;
     if (/^[\s*_#=+>`~-]*$/u.test(searchable.subarray(offset, stop).toString())) continue;
-    for (let start = offset; start < stop;) {
-      const { end, text: span } = passage(bytes, searchable, start, stop, budget);
+    for (const { start, end, text: span } of sectionPassages(bytes, searchable, offset, stop, budget)) {
       result.passages.push(span);
       const terms = proseTerms(span);
       const ids = evidenceIds(file.path, key, file.blob, start, end);
       const digest = sectionDigest(bytes.subarray(start, end).toString());
       result.records.push({ ...ids, title, anchorId, digest, kind: 'section', start, end, ...lexical(terms) });
       bound('Section records', 'items', result.records.length, 4096);
-      start = end;
     }
   }
   return result;

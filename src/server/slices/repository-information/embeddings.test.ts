@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { afterAll, expect, it, vi } from 'vitest';
+import { extractDocument, sectionDigest } from './documents.js';
 import { serveEncoder } from './embedding-runtime.js';
 import { closeLocalModel, openLocalModel } from './embeddings.js';
 import { invalidTokenBatch } from './encoder.test-helper.js';
@@ -157,6 +158,22 @@ it('counts special tokens and rejects overflowing queries and passages instead o
   await expect(model.embed(['short', overflow], signal)).rejects.toThrow('LIMIT_EXCEEDED');
   await expect(model.embed(Array<string>(65).fill('word'), signal)).rejects.toThrow('LIMIT_EXCEEDED');
   expect((await model.embed([], signal)).length).toBe(0);
+});
+
+it('keeps Granite passage boundaries and copy digests stable across trailing whitespace', async () => {
+  const { budget } = await localEmbedding.open(signal);
+  const content = 'book '.repeat(598) + 'reading';
+  for (const suffix of ['', '\n', ' \t\r\n']) {
+    const text = content + suffix;
+    const file = { path: 'guide.md', size: Buffer.byteLength(text), blob: 'a'.repeat(40) };
+    const { records, passages } = extractDocument(file, text, budget);
+    expect(records).toMatchObject([
+      { start: 0, end: 1495, digest: sectionDigest('book '.repeat(299)) },
+      { start: 1495, end: file.size, digest: sectionDigest('book '.repeat(299) + 'reading') },
+    ]);
+    expect(passages.join('')).toBe(text);
+    for (const span of passages) expect(budget.countTokens(span)).toBeLessThanOrEqual(budget.maxTokens);
+  }
 });
 
 it('keeps quantization local to each file and its 16-input batches, even with a concurrent query', async () => {
