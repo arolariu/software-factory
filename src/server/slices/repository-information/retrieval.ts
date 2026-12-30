@@ -135,13 +135,16 @@ function searchIndex(db: SQLite.Database, entries: readonly Entry[]) {
 function equivalence(file: IndexedFile['file'], record: EvidenceRecord, data: string) {
   if (record.kind === 'declaration') {
     // Equal sanitized signatures alone do not identify the same overload.
-    return sha256Hex(JSON.stringify([record.kind, record.language, record.declarationKind, record.signature,
+    const duplicateKey = sha256Hex(JSON.stringify([record.kind, record.language, record.declarationKind, record.signature,
       file.blob, record.start, record.end]));
+    return { duplicateKey, exclusionKey: duplicateKey };
   }
-  // v3 stores neither passage text nor its digest. Require agreement on
-  // visible metadata, ordered lexical facts and the exact checked vector.
-  const title = !record.anchorId && record.title === file.path ? null : record.title;
-  return sha256Hex(JSON.stringify([record.kind, title, record.end - record.start, record.terms, record.frequencies, data]));
+  // v3 has no passage digest. Fail closed on indistinguishable projections:
+  // even a slugged heading can have a path fallback, and vectors vary by batch.
+  const exclusionKey = sha256Hex(JSON.stringify([record.kind, record.end - record.start, record.terms, record.frequencies]));
+  // Candidate grouping needs stronger evidence than an exclusion does.
+  const title = record.title === file.path ? null : record.title;
+  return { exclusionKey, duplicateKey: sha256Hex(JSON.stringify([exclusionKey, title, data])) };
 }
 
 export function prepareCorpus(files: readonly IndexedFile[], dimensions: number): Corpus {
@@ -158,10 +161,11 @@ export function prepareCorpus(files: readonly IndexedFile[], dimensions: number)
       Object.freeze(record.frequencies);
       Object.freeze(record);
       const { data } = encoded[i]!;
-      const duplicateKey = equivalence(file, record, data);
+      const { duplicateKey, exclusionKey } = equivalence(file, record, data);
       const vector = decode(data, dimensions);
       bytes += vector.byteLength + textBytes(duplicateKey) + recordBytes(record);
-      entries.push(Object.freeze({ file, record, duplicateKey }));
+      bytes += 16 + (record.kind === 'section' ? textBytes(exclusionKey) : 0); // extra slot; declarations share the digest
+      entries.push(Object.freeze({ file, record, duplicateKey, exclusionKey }));
       vectors.push(vector);
     }
   }
@@ -213,8 +217,8 @@ export async function exclusions(corpus: Corpus, ids: readonly string[] | undefi
   const excluded = new Set(checked);
   for (let i = 0; i < corpus.entries.length; i++) {
     if (i && i % batchSize === 0) await checkpoint(signal);
-    const { record, duplicateKey } = corpus.entries[i]!;
-    if (excluded.has(record.id) || excluded.has(record.sourceId)) blocked.add(duplicateKey);
+    const { record, exclusionKey } = corpus.entries[i]!;
+    if (excluded.has(record.id) || excluded.has(record.sourceId)) blocked.add(exclusionKey);
   }
   return blocked;
 }
@@ -304,7 +308,7 @@ async function exactMatches(corpus: Corpus, facts: Awaited<ReturnType<typeof que
     for (const rows of corpus.named(key)) {
       for (const { idx } of rows) {
         const entry = corpus.entries[idx]!;
-        if (blocked.has(entry.duplicateKey)) continue;
+        if (blocked.has(entry.exclusionKey)) continue;
         const original = facts.original.match(entry.record);
         const expanded = facts.expanded.match(entry.record);
         if (original) exact.offer(entry, strength[original]);
@@ -331,7 +335,7 @@ export async function retrieve(corpus: Corpus, query: EvidenceQuery, vector: Flo
     for (const rows of corpus.lexical(facts.terms)) {
       for (const { idx, score } of rows) {
         const entry = corpus.entries[idx]!;
-        if (!blocked.has(entry.duplicateKey)) lexical.offer(entry, score);
+        if (!blocked.has(entry.exclusionKey)) lexical.offer(entry, score);
       }
       if (rows.length === lexicalBatchSize) await checkpoint(signal);
     }
@@ -341,7 +345,7 @@ export async function retrieve(corpus: Corpus, query: EvidenceQuery, vector: Flo
     if (i && i % batchSize === 0) await checkpoint(signal);
     signal.throwIfAborted();
     const entry = corpus.entries[i]!;
-    if (!blocked.has(entry.duplicateKey)) semantic.offer(entry, corpus.score(i, vector, scorer));
+    if (!blocked.has(entry.exclusionKey)) semantic.offer(entry, corpus.score(i, vector, scorer));
   }
   signal.throwIfAborted();
 

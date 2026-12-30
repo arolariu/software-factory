@@ -164,21 +164,72 @@ it('never traverses a hidden, unresolved or two-hop intermediary', async () => {
   expect(reads.mock.calls.length).toBe(before);
 });
 
-it('distinguishes reordered passages, unrelated declarations and continuations from equivalent copies', async () => {
+it.each([
+  ['a repeated empty heading', '#\nfirst\n#\nlatch [ref](hub.md#rotor)'],
+  ['a heading matching one path', '# guide.md\nlatch [ref](hub.md#rotor)'],
+])('blocks both copies of %s even when a title matches the file path', async (_, guide) => {
+  const { search, reads } = await fixture(new Map([
+    ['guide.md', guide], ['copy.md', guide], ['hub.md', '# Rotor'],
+  ]));
+  const before = reads.mock.calls.length;
+  const find = async (excluded: string[]) => (await search({ text: 'latch', excluded })).candidates;
+  const initial = await find([]);
+  const copies = channel(initial, 'lexical').map(hit => hit.candidate);
+  expect(copies.map(item => item.path).sort()).toEqual(['copy.md', 'guide.md']);
+  expect(channel(initial, 'graph').some(hit => hit.candidate.title === 'Rotor')).toBe(true);
+  for (const excluded of [copies[0]!.id, copies[1]!.sourceId]) {
+    const filtered = await find([excluded]);
+    expect(channel(filtered, 'graph')).toHaveLength(0);
+    expect(filtered.some(item => copies.some(copy => copy.id === item.id))).toBe(false);
+  }
+  expect(reads.mock.calls.length).toBe(before);
+});
+
+it('blocks shifted copies as results, seeds and link targets even when the batch changes their vectors', async () => {
+  const guide = '# Hinge\nlatch [ref](hub.md#rotor)\n';
+  const encoder = syntheticEncoder(2);
+  encoder.encode = async inputs => inputs.map(() => inputs.length === 1 ? Float32Array.of(1, 0) : Float32Array.of(0, 1));
+  encoder.query = async () => Float32Array.of(1, 0);
+  const { search, reads } = await fixture(new Map([
+    ['guide.md', guide], ['copy.md', `# Intro\n${guide}`], ['hub.md', '# Rotor'],
+    ['links.md', '# Links\n[one](guide.md#hinge) [two](copy.md#hinge)'],
+  ]), encoder);
+  const before = reads.mock.calls.length;
+  const find = async (excluded: string[]) => (await search({ text: 'latch', excluded })).candidates;
+  const initial = await find([]);
+  const copies = channel(initial, 'semantic').filter(hit => hit.candidate.title === 'Hinge');
+  expect(copies.map(hit => hit.score)).toEqual([1, 0]);
+  const [original, copy] = copies.map(hit => hit.candidate);
+  expect(copy!.start).not.toBe(original!.start);
+  expect(copy!.duplicateKey).not.toBe(original!.duplicateKey);
+  expect(channel(initial, 'graph').map(hit => hit.candidate.title).sort()).toEqual(['Hinge', 'Hinge', 'Rotor', 'Rotor']);
+  for (const excluded of [original!.id, copy!.sourceId]) {
+    const filtered = await find([excluded]);
+    expect(channel(filtered, 'graph')).toHaveLength(0);
+    expect(filtered.map(item => item.title).sort()).toEqual(['Intro', 'Links', 'Rotor']);
+  }
+  expect(reads.mock.calls.length).toBe(before);
+});
+
+it('distinguishes reordered passages for grouping but blocks ambiguous copies without excluding distinct spans or declarations', async () => {
   const encoder = syntheticEncoder(2);
   encoder.encode = async inputs => inputs.map(text => text.includes('amber amber') ? Float32Array.of(1, 0) : Float32Array.of(0, 1));
   const long = `# Long\n${'alpha '.repeat(800)}`;
   const { search, state } = await fixture(new Map([
     ['a.md', '# Mix\namber ash amber ash'], ['b.md', '# Mix\namber amber ash ash'],
     ['c.md', '# Mix\nash amber ash amber'], ['d.md', long], ['e.md', `# Other\n${long}`],
+    ['f.md', '# Mix\namber ash amber ash!'], ['g.md', '# Mix\namber ash ash ash!!'],
     ['a.js', 'function pick(x) {} function pick(y) {}'], ['b.js', 'function pick(x) { return x; }'],
   ]), encoder);
   const { files } = validateSnapshot(state.tree);
   const first = (path: string) => files.find(file => file.file.path === path)!.records[0]!;
   const excluded = [first('a.md').id, first('a.js').id, first('d.md').id];
   const find = async (ids: string[]) => (await search({ text: 'pick', excluded: ids })).candidates;
+  const mixes = (await find([])).filter(item => item.title === 'Mix');
+  expect(mixes.map(item => item.path).sort()).toEqual(['a.md', 'b.md', 'c.md', 'f.md', 'g.md']);
+  expect(new Set(mixes.map(item => item.duplicateKey)).size).toBe(5);
   const result = await find(excluded);
-  expect(result.filter(item => item.title === 'Mix').map(item => item.path).sort()).toEqual(['b.md', 'c.md']);
+  expect(result.filter(item => item.title === 'Mix').map(item => item.path).sort()).toEqual(['c.md', 'f.md', 'g.md']);
   expect(result.filter(item => item.title === 'pick').map(item => item.signature!).sort()).toEqual(['pick(x)', 'pick(y)']);
   const continuations = result.filter(item => item.title === 'Long');
   expect(continuations).toHaveLength(2);
