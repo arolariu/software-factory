@@ -47,5 +47,7 @@ mirror retains unrelated refs. A shared checkout lets one run affect another.
 The local copy contains history outside the indexing allowlist. Protect it
 as source code, not sanitized evidence. Storage pressure can evict it.
 Git-created commits are unsigned and a protected branch can reject them.
+The source can be ready while an advertised information ref failed to fetch.
+Do not serve the previous tree, infer deletion or fall back to per-blob requests.
 GitHub does not lock the source and destination together; a later source
 change makes the index stale. See [operations](../operations.md#index-a-repository).

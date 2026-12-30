@@ -1,29 +1,55 @@
 import { canonicalJson } from '../../core/security/digest.js';
-import { buildSnapshot, validateSnapshot } from './snapshot.js';
-import type { SnapshotTree, SourcePin } from './types.js';
+import { collectInventory, groupId, selectionDigest, selectInventory } from './inventory.js';
+import { checkLegacyHead, legacySchemaText } from './legacy.js';
+import { checkStructuralHead, structuralSchemaText } from './shards.js';
+import { buildSnapshot, compatible, validateSnapshot } from './snapshot.js';
+import type { PassageEncoder, SnapshotTree, SourcePin } from './types.js';
 
-export function inspectTree(tree: SnapshotTree, pin: SourcePin, author: string, trusted = false) {
-  const snapshot = validateSnapshot(tree);
-  const { manifest } = snapshot;
-  if (manifest.repositoryId !== pin.repositoryId || (!trusted && manifest.source.ref !== pin.ref) ||
-    manifest.lastIndexedBy.name !== author) throw new Error('FOREIGN_BRANCH');
-  return snapshot;
+function readHead(tree: SnapshotTree, trusted: boolean, descriptor: PassageEncoder['descriptor']) {
+  const schema = tree.get('schema.json');
+  if (schema !== legacySchemaText && schema !== structuralSchemaText) {
+    const prior = validateSnapshot(tree);
+    return { manifest: prior.manifest, prior };
+  }
+  if (!trusted) throw new Error('INCOMPATIBLE');
+  if (schema === legacySchemaText) return { manifest: checkLegacyHead(tree), prior: null };
+  const manifest = checkStructuralHead(tree);
+  if (!compatible(manifest, descriptor, 'rebuild')) throw new Error('INCOMPATIBLE');
+  return { manifest, prior: null };
 }
 
-function derived(snapshot: ReturnType<typeof validateSnapshot>) {
-  const { shards: _shards, embedding: _embedding, ...versions } = snapshot.manifest.indexMetadata;
-  return canonicalJson({ versions, files: snapshot.files.map(({ vectors: _vectors, ...file }) => file) });
+export function inspectTree(tree: SnapshotTree, pin: SourcePin, author: string, trusted: boolean,
+  descriptor: PassageEncoder['descriptor']) {
+  const { manifest, prior } = readHead(tree, trusted, descriptor);
+  if (manifest.repositoryId !== pin.repositoryId || (!trusted && manifest.source.ref !== pin.ref) ||
+    manifest.lastIndexedBy.name !== author) throw new Error('FOREIGN_BRANCH');
+  if (prior && !compatible(prior.manifest, descriptor)) {
+    if (trusted && compatible(prior.manifest, descriptor, 'rebuild')) return { manifest, prior: null };
+    throw new Error('INCOMPATIBLE');
+  }
+  return { manifest, prior };
 }
 
 export async function rebuildImported(
-  snapshot: ReturnType<typeof validateSnapshot>, input: Parameters<typeof buildSnapshot>[0], signal: AbortSignal,
+  snapshot: ReturnType<typeof validateSnapshot>, input: Parameters<typeof buildSnapshot>[0], signal: AbortSignal, check: () => void,
 ) {
   const pin = { ...input.pin, ...snapshot.manifest.source };
-  const rebuilt = await buildSnapshot({ ...input, pin, prior: null }, signal);
-  const local = validateSnapshot(rebuilt.tree);
-  if (derived(local) !== derived(snapshot)) throw new Error('FOREIGN_BRANCH');
-  if (canonicalJson(snapshot.manifest.indexMetadata.embedding) !== canonicalJson(input.model.descriptor)) {
-    throw new Error('INCOMPATIBLE');
+  let inventory = input.inventory;
+  if (pin.ref !== input.pin.ref || snapshot.manifest.selectionDigest !== selectionDigest(inventory.groups)) {
+    throw new Error('FOREIGN_BRANCH');
   }
-  return { manifest: snapshot.manifest, files: local.files };
+  const selected = new Map(inventory.files.map(file => [file.path, file.blob]));
+  if (snapshot.files.some(({ file }) => selected.get(file.path) !== file.blob)) throw new Error('FOREIGN_BRANCH');
+  if (pin.commit !== input.pin.commit) {
+    const historical = await collectInventory(input.reader, pin, signal);
+    const approved = new Set(inventory.groups);
+    const positions = historical.groups.filter(group => approved.has(groupId(group))).map(group => group.position);
+    inventory = selectInventory(historical, positions);
+    if (canonicalJson(inventory.files) !== canonicalJson(input.inventory.files)) throw new Error('FOREIGN_BRANCH');
+  }
+  check();
+  const rebuilt = await buildSnapshot({ ...input, author: snapshot.manifest.lastIndexedBy.name, pin, inventory, prior: null }, signal);
+  if (canonicalJson(rebuilt.manifest.indexMetadata) !== canonicalJson(snapshot.manifest.indexMetadata)) {
+    throw new Error('FOREIGN_BRANCH');
+  }
 }

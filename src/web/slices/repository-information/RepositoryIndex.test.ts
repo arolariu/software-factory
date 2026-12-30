@@ -1,7 +1,9 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
+import type { InformationDiscoveryDto, InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
+import '../../portal.css';
 import RepositoryIndex from './RepositoryIndex.svelte';
 
 const connection = {
@@ -13,47 +15,313 @@ const source = { ref: 'refs/heads/trunk', commit: 'a'.repeat(40) };
 const status: InformationStatusDto = {
   generation: 1, source, state: 'stale', head: 'b'.repeat(40), reason: null, operationId: null,
   audit: { source: { ...source, commit: 'c'.repeat(40) }, lastIndexedAt: '2026-01-01T00:00:00.000Z', lastIndexedBy: { name: 'Fixture' } },
-  phase: 'idle', done: 0, total: 0, counts: { sections: 1, symbols: 2, files: 3, references: 0, vectors: 3, skipped: 1 },
+  phase: 'idle', done: 0, total: 0, counts: { sections: 1, symbols: 2, files: 3, references: 7, skipped: 1,
+    vectors: { sections: 3, symbols: 2 },
+    coverage: { resolved: 2, missing: 1, ambiguous: 1, unsupported: 3, malformed: 1 } },
 };
 
-function render(confirm: () => Promise<boolean>) {
+function render(confirm: () => Promise<boolean>, item: ConnectionItemDto = connection, width?: number) {
   const target = document.createElement('div');
+  if (width) target.style.width = `${width}px`;
   document.body.append(target);
-  const app = mount(RepositoryIndex, { target, props: { connection, confirm, busy: false } });
+  const app = mount(RepositoryIndex, { target, props: { connection: item, confirm, busy: false } });
   return async () => { await unmount(app); target.remove(); };
 }
 
 afterEach(() => vi.unstubAllGlobals());
 
 const recheck = () => page.getByRole('button', { name: 'Recheck repository index for Catalog' }).click();
+const discovery: InformationDiscoveryDto = {
+  source, generation: 1, head: status.head, fingerprint: 'f'.repeat(64), nextOffset: null, skipped: 7,
+  groups: [{ position: 0, directory: '.', format: 'markdown', files: 2, bytes: 48, approved: false }],
+};
+const review = () => page.getByRole('button', { name: 'Review folders and formats' });
+const bulk = () => page.getByRole('button', { name: 'Select this page' });
+const submit = () => page.getByRole('button', { name: 'Re-index repository' });
+async function selectPage() {
+  await review().click();
+  await bulk().click();
+}
 
-it('offers an explicit model upgrade only for the already trusted index', async () => {
+it('checks only locally approved groups once per page and preserves explicit changes when paging back', async () => {
+  const approved = { ...discovery.groups[0]!, approved: true };
+  const commands: unknown[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) {
+      const later = JSON.parse(String(init?.body)).offset;
+      return Response.json(later ? { ...discovery, groups: [{ ...approved, position: 100, directory: 'notes' }] } :
+        { ...discovery, nextOffset: 100, groups: [approved, { ...approved, position: 1, format: 'tsx', approved: false }] });
+    }
+    if (url.endsWith('/operations')) commands.push(JSON.parse(String(init?.body)));
+    return Response.json(status);
+  });
+  const dispose = render(async () => true);
+  try {
+    await review().click();
+    const first = page.getByRole('checkbox', { name: /^Repository root.*Markdown/ });
+    await expect.element(first).toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: /TSX/ })).not.toBeChecked();
+    await first.click();
+    await page.getByRole('button', { name: 'Next page' }).click();
+    await expect.element(page.getByRole('checkbox', { name: /notes/ })).toBeChecked();
+    await page.getByRole('button', { name: 'Previous page' }).click();
+    await expect.element(first).not.toBeChecked();
+    await submit().click();
+    await expect.element(review()).toBeVisible();
+    expect(commands).toMatchObject([{ selected: [100] }]);
+    await review().click();
+    await expect.element(first).toBeChecked();
+  } finally { await dispose(); }
+});
+
+it.each(['github', 'local_git'])('reviews current groups with the keyboard on %s before confirming', async provider => {
+  await page.viewport(provider === 'github' ? 320 : 1080, 720);
+  const item = provider === 'github' ? connection : { ...connection, provider: 'local_git', host: 'local',
+    repositoryUrl: '/issues?repo=one' } as const;
+  const path = `資料/${'Überprüfung'.repeat(24)}`;
+  const commands: unknown[] = [];
+  const pages: unknown[] = [];
+  const ask = vi.fn(async () => true).mockResolvedValueOnce(false);
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) {
+      const body = JSON.parse(String(init?.body));
+      pages.push(body);
+      const group = discovery.groups[0]!;
+      return Response.json(body.offset ? { ...discovery, groups: [{ ...group, position: 100, directory: path }] } :
+        { ...discovery, nextOffset: 100, groups: Array.from({ length: 100 }, (_, position) =>
+          ({ ...group, position, directory: ['.', 'Repository root'][position] ?? `folder-${position}` })) });
+    }
+    if (url.endsWith('/operations')) commands.push(JSON.parse(String(init?.body)));
+    return Response.json(commands.length ? { ...status, state: 'current' } : status);
+  });
+  const dispose = render(ask, item, provider === 'github' ? 300 : 720);
+  try {
+    await expect.element(page.getByRole('status')).toMatchTextContent('Out of date');
+    expect(pages).toEqual([]);
+    await expect.element(review()).toBeVisible();
+    review().element().focus();
+    await userEvent.keyboard('{Enter}');
+    await expect.element(bulk()).toHaveFocus();
+    await expect.element(submit()).toBeDisabled();
+    await userEvent.keyboard('{Enter}');
+    const first = page.getByRole('checkbox', { name: /^Repository root.*Markdown/ });
+    await expect.element(first).toBeChecked();
+    first.element().focus();
+    await userEvent.keyboard(' ');
+    await expect.element(first).not.toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: /^\.\/Repository root.*Markdown/ })).toBeChecked();
+    page.getByRole('button', { name: 'Next page' }).element().focus();
+    await userEvent.keyboard('{Enter}');
+    const last = page.getByRole('checkbox', { name: /^\.\/資料.*Markdown/ });
+    await expect.element(last).not.toBeChecked();
+    expect(pages).toEqual([{}, { fingerprint: discovery.fingerprint, offset: 100 }]);
+    const panel = page.getByRole('group', { name: 'Repository index for Catalog' }).element();
+    expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+    expect(panel.querySelector('fieldset')!.scrollWidth).toBeLessThanOrEqual(panel.querySelector('fieldset')!.clientWidth);
+    expect(panel.textContent).toContain('Git history');
+    expect(panel.textContent).toContain('7 skipped');
+    last.element().focus();
+    await userEvent.keyboard(' ');
+    await page.getByRole('button', { name: 'Previous page' }).click();
+    await expect.element(first).not.toBeChecked();
+    expect(pages[2]).toEqual({ fingerprint: discovery.fingerprint, offset: 0 });
+    expect(commands).toEqual([]);
+    submit().element().focus();
+    await userEvent.keyboard('{Enter}');
+    await expect.element(submit()).toHaveFocus();
+    expect(ask).toHaveBeenCalledOnce();
+    expect(commands).toEqual([]);
+    await userEvent.keyboard('{Enter}');
+    await expect.element(page.getByRole('status')).toMatchTextContent('Current');
+    expect(commands).toMatchObject([{ discovery: discovery.fingerprint, selected: Array.from({ length: 100 }, (_, i) => i + 1) }]);
+  } finally { await dispose(); }
+});
+
+it('keeps Enter on Cancel review when discovery finishes after the owner focuses it', async () => {
+  const wait = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return wait.promise;
+    return Response.json(status);
+  });
+  const dispose = render(async () => true);
+  try {
+    await review().click();
+    const cancel = page.getByRole('button', { name: 'Cancel review' });
+    await expect.element(cancel).toBeVisible();
+    cancel.element().focus();
+    wait.resolve(Response.json(discovery));
+    await expect.element(bulk()).toBeVisible();
+    expect(document.activeElement).toBe(cancel.element());
+    await userEvent.keyboard('{Enter}');
+    await expect.element(review()).toHaveFocus();
+    expect(page.getByRole('checkbox').query()).toBeNull();
+  } finally { await dispose(); }
+});
+
+it.each(['late page', 'abort error'])('returns focus and ignores a cancelled discovery: %s', async outcome => {
+  let pending: AbortSignal | null | undefined;
+  const wait = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) { pending = init?.signal; return wait.promise; }
+    return Response.json(status);
+  });
+  const dispose = render(async () => true);
+  try {
+    await review().click();
+    await vi.waitFor(() => expect(pending).toBeDefined());
+    await page.getByRole('button', { name: 'Cancel review' }).click();
+    expect(pending?.aborted).toBe(true);
+    if (outcome === 'late page') wait.resolve(Response.json(discovery));
+    else wait.reject(new DOMException('Interrupted', 'AbortError'));
+    await expect.element(review()).toHaveFocus();
+    await expect.element(page.getByRole('status')).toMatchTextContent('Out of date');
+    expect(page.getByRole('checkbox').query()).toBeNull();
+  } finally { await dispose(); }
+});
+
+it.each([
+  [{ ...discovery, generation: 2 }, 'changed'],
+  [{ ...discovery, groups: [] }, 'No eligible folders'],
+  [{ reason: 'CACHE_UNAVAILABLE' }, 'Refresh the local copy'],
+  [{ reason: 'LIMIT_EXCEEDED', limit: { resource: 'Ignore files', unit: 'items', actual: 257, maximum: 256 } }, '257'],
+])('explains why a review cannot proceed %#', async (answer, message) => {
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/discover') ? answer : status));
+  const dispose = render(async () => true);
+  try {
+    await review().click();
+    await expect.element(page.getByRole('status')).toMatchTextContent(message);
+    expect(document.querySelector('[aria-haspopup="dialog"]')).toBeNull();
+  } finally { await dispose(); }
+});
+
+it.each([
+  ['changed', () => Response.json({ ...discovery, fingerprint: 'e'.repeat(64) })],
+  ['review expired', () => Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 409 })],
+  ['permissions', () => Response.json({ code: 'ACCESS_DENIED' }, { status: 403 })],
+  ['Could not check', () => new Response(null, { status: 204 })],
+] as const)('retires the folder list and selections after a failed next page: %s', async (text, reply) => {
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (!url.endsWith('/discover')) return Response.json(status);
+    if (!JSON.parse(String(init?.body)).offset) return Response.json({ ...discovery, nextOffset: 100 });
+    return reply();
+  });
+  const dispose = render(async () => true);
+  try {
+    await selectPage();
+    await page.getByRole('button', { name: 'Next page' }).click();
+    await expect.element(page.getByRole('status')).toMatchTextContent(text);
+    await expect.element(page.getByText('Repository index', { exact: true })).toHaveFocus();
+    expect(page.getByRole('checkbox').query()).toBeNull();
+    expect(submit().query()).toBeNull();
+    expect(review().query()).toBeNull();
+    await recheck();
+    await review().click();
+    await expect.element(page.getByRole('checkbox')).not.toBeChecked();
+    await expect.element(submit()).toBeDisabled();
+  } finally { await dispose(); }
+});
+
+it.each([1, 2])('shows %i oversized files and byte limits without blocking the remaining groups', async count => {
+  const oversized = { count, largestBytes: 800_001, maximumBytes: 524_288 };
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/discover') ? { ...discovery, oversized } : status));
+  const dispose = render(async () => true);
+  try {
+    await selectPage();
+    await expect.element(submit()).toBeEnabled();
+    const panel = page.getByRole('group', { name: 'Repository index for Catalog' }).element();
+    expect(panel.textContent).toMatch(count === 1 ? /1 oversized file\./ : /2 oversized files\./);
+    expect(panel.textContent).toContain(`${oversized.largestBytes.toLocaleString()} bytes`);
+    expect(panel.textContent).toContain(`${oversized.maximumBytes.toLocaleString()} bytes`);
+  } finally { await dispose(); }
+});
+
+it.each([
+  { files: 5000, bytes: 5000 }, { files: 128, bytes: 67_108_864 },
+])('lets the owner narrow an oversized page to the exact limit: %s', async limit => {
+  const groups = [{ ...discovery.groups[0]!, ...limit },
+    { ...discovery.groups[0]!, position: 1, directory: 'extra', files: 1, bytes: 1 }];
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/discover') ? { ...discovery, groups } : status));
+  const dispose = render(async () => true);
+  try {
+    await selectPage();
+    await expect.element(submit()).toBeDisabled();
+    await expect.element(page.getByRole('status')).toMatchTextContent('5,000 files and 64 MiB');
+    const extra = page.getByRole('checkbox', { name: /extra.*1 file, 1 byte\b/ });
+    await expect.element(extra).toBeChecked();
+    extra.element().focus();
+    await userEvent.keyboard(' ');
+    await expect.element(submit()).toBeEnabled();
+    await page.getByRole('button', { name: 'Clear this page' }).click();
+    await expect.element(page.getByRole('checkbox', { name: /Repository root/ })).not.toBeChecked();
+    await expect.element(submit()).toBeDisabled();
+  } finally { await dispose(); }
+});
+
+it('offers a fresh review after local encoding fails without publishing', async () => {
   let reads = 0;
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
-    return Response.json({ ...status, state: ++reads === 1 ? 'blocked' : 'stale', reason: 'INCOMPATIBLE' });
+    if (url.endsWith('/discover')) return Response.json(discovery);
+    return Response.json(++reads === 1 ? { ...status, operationId: 'running', phase: 'embedding', done: 1, total: 3 } :
+      { ...status, reason: 'MODEL_UNAVAILABLE' });
   });
-  const ask = vi.fn(async () => false);
-  const dispose = render(ask);
+  const dispose = render(async () => true);
   try {
-    await expect.element(page.getByRole('status')).toMatchTextContent(/Blocked.*already trusts/);
-    expect(document.querySelector('[aria-haspopup="dialog"]')).toBeNull();
-    await recheck();
-    await expect.element(page.getByRole('status')).toMatchTextContent(/Out of date.*Re-index/);
-    await page.getByRole('button', { name: 'Re-index repository' }).click();
-    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.stringContaining(status.head!) }));
-    expect(reads).toBe(2);
+    const live = page.getByRole('status');
+    await expect.element(live).toMatchTextContent(/Encoding evidence locally.*1\/3/);
+    await expect.element(page.getByRole('button', { name: 'Cancel indexing' })).toBeEnabled();
+    await expect.element(live).toMatchTextContent(/offline model is unavailable.*Nothing was published.*reinstall/i);
+    await expect.element(live).toMatchTextContent(/Windows.*Visual C\+\+.*x64.*restart/i);
+    await selectPage();
+    await expect.element(submit()).toBeEnabled();
+  } finally { await dispose(); }
+});
+
+it('shows the measured index size and limit after a failed re-index', async () => {
+  const limit = { resource: 'Index', unit: 'bytes', actual: 67_108_865, maximum: 67_108_864 };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json(discovery);
+    return Response.json(url.endsWith('/operations') ? { ...status, reason: 'LIMIT_EXCEEDED', limit } : status);
+  });
+  const dispose = render(async () => true);
+  try {
+    await selectPage();
+    await submit().click();
+    const live = page.getByRole('status');
+    await expect.element(live).toMatchTextContent(`Index: ${limit.actual.toLocaleString()} bytes`);
+    expect(live.element().textContent).toContain(`limit of ${limit.maximum.toLocaleString()}`);
+    expect(live.element().textContent).not.toContain(source.ref);
+  } finally { await dispose(); }
+});
+
+it.each([
+  ['PUSH_REFUSED', 'branch rules, signing requirements and write access'],
+  ['CACHE_UNAVAILABLE', 'Refresh the local copy'],
+])('reports the remedy for %s', async (reason, remedy) => {
+  vi.stubGlobal('fetch', async () => Response.json({ ...status, reason }));
+  const dispose = render(async () => false);
+  try {
+    await expect.element(page.getByRole('status')).toMatchTextContent('Out of date');
+    expect(page.getByRole('status').element().textContent).toContain(remedy);
   } finally { await dispose(); }
 });
 
 it('explains an exact indexing limit and the previous ref before a branch change', async () => {
-  vi.stubGlobal('fetch', async () => Response.json({ ...status, source: { ...source, ref: 'refs/heads/new' },
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/discover') ?
+    { ...discovery, source: { ...source, ref: 'refs/heads/new' } } : { ...status, source: { ...source, ref: 'refs/heads/new' },
     reason: 'LIMIT_EXCEEDED', limit: { resource: 'Ignore files', actual: 257, maximum: 256, unit: 'items' } }));
   const confirm = vi.fn(async () => false);
   const dispose = render(confirm);
   try {
     await expect.element(page.getByRole('status')).toMatchTextContent(/Ignore files: 257 items exceeds the limit of 256/);
-    await page.getByRole('button', { name: 'Re-index repository' }).click();
+    await selectPage();
+    await submit().click();
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
       detail: expect.stringContaining('Previous source: refs/heads/trunk'),
       message: expect.stringContaining('unsigned Git commits'),
@@ -61,13 +329,24 @@ it('explains an exact indexing limit and the previous ref before a branch change
   } finally { await dispose(); }
 });
 
-it('withholds actions and audit details for a response from a different generation', async () => {
-  vi.stubGlobal('fetch', async () => Response.json({ ...status, generation: 2 }));
-  const dispose = render(async () => true);
+it.each([true, false])('withholds actions and audit details after a generation change (listed: %s)', async listed => {
+  const { generation: _, ...legacy } = connection;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (listed || url.endsWith('/recheck')) return Response.json({ ...status, generation: 2 });
+    return Response.json({ ...status, counts: { sections: 1, symbols: 2, files: 3, references: 7, skipped: 1 } });
+  });
+  const dispose = render(async () => true, listed ? connection : legacy);
   try {
-    await expect.element(page.getByRole('button', { name: 'Recheck repository index for Catalog' })).toBeVisible();
+    if (!listed) {
+      await expect.element(review()).toBeVisible();
+      expect(document.body.textContent).toMatch(/7 links,\s*1 skipped/);
+      expect(document.body.textContent).not.toContain('resolved');
+      await recheck();
+    }
+    await expect.element(page.getByRole('status')).toMatchTextContent('Reload Settings');
     expect(document.body.textContent).not.toContain('Fixture');
-    expect(document.querySelector('[aria-haspopup="dialog"]')).toBeNull();
+    expect(review().query()).toBeNull();
   } finally { await dispose(); }
 });
 
@@ -76,6 +355,7 @@ it.each(['read', 'start', 'cancel'])('aborts a pending %s when the owner leaves 
   const started = Promise.withResolvers<AbortSignal | null | undefined>();
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json(discovery);
     if (stage === 'read' || url.endsWith('/operations') || url.endsWith('/cancel')) {
       started.resolve(init?.signal);
       return waiting.promise;
@@ -84,6 +364,7 @@ it.each(['read', 'start', 'cancel'])('aborts a pending %s when the owner leaves 
   });
   const dispose = render(async () => true);
   if (stage !== 'read') {
+    if (stage === 'start') await selectPage();
     await page.getByRole('button', { name: stage === 'start' ? 'Re-index repository' : 'Cancel indexing' }).click();
   }
   const signal = await started.promise;
@@ -160,12 +441,14 @@ it('does not keep polling a closed panel when a start reply arrives after dismis
   const waiting = Promise.withResolvers<Response>();
   const fetcher = vi.fn(async (url: string) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json(discovery);
     return url.endsWith('/operations') ? waiting.promise : Response.json(status);
   });
   vi.stubGlobal('fetch', fetcher);
   const dispose = render(async () => true);
-  await page.getByRole('button', { name: 'Re-index repository' }).click();
-  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+  await selectPage();
+  await submit().click();
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledWith(expect.stringMatching(/\/operations$/), expect.anything()));
   await dispose();
   waiting.resolve(Response.json({ ...status, phase: 'reading', operationId: 'late' }));
   await waiting.promise;
@@ -178,6 +461,7 @@ it('rechecks an uncertain response and never retries the initial write automatic
   const empty = { ...status, state: 'not_indexed', head: null, audit: null, counts: null };
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json({ ...discovery, head: null });
     if (url.endsWith('/operations')) {
       starts++;
       return new Response(null, { status: 204 });
@@ -191,6 +475,7 @@ it('rechecks an uncertain response and never retries the initial write automatic
   const ask = vi.fn(async () => true);
   const dispose = render(ask);
   try {
+    await selectPage();
     await page.getByRole('button', { name: 'Index repository', exact: true }).click();
     expect(ask).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('Git history') }));
     await expect.element(page.getByRole('status')).toMatchTextContent(/Could not check/);
@@ -198,6 +483,8 @@ it('rechecks an uncertain response and never retries the initial write automatic
     await expect.element(page.getByRole('status')).toMatchTextContent(/unconfirmed/);
     await recheck();
     await expect.element(page.getByRole('status')).toMatchTextContent(/Out of date/);
+    expect(document.body.textContent).toMatch(/7 links.*2 resolved.*1 missing.*1 ambiguous.*3 unsupported.*1 malformed/su);
+    expect(document.body.textContent).toContain('3 passage vectors, 2 declaration vectors');
     expect(starts).toBe(1);
   } finally { await dispose(); }
 });
@@ -229,14 +516,15 @@ it('explains denied access, reports cancellation failure and follows publication
 
 it('retires an accepted confirmation when the connection closes', async () => {
   const accepted = Promise.withResolvers<boolean>();
-  const fetcher = vi.fn(async () => Response.json(status));
+  const fetcher = vi.fn(async (url: string) => Response.json(url.endsWith('/discover') ? discovery : status));
   vi.stubGlobal('fetch', fetcher);
   const dispose = render(() => accepted.promise);
-  await page.getByRole('button', { name: 'Re-index repository' }).click();
+  await selectPage();
+  await submit().click();
   await dispose();
   accepted.resolve(true);
   await accepted.promise;
-  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/operations'))).toBe(false);
 });
 
 it('does not display late progress after the command finishes', async () => {
@@ -245,12 +533,14 @@ it('does not display late progress after the command finishes', async () => {
   let reads = 0;
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json(discovery);
     if (url.endsWith('/operations')) return finish.promise;
     return ++reads === 1 ? Response.json(status) : poll.promise;
   });
   const dispose = render(async () => true);
   try {
-    await page.getByRole('button', { name: 'Re-index repository' }).click();
+    await selectPage();
+    await submit().click();
     await expect.element(page.getByRole('status')).toMatchTextContent(/Starting indexing/);
     await vi.waitFor(() => expect(reads).toBe(2), { timeout: 4000 });
     finish.resolve(Response.json({ ...status, state: 'current' }));
@@ -269,6 +559,7 @@ it('ignores a late result after rebinding and sends the observed revision only a
   let reads = 0;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (String(url).endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json(discovery);
     if (init?.method === 'POST') {
       posts.push(JSON.parse(String(init.body)));
       return Response.json({ ...status, state: 'current' });
@@ -280,6 +571,7 @@ it('ignores a late result after rebinding and sends the observed revision only a
   await retire();
   const dispose = render(ask);
   try {
+    await selectPage();
     const button = page.getByRole('button', { name: 'Re-index repository' });
     await expect.element(button).toBeVisible();
     late.resolve(Response.json({ ...status, state: 'not_indexed' }));
@@ -300,26 +592,46 @@ it('recovers active work on open and sends a separate cancellation rather than a
       writes.push(String(url));
       return Response.json({ ...status, reason: 'CANCELLED' });
     }
-    return Response.json({ ...status, phase: 'embedding', operationId: 'running', done: 2, total: 3 });
+    return Response.json({ ...status, phase: 'extracting', operationId: 'running', done: 2, total: 3 });
   });
   const dispose = render(async () => false);
   try {
-    await expect.element(page.getByRole('status')).toMatchTextContent(/Creating embeddings.*2\/3/);
+    await expect.element(page.getByRole('status')).toMatchTextContent(/Indexing files.*2\/3/);
     await page.getByRole('button', { name: 'Cancel indexing' }).click();
     await expect.element(page.getByRole('status')).toMatchTextContent(/Indexing cancelled/);
     expect(writes).toEqual(['/api/connections/one/repository-information/operations/running/cancel']);
   } finally { await dispose(); }
 });
 
-it('identifies the untrusted commit and author without writing if adoption is declined', async () => {
-  const fetcher = vi.fn(async () => Response.json({ ...status, state: 'blocked', reason: 'ADOPTION_REQUIRED' }));
-  vi.stubGlobal('fetch', fetcher);
-  const ask = vi.fn(async () => false);
+it('reviews a single file before read-only adoption and sends nothing until confirmation', async () => {
+  const commands: unknown[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json({ ...discovery, groups: [{ ...discovery.groups[0]!, files: 1 }] });
+    if (url.endsWith('/operations')) commands.push(JSON.parse(String(init?.body)));
+    return Response.json({ ...status, audit: { ...status.audit, source }, state: commands.length ? 'current' : 'blocked',
+      reason: commands.length ? 'ACCESS_DENIED' : 'ADOPTION_REQUIRED',
+      counts: { files: 1, sections: 1, symbols: 0, references: 1, skipped: 0,
+        coverage: { resolved: 1, missing: 0, ambiguous: 0, unsupported: 0, malformed: 0 } } });
+  });
+  const ask = vi.fn(async () => true).mockResolvedValueOnce(false);
   const dispose = render(ask);
   try {
-    await page.getByRole('button', { name: 'Verify and adopt' }).click();
-    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.stringContaining(status.head!) }));
+    await selectPage();
+    const live = page.getByRole('status');
+    await expect.element(live).toMatchTextContent('1 group selected, 1 file, 48 bytes');
+    const adopt = page.getByRole('button', { name: 'Verify and adopt' });
+    await adopt.click();
+    await expect.element(adopt).toHaveFocus();
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.stringContaining('1 group, 1 file.') }));
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.stringContaining(status.head!),
+      message: expect.stringMatching(/exact.*groups.*skipped.*does not change Git history/iu) }));
     expect(document.body.textContent).toContain('Fixture');
-    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(commands).toEqual([]);
+    await userEvent.keyboard('{Enter}');
+    await expect.element(live).toMatchTextContent(/Current.*permissions/);
+    expect(commands).toMatchObject([{ action: 'adopt', expectedHead: status.head, selected: [0] }]);
+    expect(review().query()).toBeNull();
+    expect(document.body.textContent).toMatch(/1 file, 1 section, 0 declarations,\s*1 link \(1 resolved.*0 skipped \(0 malformed\)/su);
   } finally { await dispose(); }
 });

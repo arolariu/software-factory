@@ -24,8 +24,14 @@ interface Entry {
   source?: string;
   ref?: string;
   head?: string | null;
+  unavailableHead?: string | null;
 }
 const infoRef = branchRef(INFORMATION_BRANCH);
+
+function unavailable(entry: Entry): never {
+  entry.status = { state: 'failed', information: 'unknown', problem: 'FETCH_FAILED' };
+  throw new Error('CACHE_UNAVAILABLE');
+}
 
 async function seedClone(dir: string, path: string, branch: string, remote: string, signal: AbortSignal, guard: () => void) {
   const temp = await mkdtemp(join(dirname(path), '.factory-seed-'));
@@ -57,6 +63,23 @@ async function requireReachable(dir: string, oid: string, tip: string | null | u
   }
 }
 
+async function refreshInformation(entry: Entry, head: string | null, fetch: (target: string, oid: string) => Promise<void>) {
+  entry.head = null;
+  entry.unavailableHead = null;
+  if (!head) return 'absent' as const;
+  try {
+    if (!objectId.test(head)) throw new Error('HEAD_CHANGED');
+    await fetch(infoRef, head);
+    entry.head = head;
+    return 'ready' as const;
+  } catch (error) {
+    entry.controller.signal.throwIfAborted();
+    if (!(error instanceof Error && error.message === 'HEAD_CHANGED')) entry.unavailableHead = head;
+    logEvent('warn', 'INFORMATION_FETCH_FAILED', {}, error);
+    return 'failed' as const;
+  }
+}
+
 async function refresh(entry: Entry, url: string, token: string | undefined) {
   const { dir, controller: { signal } } = entry;
   const options = { signal, ...(token && { githubToken: token }) };
@@ -82,18 +105,7 @@ async function refresh(entry: Entry, url: string, token: string | undefined) {
   await fetch(ref, source);
   entry.source = source;
   entry.ref = ref;
-  entry.head = null;
-  if (!head) return { information: 'absent', hit } as const;
-  try {
-    if (!objectId.test(head)) throw new Error('HEAD_CHANGED');
-    await fetch(infoRef, head);
-    entry.head = head;
-    return { information: 'ready', hit } as const;
-  } catch (error) {
-    signal.throwIfAborted();
-    logEvent('warn', 'INFORMATION_FETCH_FAILED', {}, error);
-    return { information: 'failed', hit } as const;
-  }
+  return { information: await refreshInformation(entry, head, fetch), hit };
 }
 
 export function createGitHubCache(root: string, current: (owner: Requester, id: string) => Binding | undefined,
@@ -167,8 +179,13 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
         (source && entry.source !== source) || (head && entry.head !== head)) await prepare(owner, id);
       return queue(async () => {
         guard(owner, id, entry);
-        checkCache(entry.dir);
+        try {
+          checkCache(entry.dir);
+        } catch {
+          unavailable(entry);
+        }
         if (entry.status.state !== 'ready') throw new Error('CACHE_UNAVAILABLE');
+        if (head && head === entry.unavailableHead) throw new Error('CACHE_UNAVAILABLE');
         if (source) await requireReachable(entry.dir, source, entry.source, 'SOURCE_CHANGED');
         if (head) await requireReachable(entry.dir, head, entry.head, 'HEAD_CHANGED');
         const value = await work(entry.dir);
@@ -176,7 +193,15 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
         return value;
       });
     }
+    function read<T>(work: (dir: string) => Promise<T>, signal: AbortSignal, source?: string, head?: string) {
+      return use(dir => work(dir).catch((error: unknown) => {
+        signal.throwIfAborted();
+        if (error instanceof Error && ['LIMIT_EXCEEDED', 'FOREIGN_BRANCH'].includes(error.message)) throw error;
+        unavailable(entry);
+      }), source, head);
+    }
     return {
+      verify() { guard(owner, id, entry); },
       async seed(path: string, branch: string, remote: string, signal?: AbortSignal) {
         if (guard(owner, id, entry) !== remote) throw new ApiFailure('ACCESS_DENIED');
         try {
@@ -194,9 +219,9 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
           return seedClone(dir, path, branch, remote, abort, () => guard(owner, id, entry));
         });
       },
-      list: (commit: string, signal: AbortSignal) => use(dir => listTree(dir, commit, signal), commit),
-      batch: (files: Parameters<typeof readBatch>[1], signal: AbortSignal) => use(dir => readBatch(dir, files, signal)),
-      readTree: (head: string) => use(dir => readInformation(dir, head, entry.controller.signal), undefined, head),
+      list: (commit: string, signal: AbortSignal) => read(dir => listTree(dir, commit, signal), signal, commit),
+      batch: (files: Parameters<typeof readBatch>[1], signal: AbortSignal) => read(dir => readBatch(dir, files, signal), signal),
+      readTree: (head: string) => read(dir => readInformation(dir, head, entry.controller.signal), entry.controller.signal, undefined, head),
       publish: (candidate: Parameters<typeof pushInformation>[1]) =>
         use(dir => pushInformation(dir, candidate, () => authorize(owner, id), () => guard(owner, id, entry),
           entry.ref, entry.controller.signal),

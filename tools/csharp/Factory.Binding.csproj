@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <SelfContained>true</SelfContained>
+    <AppHostDotNetSearch>AppLocal</AppHostDotNetSearch>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <RunAnalyzers>false</RunAnalyzers>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DebugType>none</DebugType>
+    <Deterministic>true</Deterministic>
+    <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <!-- Only these two assemblies, not analyzer assets or build targets from NuGet. -->
+    <Reference Include="Microsoft.CodeAnalysis" HintPath="$(Work)/common/lib/net9.0/Microsoft.CodeAnalysis.dll" />
+    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(Work)/csharp/lib/net9.0/Microsoft.CodeAnalysis.CSharp.dll" />
+  </ItemGroup>
+  <Target Name="UnpackPinnedInputs" BeforeTargets="ResolveAssemblyReferences">
+    <Unzip SourceFiles="$(Feed)/microsoft.codeanalysis.common.$(CompilerPin).nupkg"
+           DestinationFolder="$(Work)/common" Include="lib/net9.0/Microsoft.CodeAnalysis.dll;ThirdPartyNotices.rtf" />
+    <Unzip SourceFiles="$(Feed)/microsoft.codeanalysis.csharp.$(CompilerPin).nupkg"
+           DestinationFolder="$(Work)/csharp" Include="lib/net9.0/Microsoft.CodeAnalysis.CSharp.dll;ThirdPartyNotices.rtf" />
+    <Unzip SourceFiles="$(Feed)/microsoft.netcore.app.host.$(RuntimeIdentifier).$(RuntimeFrameworkVersion).nupkg"
+           DestinationFolder="$(Work)/host" Include="LICENSE.TXT;THIRD-PARTY-NOTICES.TXT;runtimes/$(RuntimeIdentifier)/native/apphost*" />
+    <Unzip SourceFiles="$(Feed)/microsoft.netcore.app.runtime.$(RuntimeIdentifier).$(RuntimeFrameworkVersion).nupkg"
+           DestinationFolder="$(Work)/runtime" Include="LICENSE.TXT;THIRD-PARTY-NOTICES.TXT" />
+  </Target>
+</Project>

@@ -1,77 +1,174 @@
-import { LRUCache } from 'lru-cache';
-import pLimit from 'p-limit';
-import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
-import { inspectTree, rebuildImported } from './adoption.js';
-import { openLocalModel } from './embeddings.js';
-import type { observe } from './operations.js';
-import { prepareCorpus } from './ranking.js';
-import { compatible } from './snapshot.js';
+import { randomUUID } from 'node:crypto';
+import { rebuildImported } from './adoption.js';
+import { collectInventory, groupId, selectInventory } from './inventory.js';
+import { inspectSnapshot, type observe, openEncoder } from './operations.js';
+import { maxCorpusBytes, prepareCorpus } from './retrieval.js';
+import { EvidenceFailure, grantBytes, queryGrants } from './selection.js';
+import type { informationStore } from './store.js';
+import type { Corpus, SnapshotKey } from './types.js';
 
-type Context = Awaited<ReturnType<typeof observe>>;
+type Context = Awaited<ReturnType<typeof observe>> & {
+  store: ReturnType<typeof informationStore>;
+  head: string;
+  adopted: boolean;
+  groups: readonly string[];
+  check(): void;
+  verify(): Promise<void>;
+};
 
-export function handle(ctx: Context) {
-  return sha256Hex(canonicalJson([ctx.owner.id, ctx.id, ctx.generation, ctx.key, ctx.pin, ctx.head]));
+const maxSnapshots = 4;
+const maxWaiters = 8;
+
+async function verifyAdoption(ctx: Context, prior: NonNullable<ReturnType<typeof inspectSnapshot>['prior']>, signal: AbortSignal) {
+  const { pin, reader, author, check } = ctx;
+  const inventory = await collectInventory(reader, pin, signal);
+  check();
+  const approved = new Set(ctx.groups);
+  const positions = inventory.groups.filter(group => approved.has(groupId(group))).map(group => group.position);
+  const selected = selectInventory(inventory, positions);
+  const encoder = await openEncoder(ctx, signal, check);
+  await rebuildImported(prior, {
+    pin, reader, author, encoder, prior: null, inventory: selected, now: () => new Date(),
+  }, signal, check);
 }
 
 async function hydrate(ctx: Context, head: string, adopted: boolean, signal: AbortSignal) {
   const tree = await ctx.git.readTree(head);
-  signal.throwIfAborted();
-  const imported = inspectTree(tree, ctx.pin, (await ctx.git.commit(head)).author);
-  const { manifest } = imported;
-  if (manifest.source.commit !== ctx.pin.commit) throw new Error('STALE');
-  if (!compatible(manifest)) throw new Error('INCOMPATIBLE');
-  const model = await openLocalModel();
-  const local = adopted ? await rebuildImported(imported, {
-    pin: ctx.pin, reader: ctx.reader, model, author: ctx.author, now: () => new Date(), prior: null,
-  }, signal) : imported;
-  signal.throwIfAborted();
-  const bytes = manifest.indexMetadata.shards.reduce((n, s) => n + s.bytes, 1);
-  const corpus = prepareCorpus(local.files, model.descriptor.dimensions);
-  let borrowers = 0;
-  let retired = false;
+  ctx.check();
+  const { author } = await ctx.git.commit(head);
+  ctx.check();
+  const { prior, admitted } = inspectSnapshot(ctx.store, ctx, tree, author, 'UNVERIFIED');
+  if (!prior) throw new Error('INCOMPATIBLE');
+  if (!admitted) throw new Error('UNVERIFIED');
+  const { source, indexMetadata } = prior.manifest;
+  if (source.ref !== ctx.pin.ref || source.commit !== ctx.pin.commit) throw new Error('STALE');
+  if (adopted) await verifyAdoption(ctx, prior, signal);
+  ctx.check();
+  return prepareCorpus(prior.files, indexMetadata.embedding.dimensions);
+}
+
+interface Entry {
+  snapshot: string;
+  corpus: Corpus;
+  grants: ReturnType<typeof queryGrants>;
+  borrowers: number;
+  retired: boolean;
+}
+
+// Eviction removes eligibility immediately, not the cost of a live borrower.
+function pool() {
+  const available = new Map<SnapshotKey, Entry>();
+  let count = 0;
+  let used = 0;
+  function dispose(entry: Entry) {
+    if (entry.borrowers || !entry.retired) return;
+    count--;
+    used -= entry.corpus.bytes + grantBytes;
+    entry.corpus.close();
+  }
+  function retire(key: SnapshotKey, entry: Entry) {
+    available.delete(key);
+    entry.grants.clear();
+    entry.retired = true;
+    dispose(entry);
+  }
+  function makeRoom(bytes: number) {
+    if (bytes > maxCorpusBytes) throw new Error('LIMIT_EXCEEDED');
+    const fits = () => count < maxSnapshots && used + bytes <= maxCorpusBytes;
+    for (const [key, entry] of available) {
+      if (fits()) return;
+      if (!entry.borrowers) retire(key, entry);
+    }
+    if (!fits()) throw new Error('CACHE_UNAVAILABLE');
+  }
+  function borrow(key: SnapshotKey, entry: Entry) {
+    available.delete(key);
+    available.set(key, entry);
+    entry.borrowers++;
+    let released = false;
+    return {
+      corpus: entry.corpus, snapshot: entry.snapshot, grants: entry.grants,
+      [Symbol.dispose]() {
+        if (released) return;
+        released = true;
+        entry.borrowers--;
+        dispose(entry);
+      },
+    };
+  }
   return {
-    bytes: bytes + corpus.bytes,
-    retire() {
-      retired = true;
-      if (!borrowers) corpus.close();
+    keys: () => available.keys(),
+    clear(id?: string, cacheKey?: SnapshotKey) {
+      for (const [key, entry] of available) {
+        if ((!id || key.id === id) && (!cacheKey || key === cacheKey)) retire(key, entry);
+      }
     },
-    borrow() {
-      borrowers++;
-      return {
-        model, corpus,
-        [Symbol.dispose]() {
-          borrowers--;
-          if (!borrowers && retired) corpus.close();
-        },
-      };
+    get(key: SnapshotKey) {
+      const entry = available.get(key);
+      return entry && borrow(key, entry);
+    },
+    makeRoom,
+    put(key: SnapshotKey, ctx: Context, corpus: Corpus) {
+      ctx.check();
+      makeRoom(corpus.bytes + grantBytes);
+      // A cleared handle must not spring back to life if the same grant is restored.
+      const snapshot = randomUUID();
+      count++;
+      used += corpus.bytes + grantBytes;
+      return borrow(key, { corpus, snapshot, grants: queryGrants(), borrowers: 0, retired: false });
     },
   };
 }
 
 export function snapshotCache() {
-  // Serialize cold builds, then check again: queued callers can reuse the first
-  // corpus without inheriting its request's cancellation or authorization.
-  const build = pLimit(1);
-  const cache = new LRUCache<string, Awaited<ReturnType<typeof hydrate>>>({
-    max: 4, maxSize: 80 * 1024 ** 2, sizeCalculation: value => value.bytes,
-    dispose: value => value.retire(),
-  });
-  return {
-    clear: () => cache.clear(),
-    async get(ctx: Context, head: string, adopted: boolean, signal: AbortSignal) {
-      const key = handle(ctx);
-      const cached = cache.get(key);
-      if (cached) return cached.borrow();
-      return build(async () => {
-        signal.throwIfAborted();
-        const ready = cache.get(key);
-        if (ready) return ready.borrow();
-        const value = await hydrate(ctx, head, adopted, signal);
-        const lease = value.borrow();
-        if (signal.aborted || value.bytes > cache.maxSize) value.retire();
-        else cache.set(key, value);
-        return lease;
-      });
-    },
-  };
+  const cache = pool();
+  const waiting = new Set<() => void>();
+  let busy = false;
+  function wait(signal: AbortSignal) {
+    if (waiting.size >= maxWaiters) throw new Error('CACHE_UNAVAILABLE');
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    function cancel() {
+      waiting.delete(resume);
+      reject(signal.reason);
+    }
+    function resume() {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    }
+    waiting.add(resume);
+    signal.addEventListener('abort', cancel, { once: true });
+    return promise;
+  }
+  async function get(key: SnapshotKey, ctx: Context, signal: AbortSignal, warmOnly = false) {
+    signal.throwIfAborted();
+    const ready = cache.get(key);
+    if (ready) return ready;
+    if (warmOnly) throw new EvidenceFailure('UNVERIFIED');
+    const queued = busy;
+    if (queued) await wait(signal);
+    busy = true;
+    try {
+      signal.throwIfAborted();
+      if (queued) await ctx.verify();
+      const existing = cache.get(key);
+      if (existing) return existing;
+      cache.makeRoom(0);
+      const corpus = await hydrate(ctx, ctx.head, ctx.adopted, signal);
+      try {
+        await ctx.verify();
+        return cache.put(key, ctx, corpus);
+      } catch (error) {
+        corpus.close();
+        throw error;
+      }
+    } finally {
+      // Hand off only after active work and disposal settle, even on abort.
+      const next = waiting.values().next().value;
+      if (next) {
+        waiting.delete(next);
+        next();
+      } else busy = false;
+    }
+  }
+  return { get, clear: cache.clear, keys: cache.keys };
 }

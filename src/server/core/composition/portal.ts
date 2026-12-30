@@ -4,7 +4,7 @@ import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import { createArtifactsModule, createGitHubAccessCoordinator } from '../../slices/artifacts/module.js';
-import { createRepositoryInformationModule, githubPublication, githubSource } from '../../slices/repository-information/module.js';
+import { createRepositoryInformationModule, githubPublication, githubSource, githubSourceMetadata, localEmbedding } from '../../slices/repository-information/module.js';
 import {
   createCopilotCatalog,
   createIdentity,
@@ -58,6 +58,7 @@ export function createConfiguredPortal(
     registry: Registry;
     localSelections?: ReturnType<typeof createLocalSelections>;
     repositoriesRoot?: string;
+    embedding?: typeof localEmbedding;
     keepSignedIn?: ManagementOptions['keepSignedIn'];
   },
   vault: CredentialVault,
@@ -73,7 +74,7 @@ export function createConfiguredPortal(
   const workerContext = createPortalWorkerContext(fetcher);
   const { request } = workerContext;
   const transport = createOAuthTransport(request);
-  const identity = createIdentity({ db, vault, ...setup, ...transport, fetcher: request });
+  const identity = createIdentity({ db, vault, ...setup, ...transport, fetcher: request, onRepositoryDenied });
   const localGit = setup.localSelections && createLocalGitConnector(db, setup.localSelections);
   const resolveRepository = (id: string, requester: Requester) =>
     localGit?.resolve(id, requester) ?? identity.repositoryContext(id, requester);
@@ -124,9 +125,13 @@ export function createConfiguredPortal(
     return { connection, token, subject: connection.subject };
   }
   const coordinator = createGitHubAccessCoordinator({ resolve: resolveGitHub, fetcher: request, now: Date.now });
+  function onRepositoryDenied(id: string) {
+    repositoryInformation.clearRetry(id);
+    cleanCaches();
+  }
   function deny(id: string, owner: Requester, generation: number) {
     const denied = identity.markConnectionDenied(id, owner, generation);
-    if (denied) { repositoryInformation.clearRetry(); cleanCaches(); }
+    if (denied) onRepositoryDenied(id);
     return denied;
   }
   const githubCache = setup.repositoriesRoot ? createGitHubCache(setup.repositoriesRoot, (owner, id) => {
@@ -150,7 +155,7 @@ export function createConfiguredPortal(
     return token;
   }) : undefined;
   function connected(owner: Requester, id: string) {
-    repositoryInformation.clearRetry();
+    repositoryInformation.clearRetry(id);
     workers.initializeArtifactBranch(owner, id);
     if (githubCache) void Promise.resolve().then(() => githubCache.prepare(owner, id))
       .catch(error => logEvent('warn', 'REPOSITORY_PREPARATION_FAILED', {}, error));
@@ -167,12 +172,13 @@ export function createConfiguredPortal(
   function cleanCaches() {
     void sweep().catch(error => logEvent('warn', 'REPOSITORY_CLEANUP_FAILED', {}, error));
   }
+  const embedding = setup.embedding ?? localEmbedding;
   const repositoryInformation = createRepositoryInformationModule({
-    db,
+    db, embedding,
     localGeneration(owner, id) {
       return repositoryAccess(id, owner) === 'valid' ? resolveRepository(id, owner)?.generation : undefined;
     },
-    async access(owner, id) {
+    async access(owner, id, observedRef) {
       if (localGit?.resolve(id, owner)) {
         await localGit.verify(id, owner);
         const binding = localGit.requireBinding(id, owner);
@@ -184,7 +190,9 @@ export function createConfiguredPortal(
       const { connection, subject, token } = resolved;
       const { host } = connection.target;
       const api = coordinator.client(connection, token, owner, id, 6 * 1024 ** 2, 32 * 1024 ** 2, subject);
-      const { pushAllowed } = await api.verifyRepository();
+      const verified = githubSourceMetadata(await api.request(''));
+      if (verified.repositoryId !== connection.repositoryId) throw new ApiFailure('NOT_FOUND');
+      if (verified.source) observedRef?.(verified.source.ref);
       const registration = setup.registry.registration(host, 'repository');
       const profile = await transport.verifyIdentity(registration, await identity.readTokens(connection.grantId, owner), null);
       if (profile.subject !== subject) throw new ApiFailure('ACCESS_DENIED');
@@ -192,9 +200,9 @@ export function createConfiguredPortal(
       const reader = githubSource(connection.repositoryId, (path, signal) => {
         signal.throwIfAborted();
         return api.request(path);
-      }, objects);
+      }, objects, verified);
       return { reader, git: githubPublication(api, objects, profile.label), generation: connection.generation,
-        author: profile.label, writable: pushAllowed === true, host };
+        author: profile.label, writable: verified.pushAllowed, host };
     },
   });
   const artifactsModule = createArtifactsModule({
@@ -580,9 +588,9 @@ export function createConfiguredPortal(
     identity,
     localGit,
     disconnectRepository(connectionId: string, requester: Requester) {
-      if (localGit?.resolve(connectionId, requester)) return localGit.disconnect(connectionId, requester);
-      identity.disconnectRepository(connectionId, requester);
-      repositoryInformation.clearRetry();
+      if (localGit?.resolve(connectionId, requester)) localGit.disconnect(connectionId, requester);
+      else identity.disconnectRepository(connectionId, requester);
+      repositoryInformation.clearRetry(connectionId);
       if (githubCache) cleanCaches();
     },
     transport,
@@ -591,6 +599,8 @@ export function createConfiguredPortal(
     artifactBranches,
     artifactGitHub,
     syncConnectionReadOnly(requester: Requester, connectionId: string) {
+      // Classic Git connects through management rather than the OAuth callback.
+      if (localGit?.resolve(connectionId, requester)) repositoryInformation.clearRetry(connectionId);
       return repositoriesModule.sync(requester, connectionId, { provisionArtifactBranch: false });
     },
     start() {
@@ -613,6 +623,7 @@ export function createConfiguredPortal(
       workers.stop();
       await githubCache?.close();
       await workers.close();
+      await embedding.close?.();
     },
   };
 }

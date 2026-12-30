@@ -60,13 +60,22 @@ the [Linux container](docs/operations.md#linux-container). To run it in its own 
 You need Bash (Git Bash on Windows) and the exact Node.js and npm versions in
 [package.json](package.json). Node.js comes with a different npm, so install the right one with
 `npm install --global npm@<version>`. Factory-managed runs also need Git 2.38 or later.
-The first build downloads and [verifies the offline indexing model](CONTRIBUTING.md#work-locally)
-from Hugging Face (about 35 MB). The running factory never downloads model files.
+Building from source also needs `curl` and the [.NET SDK pin](tools/csharp/global.json)
+for the offline C# indexer. Windows x64, Linux x64 and macOS ARM64 builds bundle
+their own runtime. You don't need .NET to use an installed app.
+On Windows x64, builds and repository indexing also need the
+[Microsoft Visual C++ v14 Redistributable (x64)](docs/operations.md#index-a-repository)
+on the factory host. The factory does not install it.
+The model preparation step downloads about 124 MB of pinned IBM Granite files
+for [manual repository indexing](docs/operations.md#index-a-repository).
+For an [offline build](CONTRIBUTING.md#work-locally), use `--from` instead
+of `--fetch`. The running factory never downloads this model.
 
 ```bash
 git clone https://github.com/arolariu/software-factory.git
 cd software-factory
 npm ci --ignore-scripts --strict-peer-deps
+npm run model:prepare -- --fetch
 npm run build
 npm start
 ```

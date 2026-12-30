@@ -8,6 +8,8 @@ fail() {
 }
 
 repo=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
+fetch_model=0
+if [[ ${1:-} == --fetch-model ]]; then fetch_model=1; shift; fi
 mode=package
 case ${1:-} in
   --dev) mode=dev; shift ;;
@@ -34,12 +36,12 @@ if [[ $mode == package ]]; then
       output=$2
       ;;
     *)
-      fail 'Usage: package-desktop-sidecar.sh [--stage|--dev] [target] | <target> <output>'
+      fail 'Usage: package-desktop-sidecar.sh [--fetch-model] [--stage|--dev] [target] | <target> <output>'
       ;;
   esac
 else
   [[ $# -le 1 ]] ||
-    fail 'Usage: package-desktop-sidecar.sh [--stage|--dev] [target]'
+    fail 'Usage: package-desktop-sidecar.sh [--fetch-model] [--stage|--dev] [target]'
   target=${1:-$(native_target)}
   output=
 fi
@@ -229,6 +231,9 @@ export PATH="$(dirname -- "$packaged_node"):$PATH"
       --no-audit \
       --no-fund
   fi
+  if [[ $fetch_model == 1 ]]; then
+    "$packaged_node" "$npm_cli" run model:prepare -- --fetch
+  fi
   rm -rf -- "$repo/dist"
   "$packaged_node" "$npm_cli" run build
 )
@@ -351,14 +356,18 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
         return found;
       },
     });
-    const { openLocalModel } = await import(`${stage}dist/server/core/composition/embeddings.js`);
-    const model = await openLocalModel();
-    const vector = await model.query("offline", AbortSignal.timeout(30000));
-    if (vector.length !== 384) throw new Error("Offline embedding failed");
     await import(`${stage}dist/server/core/composition/desktop-sidecar.js`);
     process.exit();
   '
 ) || fail 'The staged server needs something that the app does not ship'
+"$packaged_node" "$repo/scripts/smoke-typescript-worker.mjs" \
+  "$stage/dist/server/core/composition/typescript-worker.js" "$stage" ||
+  fail 'The staged TypeScript worker could not bind an approved call'
+"$stage/$node_executable" "$repo/scripts/smoke-csharp.mjs" "$stage/dist/server/csharp" ||
+  fail 'The staged C# compiler could not bind an approved call'
+"$stage/$node_executable" "$repo/scripts/smoke-embedding.mjs" \
+  "$stage/dist/server/core/composition/embeddings.js" "$stage" ||
+  fail 'The staged offline encoder failed'
 
 if [[ $mode == stage ]]; then
   printf 'Staged %s desktop runtime in %s\n' "$target" "$stage"

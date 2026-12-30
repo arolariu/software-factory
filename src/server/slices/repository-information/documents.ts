@@ -7,100 +7,153 @@ import parse from 'remark-parse';
 import { unified } from 'unified';
 import { visit } from 'unist-util-visit';
 import { sha256Hex } from '../../core/security/digest.js';
-import { evidenceIds, terms } from './lexical.js';
-import type { EmbeddingModel, EvidenceRecord, ExtractedFile, SourceFile } from './types.js';
+import { bound, IndexLimit } from './inventory.js';
+import { byteOffsets, evidenceIds, lexical, proseTerms, wordBoundary } from './lexical.js';
+import type { AnalyzedFile, ExtractedFile, PassageBudget, SourceFile } from './types.js';
 
-const markdown = unified().use(parse).use(frontmatter, ['yaml', 'toml']).use(gfm);
+const markdown = unified().use(parse).use(frontmatter, ['yaml', 'toml']).use(gfm).data('fromMarkdownExtensions', [{
+  // Once remark flattens a label into alt text, an autolink is indistinguishable from visible prose.
+  afterExit(token) {
+    if (token.type !== 'labelText' || this.stack.at(-2)?.type !== 'image') return;
+    const fragment = this.stack.at(-1);
+    if (fragment?.type !== 'fragment') return;
+    const source = this.sliceSerialize(token);
+    visit(fragment, ['link', 'html'], node => {
+      if (node.type === 'html' || source[node.position!.start.offset! - token.start.offset] !== '[') {
+        fragment.children = [];
+      }
+    });
+  },
+}]);
+type DocumentTree = ReturnType<typeof markdown.parse>;
 
-function sections(text: string, path: string) {
-  const bom = text.startsWith('\uFEFF') ? 1 : 0;
-  const tree = markdown.parse(text.slice(bom));
-  const slugger = new GithubSlugger();
-  const links: string[] = [];
+// Flattened formatting can contribute to the heading slug, but only literal labels have exact source offsets.
+function imageLabel(alt: string | null | undefined) {
+  return alt && !/[<>]|[^\s@]@[^\s@]+\.|:\/\/|www\./iu.test(alt) ? alt : '';
+}
+
+function mask(tree: DocumentTree, input: string, bytes: Buffer, at: (offset: number) => number) {
+  const definitions = new Map<string, string>();
+  const links: ExtractedFile['links'] = [];
   visit(tree, node => {
-    if ((node.type === 'link' || node.type === 'definition') && node.url.length <= 1024 &&
-      !/^(?:[a-z]+:|\/)|[\\?]/iu.test(node.url)) links.push(node.url);
-  });
-  const first = tree.children[0];
-  const preface = first && ['yaml', 'toml'].includes(first.type) ? first.position!.end.offset! : 0;
-  const starts = [{ offset: preface + bom, title: path, slug: '' }];
-  visit(tree, 'heading', node => {
-    const title = toString(node, { includeHtml: false });
-    starts.push({ offset: node.position!.start.offset! + bom, title: title.slice(0, 256) || path, slug: slugger.slug(title) });
-  });
-  return { starts, links };
-}
-
-function span(bytes: Buffer, start: number, stop: number, count: EmbeddingModel['countTokens']) {
-  let end = Math.min(start + 4096, stop);
-  while (end < stop && (bytes[end]! & 0xc0) === 0x80) end--;
-  const text = bytes.subarray(start, end).toString();
-  if (end === stop && count(text) <= 384) return text;
-  let low = 0, high = text.length;
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if (count(text.slice(0, mid)) <= 384) low = mid;
-    else high = mid - 1;
-  }
-  if (low < text.length && /[\uDC00-\uDFFF]/u.test(text[low]!)) low--;
-  const prefix = text.slice(0, low);
-  for (const separator of ['\n\n', '\n', ' ']) {
-    const cut = prefix.lastIndexOf(separator) + separator.length;
-    if (cut > low * 0.6 && count(prefix.slice(0, cut)) <= 384) return prefix.slice(0, cut);
-  }
-  if (!prefix || count(prefix) > 384) throw new Error('LIMIT_EXCEEDED');
-  return prefix;
-}
-
-export function extractDocument(file: SourceFile, text: string, count: EmbeddingModel['countTokens']): ExtractedFile {
-  const { starts, links } = sections(text, file.path);
-  const anchors = new Map<string, string>();
-  const result: ExtractedFile = { file, records: [], inputs: [], links, anchors };
-  // mdast locates nodes in UTF-16; Git evidence spans count original UTF-8 bytes.
-  let offset = Buffer.byteLength(text.slice(0, starts[0]!.offset));
-  for (const [index, { offset: from, title, slug }] of starts.entries()) {
-    const bytes = Buffer.from(text.slice(from, starts[index + 1]?.offset));
-    let part = 0;
-    for (let cursor = 0; cursor < bytes.length;) {
-      const input = span(bytes, cursor, bytes.length, count);
-      const start = offset + cursor;
-      cursor += Buffer.byteLength(input);
-      if (/^[\s*_#=+>`~-]*$/u.test(input)) continue;
-      const end = offset + cursor;
-      const ids = evidenceIds(file.path, `${slug}:${part++}`, file.blob, start, end);
-      if (slug && part === 1) anchors.set(sha256Hex(slug), ids.id);
-      result.records.push({ ...ids, title, kind: 'section', start, end, terms: terms(input) });
-      result.inputs.push(input);
+    const { start, end } = node.position!;
+    const from = at(start.offset!), to = at(end.offset!);
+    if (node.type === 'definition') {
+      if (!definitions.has(node.identifier)) definitions.set(node.identifier, node.url);
+      bytes.fill(32, from, to);
+    } else if (node.type === 'html') bytes.fill(32, from, to);
+    else if (node.type === 'image' || node.type === 'imageReference') {
+      node.alt = imageLabel(node.alt);
+      const literal = input.startsWith(`![${node.alt}]`, start.offset);
+      bytes.fill(32, from, from + 2);
+      bytes.fill(32, from + 2 + (literal ? Buffer.byteLength(node.alt) : 0), to);
+    } else if (node.type === 'link' || node.type === 'linkReference') {
+      // Retain only the visible label. A bare GFM URL or <autolink> has no separate label.
+      if (input[start.offset!] !== '[') node.children.length = 0;
+      const first = node.children[0], last = node.children.at(-1);
+      bytes.fill(32, from, first ? at(first.position!.start.offset!) : to);
+      if (last) bytes.fill(32, at(last.position!.end.offset!), to);
     }
-    offset += bytes.length;
+  });
+  visit(tree, ['link', 'linkReference'], node => {
+    if (node.type !== 'link' && node.type !== 'linkReference') return;
+    const url = node.type === 'link' ? node.url : definitions.get(node.identifier);
+    if (!url || url.length > 1024 || /^(?:[a-z]+:|\/)|[\\?]/iu.test(url)) return;
+    const { start, end } = node.position!;
+    links.push({ kind: 'link', url, start: at(start.offset!), end: at(end.offset!) });
+    bound('References', 'items', links.length, 4096);
+  });
+  return links;
+}
+
+function sections(tree: DocumentTree, path: string, at: (offset: number) => number) {
+  const first = tree.children[0];
+  const preface = first && ['yaml', 'toml'].includes(first.type) ? at(first.position!.end.offset!) : 0;
+  const starts = [{ offset: preface, title: path, key: '', anchorId: null as string | null }];
+  const slugger = new GithubSlugger();
+  const chain: string[] = [];
+  const occurrences = new Map<string, number>();
+  visit(tree, 'heading', node => {
+    const full = toString(node, { includeHtml: false }).replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim();
+    const title = Array.from(full).slice(0, 256).join('');
+    chain.length = node.depth - 1;
+    chain.push(title);
+    const key = JSON.stringify(chain);
+    const count = (occurrences.get(key) ?? 0) + 1;
+    occurrences.set(key, count);
+    const slug = slugger.slug(full);
+    starts.push({ offset: at(node.position!.start.offset!), title: title || path, key: `${key}:${count}`,
+      anchorId: slug ? sha256Hex(slug) : null });
+    bound('Section records', 'items', starts.length - 1, 4096);
+  });
+  return starts;
+}
+
+function splitAt(bytes: Buffer, masked: Buffer, start: number, end: number, maximum: number) {
+  const inside = (i: number) => (bytes[i]! & 0xc0) === 0x80;
+  while (end < maximum && inside(end)) end++;
+  while (inside(end)) end--;
+  const prefix = masked.toString('utf8', start, end);
+  const context = prefix + masked.toString('utf8', end, end + 4);
+  const offset = wordBoundary(context, prefix.length);
+  // A single word may itself exceed the budget. Fall back to a whole code point.
+  return offset ? start + Buffer.byteLength(prefix.slice(0, offset)) : end;
+}
+
+function passage(bytes: Buffer, masked: Buffer, start: number, stop: number, budget?: PassageBudget) {
+  let end = stop - start <= 4096 ? stop : splitAt(bytes, masked, start, start + 4096, start + 4096);
+  for (;;) {
+    const text = masked.toString('utf8', start, end);
+    if (!budget) return { text, end };
+    const actual = budget.countTokens(text);
+    if (actual <= budget.maxTokens) return { text, end };
+    end = splitAt(bytes, masked, start, start + Math.floor((end - start) / 2), end - 1);
+    if (end === start) throw new IndexLimit({ resource: 'Section records', unit: 'tokens', actual, maximum: budget.maxTokens });
+  }
+}
+
+export function extractDocument(file: SourceFile, text: string, budget?: PassageBudget) {
+  const bom = text.startsWith('\uFEFF') ? 1 : 0;
+  const input = text.slice(bom);
+  const tree = markdown.parse(input);
+  const offsets = byteOffsets(text);
+  const at = (index: number) => offsets(index + bom);
+  const bytes = Buffer.from(text);
+  const searchable = Buffer.from(bytes);
+  const links = mask(tree, input, searchable, at);
+  const starts = sections(tree, file.path, at);
+  const result: ExtractedFile & { passages: string[] } = { file, records: [], links, passages: [] };
+  for (const [index, { offset, title, key, anchorId }] of starts.entries()) {
+    const stop = starts[index + 1]?.offset ?? bytes.length;
+    if (/^[\s*_#=+>`~-]*$/u.test(searchable.subarray(offset, stop).toString())) continue;
+    for (let start = offset; start < stop;) {
+      const { end, text: span } = passage(bytes, searchable, start, stop, budget);
+      result.passages.push(span);
+      const terms = proseTerms(span);
+      const ids = evidenceIds(file.path, key, file.blob, start, end);
+      result.records.push({ ...ids, title, anchorId, kind: 'section', start, end, ...lexical(terms) });
+      bound('Section records', 'items', result.records.length, 4096);
+      start = end;
+    }
   }
   return result;
 }
 
-export function referenceKeys({ file, links }: ExtractedFile, allowed: (path: string) => boolean) {
-  return links.flatMap(link => {
-    const [relative, anchor] = link.split('#');
+export function referenceKeys({ file, links }: ExtractedFile, allowed: (path: string) => boolean): AnalyzedFile['links'] {
+  return links.flatMap(({ url, ...origin }) => {
+    const [relative, anchor, extra] = url.split('#');
+    if (extra !== undefined) return [];
     try {
-      const path = relative ? posix.join(posix.dirname(file.path), decodeURIComponent(relative)) : file.path;
-      return allowed(path) ? [{ pathId: sha256Hex(path), anchorId: anchor ? sha256Hex(decodeURIComponent(anchor).toLowerCase()) : null }] : [];
+      const decoded = decodeURIComponent(relative!);
+      if (/^\/|[\\?:\x00-\x1f]/u.test(decoded)) return [];
+      const path = decoded ? posix.join(posix.dirname(file.path), decoded) : file.path;
+      if (!allowed(path)) return [];
+      const name = anchor ? decodeURIComponent(anchor) : '';
+      const anchorId = name ? sha256Hex(/\.md$/iu.test(path) ? name.toLowerCase() : name) : null;
+      return [{ ...origin, pathId: sha256Hex(path), anchorId }];
     } catch (error) {
       if (error instanceof URIError) return [];
       throw error;
     }
   });
-}
-
-export function resolveReferences(files: readonly {
-  file: SourceFile; records: EvidenceRecord[]; links: ReturnType<typeof referenceKeys>; anchors?: Map<string, string> | undefined;
-}[]) {
-  const paths = new Map(files.map(entry => [sha256Hex(entry.file.path), entry]));
-  const inbound = new Map<string, number>();
-  const edges = files.map(({ links }) => links.map(({ pathId, anchorId }) => {
-    const dest = paths.get(pathId);
-    const target = anchorId ? dest?.anchors?.get(anchorId) : pathId;
-    if (!dest || !target) return { state: 'missing' as const, target: null };
-    inbound.set(pathId, (inbound.get(pathId) ?? 0) + 1);
-    return { state: 'resolved' as const, target };
-  }));
-  return files.map((entry, i) => ({ edges: edges[i]!, inbound: inbound.get(sha256Hex(entry.file.path)) ?? 0 }));
 }

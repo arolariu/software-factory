@@ -5,9 +5,11 @@ import { basename, dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { rolldown } from 'rolldown';
+import { pruneInference } from './prune-inference.mjs';
+import { stageModel } from './stage-model.mjs';
 
 // Native packages have files of their own. Telemetry loads its packages by name, where a bundler can't see it.
-const OUTSIDE = /^(better-sqlite3|koffi|sharp|@huggingface\/transformers|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
+const OUTSIDE = /^(better-sqlite3|koffi|sharp|typescript|@huggingface\/transformers|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
 // Leaves out scripts, such as cytoscape's license-update.mjs.
 const LICENSE_FILE = /^(?:licen[cs]e|copying|notice)(?!.*\.(?:[cm]?[jt]s|json)$)/i;
 export const RULE = '='.repeat(80);
@@ -15,10 +17,11 @@ export const RULE = '='.repeat(80);
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
 /** Bundles the desktop server, copies the folders with its SQL beside it, and returns the packages it still loads. */
-export async function bundleDesktopServer({ input, outDir, sql, encoder }) {
+export async function bundleDesktopServer({ input, workers = [], outDir, sql }) {
   await using build = await rolldown({
-    input: encoder ? [input, encoder] : input,
+    input: [input, ...workers],
     platform: 'node',
+    tsconfig: false, // Inputs are emitted JS; the portal's generated $app config may not exist yet.
     external: OUTSIDE,
     plugins: [{
       name: 'one-main-module',
@@ -103,7 +106,10 @@ export function standardText(name) {
 }
 
 /** Returns the texts of a package's license files. Without any, its manifest has to name a license that we have the text of. */
-export function licenseTexts(folder, { name, version, licenses, license = licenses?.[0]?.type, author, authors = [author?.name ?? author ?? ''] }) {
+export function licenseTexts(folder, {
+  name, version, licenses, license = licenses?.length === 1 ? licenses[0]?.type : undefined,
+  author, authors = [author?.name ?? author ?? ''],
+}) {
   const texts = readdirSync(folder, { withFileTypes: true })
     .filter((entry) => entry.isFile() && LICENSE_FILE.test(entry.name))
     .map((entry) => readText(join(folder, entry.name)));
@@ -133,23 +139,16 @@ if (import.meta.main) {
   const nodeModules = join(stage, 'node_modules');
   const names = await bundleDesktopServer({
     input: join(server, 'core/composition/desktop-sidecar.js'),
-    encoder: join(server, 'slices/repository-information/embeddings.js'),
+    workers: ['typescript-worker.js', 'inference-worker.js', 'embeddings.js']
+      .map(name => join(server, 'slices/repository-information', name)),
     outDir: join(stage, 'dist/server/core/composition'),
     sql: ['schema', 'migrations'].map((folder) => join(server, 'core/persistence', folder)),
   });
-  cpSync(join(server, '../models/bge'), join(stage, 'dist/models/bge'), { recursive: true });
+  cpSync(join(server, 'csharp'), join(stage, 'dist/server/csharp'), { recursive: true });
+  await stageModel(join(server, 'models/granite'), join(stage, 'dist/server/models/granite'));
   // The code of what goes may be in the server's bundle or the portal's, so its license stays.
   mkdirSync(join(stage, 'licenses'), { recursive: true });
   writeFileSync(join(stage, 'licenses/THIRD-PARTY.txt'), thirdPartyLicenses(nodeModules, names));
   keepOnlyPackages(nodeModules, names);
-  // The Node entry point uses native CPU bindings, never the browser distribution.
-  rmSync(join(nodeModules, 'onnxruntime-web/dist'), { recursive: true });
-  const binaries = join(nodeModules, 'onnxruntime-node/bin/napi-v6');
-  for (const platform of readdirSync(binaries)) {
-    const folder = join(binaries, platform);
-    if (platform !== process.platform) rmSync(folder, { recursive: true });
-    else for (const arch of readdirSync(folder)) {
-      if (arch !== process.arch) rmSync(join(folder, arch), { recursive: true });
-    }
-  }
+  await pruneInference(nodeModules);
 }

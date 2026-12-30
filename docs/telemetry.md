@@ -67,49 +67,31 @@ the default branch was already at the advertised tip (`cache.hit`).
 `REPOSITORY_CACHE_FAILED` and `INFORMATION_FETCH_FAILED` distinguish a
 cache failure from a failed optional information-branch fetch.
 `INFORMATION_STAGED` reports `files.count`, `files.reused` and `bytes.count`.
+These measure published shard candidates, matching prior shard digests and
+UTF-8 shard bytes, not source reads or compressed network traffic.
 `INFORMATION_STAGE_REUSED` indicates an explicit retry reused staged files.
 `INFORMATION_PHASE` aggregates `duration_ms` by `index.phase` across files,
 not one event per file. Index failures include `index.phase` and, for measured
 limits, `limit.resource`, `limit.actual` and `limit.maximum`. Active progress
-reads use local authorization only.
+reads use local authorization only. The `embedding` phase includes opening
+the local encoder and encoding file batches. `MODEL_UNAVAILABLE` means a
+model, tokenizer or native runtime check failed, not a Git provider failure.
+An oversized declaration reports its measured `tokens` limit. Never log
+input text, token IDs, vectors or worker diagnostics.
 `INFORMATION_OPERATION` reports elapsed milliseconds and the outcome.
-`INFORMATION_SEARCH` reports elapsed time, candidate and selection counts,
-maximum score and outcome. Scores are channel-specific, not probabilities:
-cosine for prose, normalized BM25 for symbols and 1 for exact symbols.
-These scores exclude reranking bonuses. Both direct and related results
-count as successful searches; success does not establish support. The
-reader does not log missing names or query offsets.
-Look for `INFORMATION_OPERATION_FAILED`,
-`INFORMATION_INSPECTION_FAILED` and `INFORMATION_SEARCH_STOPPED` when a check
-fails. Do not attach queries, paths, Git authors, excerpts or vectors to logs.
+Look for `INFORMATION_OPERATION_FAILED` and `INFORMATION_INSPECTION_FAILED`
+when a check fails. Do not attach paths, Git authors or excerpts to logs.
+The server-only `INFORMATION_CANDIDATES` and `INFORMATION_RESOLUTION`
+debug events report only `count`: the number of candidates returned or
+whether one selection was released (zero or one). A zero does not distinguish
+an empty result from a failure. Never include queries, exclusions, handles,
+evidence IDs, observations, links, source bytes or provider errors.
 The [synthetic evaluation](../src/server/slices/repository-information/evaluation.test.ts)
-measures cold and warm queries separately; its scores are not rollout gates.
-The [v3 evaluation](../src/server/slices/repository-information/evaluation-v3.test.ts)
-compares resolved answers with a frozen baseline. Run `npm test -- evaluation-v3 --silent=false`
-for aggregate first, top-three, top-eight and mean reciprocal rank (misses
-score zero). The held-out groups each retained six of six answers in eight.
-First-place code answers rose from zero to six; first-place prose answers
-fell from six to four, with all six still in three. The suite also checks
-abstentions and partial results independently of answer rank. It measures
-retrieval, not the quality of generated issues.
-
-The following two measurements used the **previous encoder**, not BGE.
-One Windows x64 run on an AMD EPYC 7763 with 64 GiB RAM and four synthetic
-files took 693 ms to index, 31 ms for the first query and 6.5 ms for the
-second. The initial tree was 15,689 bytes; changing one file changed 3,534
-bytes of uncompressed content including the manifest. Process RSS increased
-by about 37 MiB over the exercise. These are in-process fixture observations,
-not Git storage sizes, provider latencies or production targets.
-
-An offline Windows x64 replay of `e66ae9d923` used a disposable Git remote,
-scripted provider checks and the packaged encoder. The initial transfer took
-7.8 s locally. With that copy ready, indexing 994 eligible files took 45.4 s
-and published 798 paths (22,024,854 bytes) using Git. An unchanged check took
-3.1 s; a one-file update forced through the same Git transport took 9.6 s.
-There were two source batches, no per-file REST reads and no provider calls
-for active progress. These timings exclude real GitHub latency. A trial
-Int8 conversion changed ranked results on two of ten queries and candidate
-counts on all ten, so the index keeps Float32 vectors.
+checks which shards change on refresh and what remains after deletion.
+The [paired connector tests](../src/server/core/composition/repository-information.test.ts)
+count source batches, conditional writes, pack pushes and progress requests
+against a file-only fixture. No repository identifiers, source, compiler
+diagnostics or per-file timing belong in these measurements.
 
 ## Configure export
 

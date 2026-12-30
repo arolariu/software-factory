@@ -66,7 +66,7 @@ const FAILED_ROLES: Partial<Record<PieceBlocker, SessionRole>> = {
   reviewer_failed: 'reviewer',
 };
 const WAIT_NOTES = new Set<string>(Object.values(gateNotes));
-const INFORMATIONAL_NOTES = new Set<string>([pieceNotes.planChanged, pieceNotes.reviewChangedCode]);
+const INFORMATIONAL_NOTES = new Set<string>([pieceNotes.planChanged]);
 const OPERATION_KINDS: Partial<Record<RequestKind, OperationDto['kind']>> = {
   plan_decision: 'plan_decision',
   action: 'run_action',

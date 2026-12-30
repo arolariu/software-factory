@@ -85,10 +85,10 @@ it('can close but not merge after a source is replaced with unrelated history', 
 
 it('shows gitlink changes even when the local diff configuration hides submodules', async () => {
   const { connector, binding, git, initial } = await connectedFixture();
-  git('config', 'diff.ignoreSubmodules', 'all');
   git('checkout', '-qb', 'modules');
   git('update-index', '--add', '--cacheinfo', `160000,${initial},vendor`);
   git('commit', '-qm', 'Link dependency');
+  git('config', 'diff.ignoreSubmodules', 'all');
   const pulls = connector.standalone(binding);
   await pulls.write({ action: 'create', generation: binding.generation, requestId: 'link', title: 'Link',
     source: 'modules', target: 'main', body: '', draft: false });
