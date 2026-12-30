@@ -84,14 +84,15 @@ async function inspect(packs: readonly Pack[], current: Awaited<ReturnType<typeo
 function transfers(fetcher: typeof fetch) {
   const pending = new Map<string, Transfer>();
   let active: Transfer | undefined;
-  function start(file: PackFile, transfer: Transfer, deadline: AbortSignal) {
+  function start(file: PackFile, transfer: Transfer) {
     let held = 0;
     for (const item of pending.values()) if (item.result) held += item.bytes;
     if (held + file.bytes > maxPackStorageBytes) throw new Error('PACK_FULL');
-    return download(file, fetcher, AbortSignal.any([transfer.controller.signal, deadline]));
+    // A late waiter can outlive the initiator, but cannot extend the transfer's own deadline.
+    return download(file, fetcher, AbortSignal.any([transfer.controller.signal, AbortSignal.timeout(240_000)]));
   }
 
-  return (files: readonly PackFile[], signal: AbortSignal, deadline: AbortSignal) => {
+  return (files: readonly PackFile[], signal: AbortSignal) => {
     const claims = new Map<string, Transfer>();
     for (const { sha256, bytes } of files) {
       const item = pending.get(sha256) ?? { controller: new AbortController(), waiters: 0, bytes };
@@ -104,7 +105,7 @@ function transfers(fetcher: typeof fetch) {
         signal.throwIfAborted();
         active = claims.get(file.sha256)!;
         try {
-          active.result ??= start(file, active, deadline);
+          active.result ??= start(file, active);
           return await active.result;
         } finally { active = undefined; }
       },
@@ -138,9 +139,8 @@ function writer(fetcher: typeof fetch) {
       const count = jobs.get(key) ?? 0;
       if (count >= 8 || (!count && jobs.size >= 8)) throw new Error('PACK_BUSY');
       jobs.set(key, count + 1);
-      const deadline = AbortSignal.timeout(120_000);
-      const bounded = AbortSignal.any([signal, deadline]);
-      const files = claim(review?.missing ?? [], bounded, deadline);
+      const bounded = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+      const files = claim(review?.missing ?? [], bounded);
       let started = false;
       const done = tail.then(async () => {
         bounded.throwIfAborted();

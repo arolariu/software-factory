@@ -39,6 +39,17 @@ function fixture(fetcher: typeof fetch = async url => new Response(url === share
   return { root, source, request, installed, open, store: open() };
 }
 
+function fakeDeadlines() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  // Node's AbortSignal.timeout uses an internal timer outside Vitest's clock.
+  const deadlines = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException('deadline', 'TimeoutError')), ms);
+    return controller.signal;
+  });
+  onTestFinished(() => { deadlines.mockRestore(); vi.useRealTimers(); });
+}
+
 it('never fetches while planning, on a changed plan or from a stale approval', async () => {
   const { store, request, open } = fixture();
   const plan = await store.plan(release);
@@ -257,6 +268,50 @@ it('bounds a stalled stream and keeps staging invisible during inspection', asyn
   await expect(store.lease(shared)).rejects.toThrow('PACK_MISSING');
   timeout.abort(new DOMException('deadline', 'TimeoutError'));
   await expect(work).rejects.toMatchObject({ name: 'TimeoutError' });
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it.each(['cancelled', 'timed out'])('serves a late waiter after the initiator %s and its deadline passed', async mode => {
+  fakeDeadlines();
+  const started = Promise.withResolvers<void>(), response = Promise.withResolvers<Response>();
+  const { store, request } = fixture(async () => { started.resolve(); return response.promise; });
+  const controller = new AbortController();
+  const first = store.install(await store.plan([firstPack]), controller.signal);
+  await started.promise;
+  vi.advanceTimersByTime(110_000);
+  const late = store.install(await store.plan([firstPack]), signal);
+  if (mode === 'cancelled') controller.abort();
+  vi.advanceTimersByTime(11_000);
+  await expect(first).rejects.toMatchObject({ name: mode === 'cancelled' ? 'AbortError' : 'TimeoutError' });
+  response.resolve(new Response('abc'));
+  await expect(late).resolves.toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect((await store.plan([firstPack])).missingBytes).toBe(0);
+});
+
+it('counts queue time for each waiter and caps a shared stream despite new arrivals', async () => {
+  fakeDeadlines();
+  const reading = Promise.withResolvers<void>(), started = Date.now();
+  let cancelledAt: number | undefined;
+  const { store, root, request } = fixture(async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(Buffer.from('a')); },
+    pull() { reading.resolve(); },
+    cancel() { cancelledAt = Date.now() - started; },
+  })));
+  const views = await Promise.all([1, 2, 3].map(() => store.plan([firstPack])));
+  const first = store.install(views[0]!, signal);
+  await reading.promise;
+  vi.advanceTimersByTime(110_000);
+  const queued = store.install(views[1]!, signal);
+  vi.advanceTimersByTime(110_000);
+  await expect(first).rejects.toMatchObject({ name: 'TimeoutError' });
+  const last = store.install(views[2]!, signal);
+  vi.advanceTimersByTime(10_000);
+  await expect(queued).rejects.toMatchObject({ name: 'TimeoutError' });
+  vi.advanceTimersByTime(10_000);
+  await expect(last).rejects.toMatchObject({ name: 'TimeoutError' });
+  expect(cancelledAt).toBe(240_000);
+  expect(request).toHaveBeenCalledTimes(1);
   expect(readdirSync(root)).toEqual([]);
 });
 
