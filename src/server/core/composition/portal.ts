@@ -4,7 +4,7 @@ import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import { createArtifactsModule, createGitHubAccessCoordinator } from '../../slices/artifacts/module.js';
-import { createRepositoryInformationModule, githubPublication, githubSource, localEmbedding } from '../../slices/repository-information/module.js';
+import { createRepositoryInformationModule, githubPublication, githubSource, githubSourceMetadata, localEmbedding } from '../../slices/repository-information/module.js';
 import {
   createCopilotCatalog,
   createIdentity,
@@ -190,7 +190,8 @@ export function createConfiguredPortal(
       const { connection, subject, token } = resolved;
       const { host } = connection.target;
       const api = coordinator.client(connection, token, owner, id, 6 * 1024 ** 2, 32 * 1024 ** 2, subject);
-      const verified = await api.verifyRepository();
+      const verified = githubSourceMetadata(await api.request(''));
+      if (verified.repositoryId !== connection.repositoryId) throw new ApiFailure('NOT_FOUND');
       const registration = setup.registry.registration(host, 'repository');
       const profile = await transport.verifyIdentity(registration, await identity.readTokens(connection.grantId, owner), null);
       if (profile.subject !== subject) throw new ApiFailure('ACCESS_DENIED');
@@ -200,7 +201,7 @@ export function createConfiguredPortal(
         return api.request(path);
       }, objects, verified);
       return { reader, git: githubPublication(api, objects, profile.label), generation: connection.generation,
-        author: profile.label, writable: verified.pushAllowed === true, host };
+        author: profile.label, writable: verified.pushAllowed, host };
     },
   });
   const artifactsModule = createArtifactsModule({

@@ -16,6 +16,36 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('pins the exact GitHub default even when trimming would select another valid branch', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
+  const { owner, id, module, pin, index } = pair.github;
+  await index();
+  pair.changeDefault('reviewed\u00a0');
+  const path = '/repos/fixture/catalog/git/ref/heads/reviewed%C2%A0';
+  pair.respondOnce(path, async () => Response.json({
+    ref: 'refs/heads/reviewed\u00a0', object: { type: 'commit', sha: pin.commit },
+  }));
+  const start = pair.paths.length;
+  const status = await module.status(owner, id);
+  expect(status.source).toEqual({ ref: 'refs/heads/reviewed\u00a0', commit: pin.commit });
+  expect(status.state).toBe('stale');
+  expect(pair.paths.slice(start, start + 3)).toEqual(['/repos/fixture/catalog', '/user', path]);
+});
+
+it('requires the bound GitHub repository ID and explicit boolean push permission', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
+  const { owner, id, module } = pair.github;
+  const repo = '/repos/fixture/catalog';
+  for (const permissions of [undefined, null, { push: 'true' }, { push: 1 }]) {
+    pair.respondOnce(repo, async () => Response.json({ id: 91, default_branch: 'reviewed', permissions }));
+    expect(await module.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'ACCESS_DENIED' });
+  }
+  const start = pair.paths.length;
+  pair.respondOnce(repo, async () => Response.json({ id: 92, default_branch: 'reviewed', permissions: { push: true } }));
+  await expect(module.status(owner, id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(pair.paths.slice(start)).toEqual([repo]);
+});
+
 it('verifies GitHub metadata once per observation around warm search and resolution', async () => {
   const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
   const { owner, id, module, index } = pair.github;

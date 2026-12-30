@@ -200,8 +200,13 @@ it('pins only the exact GitHub branch ref without requesting commit patches', as
     const source = githubSource('42', async path => path ? response : { id: 42, default_branch: branch });
     await expect(source.pin(signal)).rejects.toThrow();
   }
-  const invalid = githubSource('42', async () => ({ id: 42, default_branch: '../main' }));
-  await expect(invalid.pin(signal)).rejects.toThrow('Invalid source ref');
+  for (const invalid of ['../main', 'reviewed ', 'a\nb', 'a..b', 'a.lock/b']) {
+    const source = githubSource('42', async path => {
+      if (path) throw new Error('Unexpected ref probe');
+      return { id: 42, default_branch: invalid };
+    });
+    await expect(source.pin(signal)).rejects.toThrow('Invalid source ref');
+  }
 });
 
 it('pins a non-main GitHub default and refuses a partial tree', async () => {

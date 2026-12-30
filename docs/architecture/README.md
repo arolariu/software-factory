@@ -381,8 +381,9 @@ start checked on a later review of the same binding, ref and policy.
 The slice extracts selected Markdown and declarations and enriches that
 evidence with local vectors in a single snapshot. It checks the resulting
 shards and verifies both revisions before publication.
-GitHub pins the exact default branch through the Git ref endpoint, checking
-the ref name and commit object ID without requesting commit patches.
+Each GitHub observation checks the repository ID and push permission and
+uses the exact, untrimmed default branch from that same response. The Git ref
+endpoint confirms the ref name and commit object ID without returning commit patches.
 Selection precedes blob batching, record reuse and link resolution. During
 extraction, the server yields between files after 16 ms of work so progress
 and cancellation requests can run even when all reads resolve from memory.

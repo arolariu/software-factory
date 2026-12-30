@@ -93,9 +93,15 @@ function conditionalCommit(git: (...args: string[]) => string, body: string) {
 function scriptedGitHub(git: (...args: string[]) => string, source: () => string) {
   const paths: string[] = [];
   let defaultBranch: string | null = 'reviewed';
+  const overrides = new Map<string, () => Promise<Response>>();
   const request: typeof fetch = async (url, options) => {
     const path = new URL(String(url)).pathname;
     paths.push(path);
+    const override = overrides.get(path);
+    if (override) {
+      overrides.delete(path);
+      return override();
+    }
     if (path === '/graphql') {
       transport.mutations++;
       return conditionalCommit(git, String(options?.body));
@@ -125,7 +131,8 @@ function scriptedGitHub(git: (...args: string[]) => string, source: () => string
     }
     throw new Error('Unexpected GitHub operation');
   };
-  return { paths, request, changeDefault(branch: string | null) { defaultBranch = branch; } };
+  return { paths, request, changeDefault(branch: string | null) { defaultBranch = branch; },
+    respondOnce(path: string, response: () => Promise<Response>) { overrides.set(path, response); } };
 }
 
 async function createPair(files: ReadonlyMap<string, string>, embedding: Parameters<typeof createConfiguredPortal>[1]['embedding']) {
@@ -151,7 +158,7 @@ async function createPair(files: ReadonlyMap<string, string>, embedding: Paramet
   writeFileSync(join(root, 'README.md'), '# Uncommitted\n');
   const localSelections = createLocalSelections(db, data);
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture' }]);
-  const { paths, request, changeDefault } = scriptedGitHub(git, () => commit);
+  const { paths, request, changeDefault, respondOnce } = scriptedGitHub(git, () => commit);
   const repositoriesRoot = join(data, 'repositories');
   const vaultKey = randomBytes(32);
   const open = () => createConfiguredPortal(db, { origin: 'https://factory.example', registry, localSelections, repositoriesRoot,
@@ -260,7 +267,7 @@ async function createPair(files: ReadonlyMap<string, string>, embedding: Paramet
       transport.commands.length = 0;
       return { head, batches: () => transport.commands.filter(args => args.includes('--batch')).length };
     },
-    git, repositoriesRoot, paths, changeDefault, cacheStatus: () => githubCache!.status(owner, hosted.id),
+    git, repositoriesRoot, paths, changeDefault, respondOnce, cacheStatus: () => githubCache!.status(owner, hosted.id),
     deny: () => identity.markConnectionDenied(hosted.id, owner, hosted.generation!),
   };
 }

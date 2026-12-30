@@ -1,9 +1,14 @@
 import Type from 'typebox';
+import { ApiFailure } from '../../core/http/problems.js';
 import { payload } from '../../core/provider/github-rest.js';
 import { SourceFailure, type SourceFile, type SourceReader } from './types.js';
 
 const sha = Type.String({ pattern: '^[0-9a-f]{40}$' });
-const branchName = Type.String({ minLength: 1 });
+const repositorySchema = Type.Object({
+  id: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  default_branch: Type.Optional(Type.Unknown()),
+  permissions: Type.Optional(Type.Unknown()),
+});
 const treeSchema = Type.Object({
   truncated: Type.Literal(false),
   tree: Type.Array(Type.Object({
@@ -12,11 +17,29 @@ const treeSchema = Type.Object({
   }), { maxItems: 100_000 }),
 });
 
+function defaultRef(name: unknown) {
+  if (typeof name !== 'string' || !name) return null;
+  const parts = name.split('/');
+  // Git excludes ASCII spaces and control bytes, not Unicode whitespace.
+  if (/[\x00-\x20\x7f\\~^:?*[]/u.test(name) || name.includes('..') || name.includes('@{') || name.endsWith('.') ||
+    parts.some(part => !part || part.startsWith('.') || part.endsWith('.lock'))) {
+    throw new SourceFailure('STALE', 'Invalid source ref');
+  }
+  return { ref: `refs/heads/${name}`, path: `/git/ref/heads/${parts.map(encodeURIComponent).join('/')}` };
+}
+
+export function githubSourceMetadata(value: unknown) {
+  const { id, default_branch, permissions } = payload(repositorySchema, value);
+  const pushAllowed = typeof permissions === 'object' && permissions !== null && !Array.isArray(permissions) &&
+    'push' in permissions && permissions.push === true;
+  return { repositoryId: String(id), source: defaultRef(default_branch), pushAllowed };
+}
+
 export function githubSource(repositoryId: string, get: (path: string, signal: AbortSignal) => Promise<unknown>, objects?: {
   verify?(): void;
   list(commit: string, signal: AbortSignal): Promise<readonly SourceFile[]>;
   batch(files: readonly SourceFile[], signal: AbortSignal): Promise<readonly Uint8Array[]>;
-}, verified?: { defaultBranch: string | null }): SourceReader {
+}, verified?: ReturnType<typeof githubSourceMetadata>): SourceReader {
   const blobs = new Map<string, Uint8Array>();
   return {
     async preload(files, signal) {
@@ -27,20 +50,12 @@ export function githubSource(repositoryId: string, get: (path: string, signal: A
       files.forEach((file, i) => blobs.set(file.blob, data[i]!));
     },
     async pin(signal) {
-      let name: string;
-      if (verified) {
-        // The access check already matched this repository ID. A missing default is not a reason to retry.
-        name = payload(branchName, verified.defaultBranch);
-      } else {
-        const repo = payload(Type.Object({ id: Type.Integer(), default_branch: branchName }), await get('', signal));
-        if (String(repo.id) !== repositoryId) throw new SourceFailure('STALE', 'Repository binding changed');
-        name = repo.default_branch;
-      }
-      const branch = name.split('/');
-      if (branch.some(part => !part || part === '.' || part === '..')) throw new SourceFailure('STALE', 'Invalid source ref');
-      const ref = `refs/heads/${name}`;
+      const repo = verified ?? githubSourceMetadata(await get('', signal));
+      if (repo.repositoryId !== repositoryId) throw new SourceFailure('STALE', 'Repository binding changed');
+      if (!repo.source) throw new ApiFailure('PROVIDER_ERROR');
+      const { ref, path } = repo.source;
       const target = payload(Type.Object({ ref: Type.String(), object: Type.Object({ type: Type.Literal('commit'), sha }) }),
-        await get(`/git/ref/heads/${branch.map(encodeURIComponent).join('/')}`, signal));
+        await get(path, signal));
       if (target.ref !== ref) throw new SourceFailure('STALE', 'Source ref changed');
       return { repositoryId, ref, commit: target.object.sha };
     },

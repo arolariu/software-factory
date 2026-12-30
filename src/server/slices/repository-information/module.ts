@@ -1,13 +1,13 @@
 import { closeLocalModel, descriptor, openLocalModel } from './embeddings.js';
 import { githubPublication } from './github-publication.js';
-import { githubSource } from './github-source.js';
 import { operations } from './operations.js';
 import { evidenceReader } from './reader.js';
 import { bulkCosine } from './retrieval.js';
 import { informationStore } from './store.js';
 import type { InformationDeps } from './types.js';
 
-export { githubPublication, githubSource };
+export { githubPublication };
+export { githubSource, githubSourceMetadata } from './github-source.js';
 export { EvidenceFailure } from './selection.js';
 export type { EvidenceSelection, ResolvedEvidence } from './types.js';
 
