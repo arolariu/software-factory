@@ -1,5 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { ApiFailure } from '../../core/http/problems.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
 import { SourceFailure } from './types.js';
 
@@ -36,6 +37,63 @@ it.each(['status', 'discover'])('retires an in-flight resolution when %s observe
   expect(pin).toHaveBeenCalledTimes(3);
 });
 
+it('retires a resolution as soon as status sees a stale pin, before a stalled head fails', async () => {
+  const { owner, id, service, access, state, resolve } = await fixture();
+  const reading = Promise.withResolvers<void>();
+  const bytes = Promise.withResolvers<Buffer>();
+  const read = vi.spyOn(access.reader, 'read').mockImplementationOnce(() => {
+    reading.resolve();
+    return bytes.promise;
+  });
+  const pin = vi.spyOn(access.reader, 'pin');
+  const resolution = resolve();
+  await reading.promise;
+  const checking = Promise.withResolvers<void>();
+  const head = Promise.withResolvers<string | null>();
+  vi.spyOn(access.git, 'head').mockImplementationOnce(() => {
+    checking.resolve();
+    return head.promise;
+  });
+  const { source } = state;
+  state.source = 'd'.repeat(40);
+  const status = service.status(owner, id);
+  await checking.promise;
+  state.source = source;
+  bytes.resolve(Buffer.from('guide'));
+  try {
+    await expect(resolution).rejects.toMatchObject({ code: 'STALE' });
+  } finally {
+    head.reject(new Error('offline'));
+    await expect(status).rejects.toThrow('offline');
+  }
+  await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(read).toHaveBeenCalledOnce();
+  expect(pin).toHaveBeenCalledTimes(3);
+});
+
+it.each(['author', 'generation'])('retires a changed %s even when status cannot read the pin', async field => {
+  const { owner, id, service, deps, access, resolve } = await fixture();
+  const change = field === 'author' ? { author: 'other' } : { generation: access.generation + 1 };
+  vi.spyOn(deps, 'access').mockResolvedValueOnce({ ...access, ...change });
+  vi.spyOn(access.reader, 'pin').mockRejectedValueOnce(new Error('offline'));
+  await expect(service.status(owner, id)).rejects.toThrow('offline');
+  await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+});
+
+it('retires bindings present when the second observation in a recheck is denied', async () => {
+  const { owner, id, service, deps, access, state, select } = await fixture();
+  const pending = Promise.withResolvers<string | null>();
+  vi.spyOn(access.git, 'head').mockReturnValueOnce(pending.promise);
+  const recheck = service.recheck(owner, id);
+  await setImmediate();
+  service.clearRetry(id);
+  const renewed = await select();
+  vi.spyOn(deps, 'access').mockRejectedValueOnce(new ApiFailure('ACCESS_DENIED'));
+  pending.resolve(state.head);
+  await expect(recheck).rejects.toThrow('ACCESS_DENIED');
+  await expect(renewed()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+});
+
 it('retires prior grants on confirmed principal, information head and source identity changes from status', async () => {
   const { owner, id, service, deps, access, state, select, resolve } = await fixture();
   const status = () => service.status(owner, id);
@@ -65,6 +123,8 @@ it('does not revoke trusted reads on write refusal, temporary failure or an unre
   await expect(resolve()).resolves.toMatchObject({ text: 'guide' });
   vi.spyOn(access.git, 'head').mockRejectedValueOnce(new Error('offline'));
   await expect(service.status(owner, id)).rejects.toThrow('offline');
+  const cancel = AbortSignal.abort(new Error('STALE'));
+  await expect(service.discover(owner, id, cancel)).rejects.toBe(cancel.reason);
   const { source } = state;
   state.source = 'd'.repeat(40);
   await service.status({ id: 'other' }, id);

@@ -82,8 +82,8 @@ function admission(deps: InformationDeps, store: Store, ctx: Context) {
   return { cacheKey, groups: scope.groups, head: ctx.head, adopted: !!receipt.adopted };
 }
 
-async function checked(deps: InformationDeps, store: Store, owner: Requester, id: string, signal: AbortSignal) {
-  const observed = await observe(deps, undefined, owner, id, signal);
+async function checked(deps: InformationDeps, store: Store, read: () => Promise<Context>, signal: AbortSignal) {
+  const observed = await read();
   const trust = admission(deps, store, observed);
   const descriptor = canonicalJson(observed.embedding.descriptor);
   const ctx = { ...observed, ...trust, descriptor, store, check, verify };
@@ -94,10 +94,7 @@ async function checked(deps: InformationDeps, store: Store, owner: Requester, id
   }
   async function verify() {
     check();
-    const fresh = await observe(deps, undefined, owner, id, signal);
-    const change = contextChange(ctx, fresh);
-    if (change === 'ACCESS_DENIED') throw new ApiFailure('ACCESS_DENIED');
-    if (change) throw new Error('STALE');
+    const fresh = await read();
     check();
     // Cold adoption preloads source blobs. Lend only the clean reader from
     // the final observation, not the one that rebuilt the index.
@@ -118,40 +115,54 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
   function clear(id?: string) {
     invalidate(id, undefined, id ? new ApiFailure('ACCESS_DENIED') : undefined);
   }
-  function knownKeys(owner: Requester, id: string) {
+  function knownKeys(owner: Requester, id: string): SnapshotKey[] {
     const keys = new Set(cache.keys());
     for (const read of active) {
       if (read.cacheKey && !read.controller.signal.aborted) keys.add(read.cacheKey);
     }
     return [...keys].filter(key => key.id === id && key.owner === owner.id);
   }
-  function watch(owner: Requester, id: string) {
-    const previous = knownKeys(owner, id);
+  function watchKeys(keys: SnapshotKey[], verifying?: SnapshotKey) {
+    const previous = new Set(keys);
     return {
-      observed(ctx: Parameters<typeof bindingDigest>[0] & { author: string }) {
-        if (!previous.length) return;
-        const binding = bindingDigest(ctx);
-        const principal = sha256Hex(ctx.author);
+      observed(binding: Partial<SnapshotKey['binding']>) {
         for (const key of previous) {
-          if (key.principal !== principal) invalidate(id, key, new Error('UNVERIFIED'));
-          else if (key.binding !== binding) invalidate(id, key, new Error('STALE'));
+          const change = contextChange(key.binding, binding);
+          if (!change) continue;
+          previous.delete(key);
+          if (change === 'ACCESS_DENIED') {
+            invalidate(key.id, key, key === verifying ? new ApiFailure('ACCESS_DENIED') : new Error('UNVERIFIED'));
+          } else {
+            // A superseded local receipt is unverified, not just behind the source.
+            const trusted = knownHead(store, { id: key.id, ...key.binding });
+            invalidate(key.id, key, new Error(trusted ? 'STALE' : 'UNVERIFIED'));
+          }
         }
       },
       rejected(error: unknown) {
         if (denied(error) || (error instanceof Error && rejectedSnapshot(error))) {
-          for (const key of previous) invalidate(id, key, error);
+          for (const key of previous) invalidate(key.id, key, error);
+          previous.clear();
         }
       },
     };
+  }
+  function watch(owner: Requester, id: string) {
+    return watchKeys(knownKeys(owner, id));
   }
   async function current(owner: Requester, id: string, signal: AbortSignal, warmOnly = false) {
     // Capture identities, not just digests: an old observation must not
     // retire a new incarnation of the same binding after restoration.
     const previous = knownKeys(owner, id);
+    const initial = watchKeys(previous);
     const request: ActiveRead = { id, controller: new AbortController() };
     active.add(request);
     signal = AbortSignal.any([signal, request.controller.signal]);
     let borrowed: Disposable | undefined;
+    function read() {
+      const observer = { watch: () => request.cacheKey ? watchKeys(knownKeys(owner, id), request.cacheKey) : initial };
+      return observe(deps, observer, owner, id, signal);
+    }
     function release() {
       active.delete(request);
       borrowed?.[Symbol.dispose]();
@@ -162,21 +173,18 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       if (request.controller.signal.aborted || (signal.aborted && signal.reason === error)) throw signal.reason;
       if (!(error instanceof EvidenceFailure)) {
         request.controller.abort(error);
-        if (denied(error) || (error instanceof Error && rejectedSnapshot(error))) {
-          if (request.cacheKey) invalidate(id, request.cacheKey, error);
-          else for (const key of previous) invalidate(id, key, error);
-        }
+        if (request.cacheKey) watchKeys([request.cacheKey]).rejected(error);
+        else initial.rejected(error);
       }
       throw error;
     }
     try {
-      const ctx = await checked(deps, store, owner, id, signal);
+      const ctx = await checked(deps, store, read, signal);
       for (const key of previous) {
         if (key.digest !== ctx.cacheKey) invalidate(id, key, new Error(key.model === ctx.descriptor ? 'UNVERIFIED' : 'INCOMPATIBLE'));
       }
       request.cacheKey = knownKeys(owner, id).find(key => key.digest === ctx.cacheKey) ??
-        { id, owner: owner.id, digest: ctx.cacheKey, model: ctx.descriptor,
-          binding: bindingDigest(ctx), principal: sha256Hex(ctx.author) };
+        { id, owner: owner.id, digest: ctx.cacheKey, model: ctx.descriptor, binding: ctx.binding };
       const data = await cache.get(request.cacheKey, ctx, signal, warmOnly);
       borrowed = data;
       ctx.check();

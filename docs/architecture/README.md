@@ -427,7 +427,9 @@ private approval revision, publication receipt, pending work and processing
 versions. They recheck before returning, including after inference or a blob
 read. Confirmed drift, loss of read access or narrower approval retires the
 affected snapshot, including queued loads, active readers and query handles.
-This also applies when a status poll or indexing command observes the change.
+Readers, status polls and indexing commands retire the snapshot as soon as
+they confirm a change, even if the next check stalls or fails. A timeout or
+caller cancellation alone does not invalidate other reads.
 Restoring the same binding does not revive old queries. Losing write access
 alone does not revoke trusted reads.
 Classic Git uses the approved root and committed target, never working files.

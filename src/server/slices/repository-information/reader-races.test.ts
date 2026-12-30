@@ -35,6 +35,38 @@ it('does not issue a grant after another request observes a replacement principa
   expect((await search()).reason).toBeNull();
 });
 
+it.each(['author', 'generation', 'pin'])('retires a previous grant on %s drift even if the next reader probe fails', async field => {
+  const { owner, id, service, access, deps, search, selection } = await fixture();
+  const first = await selection();
+  if (field === 'pin') {
+    const pin = await access.reader.pin(signal);
+    vi.spyOn(access.reader, 'pin').mockResolvedValueOnce({ ...pin, ref: 'refs/heads/other' });
+    vi.spyOn(access.git, 'head').mockRejectedValueOnce(new Error('offline'));
+  } else {
+    const change = field === 'author' ? { author: 'other' } : { generation: access.generation + 1 };
+    vi.spyOn(deps, 'access').mockResolvedValueOnce({ ...access, ...change });
+    vi.spyOn(access.reader, 'pin').mockRejectedValueOnce(new Error('offline'));
+  }
+  expect((await search()).reason).toBe('FAILED');
+  await expect(service.resolve(owner, id, first, signal)).rejects.toMatchObject({ code: 'UNVERIFIED' });
+});
+
+it('retires a grant immediately when final verification sees a changed pin before a head failure', async () => {
+  const { owner, id, service, access, selection } = await fixture();
+  const first = await selection();
+  const resolve = () => service.resolve(owner, id, first, signal);
+  const original = access.reader.read;
+  const read = vi.spyOn(access.reader, 'read').mockImplementationOnce(async (...args) => {
+    vi.spyOn(access.reader, 'pin').mockResolvedValueOnce({ ...args[0], commit: 'd'.repeat(40) });
+    vi.spyOn(access.git, 'head').mockRejectedValueOnce(new Error('offline'));
+    return original(...args);
+  });
+  await expect(resolve()).rejects.toMatchObject({ code: 'STALE' });
+  vi.mocked(access.git.head).mockRestore();
+  await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(read).toHaveBeenCalledOnce();
+});
+
 it('retires cold and queued discoveries on a replacement principal before a cache slot exists', async () => {
   const { owner, id, service, access, deps, search, state } = await fixture();
   const entered = Promise.withResolvers<void>();

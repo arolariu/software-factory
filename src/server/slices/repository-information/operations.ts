@@ -13,7 +13,7 @@ import { publication, treeDigest } from './publication.js';
 import type { evidenceReader } from './reader.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
 import { type informationStore, receiptFingerprint } from './store.js';
-import type { InformationDeps, SnapshotTree } from './types.js';
+import type { InformationDeps, SnapshotKey, SnapshotTree } from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>>;
 type Store = ReturnType<typeof informationStore>;
@@ -42,23 +42,34 @@ function advance(job: Job, phase: Progress['phase']) {
   job.phase = phase;
 }
 
-export async function observe(deps: InformationDeps, retry: Pick<Reader, 'clear' | 'watch'> | undefined, owner: Requester, id: string,
-  signal = AbortSignal.timeout(30_000)) {
+export async function observe(deps: InformationDeps, observer: Pick<Reader, 'watch'> & Partial<Pick<Reader, 'clear'>>,
+  owner: Requester, id: string, signal = AbortSignal.timeout(30_000)) {
   signal.throwIfAborted();
-  const watch = retry?.watch(owner, id);
-  const access = await deps.access(owner, id);
-  if (!access.writable) retry?.clear(id);
-  signal.throwIfAborted();
-  const git = publication(access.git);
-  const pin = await access.reader.pin(signal);
-  signal.throwIfAborted();
-  const head = await git.head();
-  signal.throwIfAborted();
-  const key = sha256Hex(canonicalJson([access.host ?? 'local', pin.repositoryId]));
-  const source = { ref: pin.ref, commit: pin.commit };
-  const ctx = { ...access, git, pin, head, key, source, id, owner, embedding: deps.embedding, rejected: watch?.rejected };
-  watch?.observed(ctx);
-  return ctx;
+  const watch = observer.watch(owner, id);
+  try {
+    // A later probe can stall or fail. Retire mismatches before awaiting it.
+    const access = await deps.access(owner, id);
+    const host = access.host ?? 'local';
+    const authority = { generation: access.generation, principal: sha256Hex(canonicalJson([host, access.author])) };
+    watch.observed(authority);
+    if (!access.writable) observer.clear?.(id);
+    signal.throwIfAborted();
+    const git = publication(access.git);
+    const pin = await access.reader.pin(signal);
+    const key = sha256Hex(canonicalJson([host, pin.repositoryId]));
+    const revision = { key, pinDigest: sha256Hex(canonicalJson(pin)) };
+    watch.observed(revision);
+    signal.throwIfAborted();
+    const head = await git.head();
+    watch.observed({ head });
+    signal.throwIfAborted();
+    const source = { ref: pin.ref, commit: pin.commit };
+    const binding = { ...authority, ...revision, head };
+    return { ...access, git, pin, head, key, source, binding, id, owner, embedding: deps.embedding, rejected: watch.rejected };
+  } catch (error) {
+    if (!signal.aborted || signal.reason !== error) watch.rejected(error);
+    throw error;
+  }
 }
 
 export function failure(error: unknown): InformationStatusDto['reason'] {
@@ -94,14 +105,15 @@ export function requireBinding(deps: InformationDeps, ctx: Context) {
   if (deps.localGeneration && deps.localGeneration(ctx.owner, ctx.id) !== ctx.generation) throw new ApiFailure('ACCESS_DENIED');
 }
 
-export function contextChange(ctx: Context, fresh: Context): InformationStatusDto['reason'] {
-  if (ctx.key !== fresh.key || ctx.generation !== fresh.generation || fresh.author !== ctx.author) return 'ACCESS_DENIED';
-  if (ctx.head !== fresh.head) return 'HEAD_CHANGED';
-  return canonicalJson(ctx.pin) === canonicalJson(fresh.pin) ? null : 'SOURCE_CHANGED';
+export function contextChange(ctx: SnapshotKey['binding'], fresh: Partial<SnapshotKey['binding']>) {
+  if (('principal' in fresh && ctx.principal !== fresh.principal) || ('generation' in fresh && ctx.generation !== fresh.generation) ||
+      ('key' in fresh && ctx.key !== fresh.key)) return 'ACCESS_DENIED';
+  if ('head' in fresh && ctx.head !== fresh.head) return 'HEAD_CHANGED';
+  return 'pinDigest' in fresh && ctx.pinDigest !== fresh.pinDigest ? 'SOURCE_CHANGED' : null;
 }
 
 // A verified parent permits a guarded rebuild, not necessarily admission of its contents.
-export function knownHead(store: Store, ctx: Context) {
+export function knownHead(store: Store, ctx: Pick<Context, 'id' | 'generation' | 'key' | 'head'>) {
   const latest = store.latest(ctx.id, ctx.generation);
   if (latest?.repositoryKey !== ctx.key || !ctx.head || latest.head !== ctx.head) return null;
   return latest;
@@ -277,7 +289,7 @@ async function execute(deps: InformationDeps, store: Store, ctx: Context, job: J
   const staged = cached ?? await stage(store, ctx, job, !!row.adopted, command.action, inventory, check);
   advance(job, 'verifying');
   const fresh = await observe(deps, retry, ctx.owner, ctx.id);
-  const changed = contextChange(ctx, fresh);
+  const changed = contextChange(ctx.binding, fresh.binding);
   if (changed) throw new Error(changed);
   requireMatch(fresh, command);
   check();
@@ -330,7 +342,7 @@ async function describe(deps: InformationDeps, store: Store, ctx: Context, job?:
     const { files, sections, symbols, references, skipped } = indexMetadata.counts;
     status.counts = 'coverage' in indexMetadata.counts
       ? indexMetadata.counts : { files, sections, symbols, references, skipped };
-    if (verify || !admitted) ctx.rejected?.(new Error('UNVERIFIED'));
+    if (verify || !admitted) ctx.rejected(new Error('UNVERIFIED'));
     if (verify) return { ...status, reason: 'ADOPTION_REQUIRED' };
     status.state = admitted ? freshness(manifest, source) : 'stale';
     if (!ctx.writable) status.reason = 'ACCESS_DENIED';
@@ -339,7 +351,7 @@ async function describe(deps: InformationDeps, store: Store, ctx: Context, job?:
     logEvent('warn', 'INFORMATION_INSPECTION_FAILED', {}, error);
     if (error instanceof IndexLimit) return { ...status, reason: 'LIMIT_EXCEEDED', limit: error.limit };
     const reason = failure(error);
-    ctx.rejected?.(error);
+    ctx.rejected(error);
     return { ...status, reason: reason === 'FAILED' ? 'FOREIGN_BRANCH' : reason };
   }
 }
@@ -356,7 +368,8 @@ export function operations(deps: InformationDeps, store: Store, reader: Reader) 
       try {
         return await operation(owner, id, ...args);
       } catch (error) {
-        watch.rejected(error);
+        const signal = args[0];
+        if (!(signal instanceof AbortSignal && signal.aborted && signal.reason === error)) watch.rejected(error);
         throw error;
       }
     };
@@ -394,7 +407,7 @@ export function operations(deps: InformationDeps, store: Store, reader: Reader) 
     const result = await describe(deps, store, fresh);
     if (result.reason && result.reason !== 'ADOPTION_REQUIRED') return result;
     requireBinding(deps, fresh);
-    const changed = contextChange(ctx, fresh);
+    const changed = contextChange(ctx.binding, fresh.binding);
     if (changed === 'ACCESS_DENIED') retry.clear(ctx.id);
     if (changed) return { ...result, reason: changed };
     if (result.reason && action !== 'adopt') return result;
@@ -444,7 +457,7 @@ export function operations(deps: InformationDeps, store: Store, reader: Reader) 
     try {
       await execute(deps, store, ctx, job, retry, row, command, reviewed);
     } catch (error) {
-      ctx.rejected?.(error);
+      ctx.rejected(error);
       if (!job.sent) store.finish(job.sequence, null);
       failed = operationFailure(job, error);
       notice = retry.rememberFailure(ctx, row.scopeDigest, failed);
