@@ -29,6 +29,28 @@ export interface SourceFile {
   size: number;
 }
 
+export interface PackFile {
+  readonly name: string;
+  readonly source: string;
+  readonly revision: string;
+  readonly license: string;
+  readonly url: string;
+  readonly bytes: number;
+  readonly sha256: string;
+}
+
+export type LanguagePack = {
+  readonly id: string;
+  readonly label: string;
+  readonly suffixes: readonly string[];
+  readonly ignoreCase: boolean;
+  readonly version: number;
+} & (
+  | { readonly adapter: 'markdown'; readonly imports: false; readonly files: readonly [] }
+  | { readonly adapter: 'tree-sitter'; readonly imports: boolean; readonly abi: number;
+      readonly files: readonly [grammar: PackFile, rules: PackFile] }
+);
+
 export interface SourceReader {
   pin(signal: AbortSignal): Promise<SourcePin>;
   list(pin: SourcePin, signal: AbortSignal): Promise<readonly SourceFile[]>;

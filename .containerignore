@@ -10,8 +10,14 @@
 !vitest.ui.config.ts
 !playwright.config.ts
 !src/
+!catalog/
+catalog/**
+!catalog/languages/
+catalog/languages/**
+!catalog/languages/*.json
 !scripts/
 scripts/**
+!scripts/verify-language-packs.mjs
 !scripts/build-artifacts.mjs
 !scripts/build-csharp.mjs
 !scripts/smoke-csharp.mjs
