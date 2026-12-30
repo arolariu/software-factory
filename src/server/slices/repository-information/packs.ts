@@ -70,7 +70,7 @@ async function inspect(packs: readonly Pack[], current: Awaited<ReturnType<typeo
     const installed = !!path && !supplied?.(sha256);
     if (!installed) missingBytes += bytes;
     const packIds = packs.filter(pack => pack.files.some(entry => entry.sha256 === sha256)).map(pack => pack.id);
-    files.push({ name, source, revision, license, bytes, packIds, installed });
+    files.push({ name, source, host: new URL(file.url).hostname, revision, license, bytes, packIds, installed });
   }
   const digest = sha256Hex(canonicalJson([packs, files]));
   const view: PackPlanDto = {
@@ -89,7 +89,12 @@ function transfers(fetcher: typeof fetch) {
     for (const item of pending.values()) if (item.result) held += item.bytes;
     if (held + file.bytes > maxPackStorageBytes) throw new Error('PACK_FULL');
     // A late waiter can outlive the initiator, but cannot extend the transfer's own deadline.
-    return download(file, fetcher, AbortSignal.any([transfer.controller.signal, AbortSignal.timeout(240_000)]));
+    const signal = AbortSignal.any([transfer.controller.signal, AbortSignal.timeout(240_000)]);
+    return download(file, fetcher, signal).catch((error: unknown) => {
+      signal.throwIfAborted();
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.message === 'INVALID_PACK')) throw error;
+      throw new Error('PACK_DOWNLOAD_FAILED');
+    });
   }
 
   return (files: readonly PackFile[], signal: AbortSignal) => {
@@ -206,7 +211,7 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
     return view;
   }
 
-  async function install(view: PackPlanDto, signal: AbortSignal) {
+  async function install(view: PackPlanDto, signal: AbortSignal, beforeFile?: (completed: number) => Promise<void>) {
     const review = reviews.get(view);
     requireApproval(review, view);
     if (removing) throw new Error('PACK_BUSY');
@@ -217,7 +222,15 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
         const checked = await inspect(review.packs, current, bounded, key => (acquired.get(key) ?? 0) > joined);
         requireApproval(review, view);
         if (checked.view.digest !== review.digest) throw new Error('PACK_REVIEW_CHANGED');
-        await publishBatch(root, files, checked.files, current, bounded);
+        let completed = 0;
+        await publishBatch(root, { async acquire(file) {
+          if (beforeFile) await beforeFile(completed);
+          bounded.throwIfAborted();
+          requireApproval(review, view);
+          const bytes = await files.acquire(file);
+          completed++;
+          return bytes;
+        } }, checked.files, current, bounded);
         for (const { sha256 } of checked.files) {
           if (!current.paths.has(sha256)) acquired.set(sha256, ++sequence);
         }

@@ -175,8 +175,7 @@ it('reports oversized files only after path and ignore checks and never reads th
   expect(page).toMatchObject({ oversized: { count: 2, largestBytes: 800_001, maximumBytes: 524_288 }, skipped: 6,
     groups: [{ directory: 'docs', format: 'markdown', files: 1, bytes: 524_288 }] });
   expect(JSON.stringify(page)).not.toMatch(/elsewhere|large\.md|secret|vendor|unsupported|ignored|900002/u);
-  const { inventory } = cache.reviewed(ctx, { generation: 1, discovery: page.fingerprint, selected: [0],
-    expectedSource: page.source, expectedHead: null, requestId: 'first', action: 'index' });
+  const { inventory } = cache.reviewed(ctx, { discovery: page.fingerprint, selected: [0], action: 'index' });
   expect(selectInventory(inventory, [0]).files).toEqual([accepted]);
   expect(await readEligible(source, pin, oversized, signal)).toBeNull();
   expect(preload).toHaveBeenCalledExactlyOnceWith([rules], signal);

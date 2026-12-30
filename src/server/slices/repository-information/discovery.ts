@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { Requester } from '../../../shared/core/types.js';
-import type { InformationCommandDto, InformationDiscoveryDto, InformationPageDto } from '../../../shared/slices/repository-information/schemas.js';
+import type { InformationDiscoveryDto, InformationPageDto, InformationSelectionDto, PackPlanDto } from '../../../shared/slices/repository-information/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { collectInventory, groupId } from './inventory.js';
+import { policyVersion } from './policy.js';
 import type { SourcePin, SourceReader } from './types.js';
 
 interface Binding {
@@ -13,6 +14,8 @@ interface Binding {
   generation: number;
   pin: SourcePin;
   head: string | null;
+  author?: string;
+  session?: string | undefined;
 }
 
 interface Review {
@@ -23,10 +26,12 @@ interface Review {
   inventory: Awaited<ReturnType<typeof collectInventory>>;
   expires: number;
   shown: number;
+  inspection?: number;
+  approval?: { selection: string; digest: string; view: PackPlanDto };
 }
 
-function identity({ owner, id, key, generation, pin, head }: Binding) {
-  return sha256Hex(canonicalJson([owner.id, id, key, generation, pin, head]));
+function identity({ owner, id, key, generation, pin, head, author, session }: Binding) {
+  return sha256Hex(canonicalJson([owner.id, id, key, generation, pin, head, author ?? '', session ?? '', policyVersion]));
 }
 
 export function discoveryCache(readScope: (ctx: Binding) => { digest: string; groups: readonly string[] }) {
@@ -77,16 +82,43 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
       return {
         generation, head, source: { ref, commit }, fingerprint: review.fingerprint, skipped,
         ...(oversized.count > 0 && { oversized: { ...oversized } }),
-        nextOffset: end < groups.length ? end : null, groups: groups.slice(offset, end).map(group => ({ ...group })),
+        nextOffset: end < groups.length ? end : null, groups: groups.slice(offset, end).map(group => {
+          const pack = review.inventory.catalog.find(pack => pack.id === group.format)!;
+          return { ...group, label: pack.label, requiresPack: pack.files.length > 0 };
+        }),
       };
     },
-    reviewed(ctx: Binding, { discovery, selected }: InformationCommandDto) {
+    reviewed(ctx: Binding, { discovery, selected, action }: InformationSelectionDto) {
       const review = current(ctx, discovery);
       if (!Array.isArray(selected) || !selected.length || selected.length > 5000 ||
         selected.some((position, i) => !Number.isInteger(position) || position < 0 || position >= review.shown ||
           (i > 0 && position <= selected[i - 1]!))) throw new ApiFailure('INVALID_REQUEST');
       const groups = selected.map(position => groupId(review.inventory.groups[position]!));
-      return { inventory: review.inventory, retryDigest: review.retryDigest, scopeDigest: review.scopeDigest, groups };
+      const selection = sha256Hex(canonicalJson([discovery, action, selected, review.scopeDigest]));
+      return {
+        inventory: review.inventory, retryDigest: review.retryDigest, scopeDigest: review.scopeDigest, groups,
+        inspect(ticket: number) {
+          if (ticket <= (review.inspection ?? 0)) throw new ApiFailure('ACTION_UNAVAILABLE');
+          review.inspection = ticket;
+          delete review.approval;
+          return (fresh: Binding, view: PackPlanDto) => {
+            if (review.inspection !== ticket || current(fresh, discovery) !== review) throw new ApiFailure('ACTION_UNAVAILABLE');
+            const digest = sha256Hex(canonicalJson([selection, view.digest, randomUUID()]));
+            review.approval = { selection, digest, view };
+            return { ...view, digest };
+          };
+        },
+        consume(digest: string | undefined) {
+          if (!digest) return;
+          const approval = review.approval;
+          if (!approval || approval.selection !== selection || approval.digest !== digest) throw new ApiFailure('ACTION_UNAVAILABLE');
+          delete review.approval;
+          return approval.view;
+        },
+        check() {
+          if (review.expires <= Date.now() || !reviews.has(discovery)) throw new Error('PACK_REVIEW_CHANGED');
+        },
+      };
     },
   };
 }

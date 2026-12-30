@@ -38,7 +38,7 @@ Each zone reaches only what the table lists. IDs are stable across revisions.
 | Zone | What runs there | Holds | May reach | Never reaches |
 |---|---|---|---|---|
 | (1) Owner's browser, or the desktop app's page | The portal, a static app from the factory's origin ([ADR 0002][a0002]) | Session cookie, CSRF token | The factory's origin; GitHub's picture host, for the owner's profile picture; navigations to platforms; in the app, zone 10 for zoom, quitting and its saved view state | Platform APIs, tokens, the app's commands |
-| (2) Factory server process | Run engine, connectors, identity, library stores, desktop sidecar | Vault key, tokens and MCP secrets in memory while in use | Vault, `factory.sqlite`, zone 9, approved local Git repositories, guarded HTTPS discovery, an optional OTLP collector, supervised children; `latest.json` of this repository's GitHub release, for the update check (B13); in the app, zone 10 over its output pipe | Unapproved destinations; API redirects with a token |
+| (2) Factory server process | Run engine, connectors, identity, library stores, desktop sidecar | Vault key, tokens and MCP secrets in memory while in use | Vault, `factory.sqlite`, zone 9, approved local Git repositories, guarded HTTPS discovery, an optional OTLP collector, supervised children; `latest.json` of this repository's GitHub release, for the update check (B13); [approved language files](#repository-information) from `cdn.jsdelivr.net` and `raw.githubusercontent.com`; in the app, zone 10 over its output pipe | Unapproved destinations; API redirects with a token |
 | (3) Vault | `credentials.sqlite`, AES-256-GCM bound to each row ([ADR 0004][a0004]) | Grants, MCP secrets | — | Any reader but zone 2 |
 | (4) Factory-managed runtime child | A local SDK pass's Copilot runtime ([ADR 0030][a0030]) | The owner's Copilot token, in its memory and environment (AR7) | Its run workspace (`<data>/workspaces/<run-id>/`) through file and shell tools; reads of the turn's bundled phase package; the Copilot service | `mcp` and `url` tools; the factory's own environment (`FACTORY_*`, vault keys, Git credentials). File tools cannot reach `.git/**` or write `.github/workflows/**`; shell commands are only filtered (AR7) |
 | (5) Tool-free sessions | Draft suggestions ([ADR 0014][a0014]), brainstorming peers ([ADR 0035](../adr/0035-work-item-brainstorms-use-a-private-message-board.md)), agent and skill generation, factory-managed scheduled jobs | The owner's Copilot token | The Copilot service | Files, tools, repositories |
@@ -291,11 +291,15 @@ during work; that does not probe upstream access. No rejected model text enters 
 ## Repository information
 
 The server has a private [pack store](../../src/server/slices/repository-information/packs.ts)
-under `packs/` in the instance data directory. Indexing can lease files;
-no portal command installs them yet.
-A review is valid for five minutes in its issuing store. Its public fields
-and digest are not a source of URLs or repository authority. The caller must
-separately check the owner's approval and repository binding. The store rechecks
+under `packs/` in the instance data directory. Discovery and pack review never
+fetch language files. An owner command can install only the missing assets
+from the latest plan for that review. Its single-use digest binds the owner
+session, connection, generation, repository, source and index revisions,
+scope, policy, selected groups and action. Both reviews last at most five
+minutes. No browser field supplies a path or URL. The operation rechecks the
+live binding before requests, after download and before publication. Logout
+or a changed binding cannot authorize further requests or publication.
+The store rechecks
 each caller's review and current files when its turn starts. Overlapping plans
 can share a transfer by pinned digest, never another caller's approval. A caller's
 cancellation or timeout stops a download only when no other caller needs it.

@@ -8,6 +8,7 @@ import type { IndexedFile } from './shards.js';
 export interface InformationDeps {
   db: SQLite.Database;
   packs?: ReturnType<typeof packStore>;
+  sessionOwner?(session: string): Requester | null;
   localGeneration?(owner: Requester, id: string): number | undefined;
   access(owner: Requester, id: string): Promise<{
     reader: SourceReader;

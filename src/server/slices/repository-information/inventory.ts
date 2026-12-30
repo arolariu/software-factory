@@ -14,7 +14,7 @@ import type { SourceFile, SourcePin, SourceReader } from './types.js';
 export { bound, IndexLimit } from '../../../shared/slices/repository-information/limits.js';
 
 type Limit = NonNullable<InformationStatusDto['limit']>;
-type Group = InformationDiscoveryDto['groups'][number];
+type Group = Omit<InformationDiscoveryDto['groups'][number], 'label' | 'requiresPack'>;
 
 function compare(a: string, b: string) {
   return Buffer.compare(Buffer.from(a), Buffer.from(b));

@@ -13,6 +13,7 @@ export const packPlan = strictObject({
     packIds: Type.Array(id, { minItems: 1, maxItems: 64, uniqueItems: true }),
     name: packText,
     source: packText,
+    host: packText,
     revision: packText,
     license: packText,
     bytes: Type.Integer({ minimum: 1, maximum: maxPackStorageBytes }),
@@ -42,21 +43,31 @@ export const informationDiscovery = strictObject({
     position,
     directory: Type.String({ minLength: 1, maxLength: 1024 }),
     format: formatId,
+    label: packText,
+    requiresPack: Type.Boolean(),
     files: Type.Integer({ minimum: 1, maximum: 100_000 }),
     bytes: Type.Integer({ minimum: 0, maximum: 100_000 * maxSourceBytes }),
     approved: Type.Boolean(),
   }), { maxItems: 100 }),
 });
 
-export const informationCommand = strictObject({
-  generation: Type.Integer({ minimum: 1 }),
-  requestId: id,
+export const informationSelection = strictObject({
   action: names('index', 'reindex', 'adopt'),
-  expectedSource: informationSource,
-  expectedHead: nullable(informationOid),
   discovery: fingerprint,
   selected: Type.Array(position, { minItems: 1, maxItems: 5000, uniqueItems: true }),
 });
+export type InformationSelectionDto = Static<typeof informationSelection>;
+export const informationCommand = strictObject({
+  ...informationSelection.properties,
+  generation: Type.Integer({ minimum: 1 }),
+  requestId: id,
+  expectedSource: informationSource,
+  expectedHead: nullable(informationOid),
+  planDigest: Type.Optional(fingerprint),
+});
+
+const packProblems = ['PACK_REVIEW_CHANGED', 'PACK_MISSING', 'PACK_BUSY', 'PACK_FULL', 'INVALID_PACK',
+  'PACK_DOWNLOAD_FAILED', 'PACK_STORAGE_FAILED', 'PACK_TIMEOUT'] as const;
 
 export const informationStatus = strictObject({
   generation: Type.Integer({ minimum: 1 }),
@@ -67,7 +78,7 @@ export const informationStatus = strictObject({
   counts: nullable(strictObject({
     ...informationManifest.properties.indexMetadata.properties.counts.properties, coverage: Type.Optional(referenceCoverage),
   })),
-  phase: names('idle', 'reading', 'extracting', 'verifying', 'publishing', 'reconciling'),
+  phase: names('idle', 'downloading', 'reading', 'extracting', 'verifying', 'publishing', 'reconciling'),
   operationId: nullable(id),
   done: Type.Integer({ minimum: 0 }),
   total: Type.Integer({ minimum: 0 }),
@@ -83,11 +94,12 @@ export const informationStatus = strictObject({
     'ACCESS_DENIED', 'ADOPTION_REQUIRED', 'INCOMPATIBLE', 'FOREIGN_BRANCH', 'BRANCH_DELETED',
     'SOURCE_CHANGED', 'HEAD_CHANGED', 'LIMIT_EXCEEDED', 'UNVERIFIED',
     'CANCELLED', 'TIMEOUT', 'FAILED', 'BRANCH_OCCUPIED', 'PUSH_REFUSED', 'CACHE_UNAVAILABLE',
+    ...packProblems,
   )),
 });
 
 export const informationDiscoveryProblem = strictObject({
-  reason: names('LIMIT_EXCEEDED', 'CACHE_UNAVAILABLE', 'FAILED', 'TIMEOUT'),
+  reason: names('LIMIT_EXCEEDED', 'CACHE_UNAVAILABLE', 'FAILED', 'TIMEOUT', ...packProblems),
   limit: informationStatus.properties.limit,
 });
 export type InformationDiscoveryProblemDto = Static<typeof informationDiscoveryProblem>;

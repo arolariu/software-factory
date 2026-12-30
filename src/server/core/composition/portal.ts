@@ -170,6 +170,7 @@ export function createConfiguredPortal(
   }
   const repositoryInformation = createRepositoryInformationModule({
     db,
+    sessionOwner: session => identity.resolveRequester(session),
     ...(setup.packsRoot && { packs: packStore(setup.packsRoot, fetcher) }),
     localGeneration(owner, id) {
       return repositoryAccess(id, owner) === 'valid' ? resolveRepository(id, owner)?.generation : undefined;

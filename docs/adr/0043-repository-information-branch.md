@@ -58,6 +58,9 @@ grows. Reusing unchanged inputs limits that growth. A skipped member has no
 shard: compare the approved inventories at both revisions rather than recording
 rejected names in the snapshot. Manual refresh can leave
 an index stale. The portal must explain the remedy and the visibility of writes.
+Reviewing the selection also checks its [language packs](0046-verify-release-pinned-index-packs.md)
+locally. Only explicit confirmation may acquire missing files. Adoption needs
+the same packs as publication but never writes to the repository.
 
 See [owner intent](0011-one-owner-per-factory-and-every-capability-on.md),
 [tool-free drafting](0037-two-execution-runtimes.md) and
