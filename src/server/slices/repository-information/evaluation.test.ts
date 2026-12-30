@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { corpusV1, evaluationFixture } from './evaluation.test-helper.js';
 import { githubPublication } from './github-publication.js';
 import { githubSource } from './github-source.js';
@@ -18,9 +19,11 @@ it('indexes a scripted GitHub default branch, detects stale evidence and publish
   let message = '';
   let parents: { sha: string }[] = [];
   let writes = 0;
+  let sourceReads = 0;
+  const blob = (value: string) => createHash('sha1').update(`blob ${Buffer.byteLength(value)}\0${value}`).digest('hex');
   function tree(entries: Map<string, string>) {
     return { truncated: false, tree: [...entries].map(([path, content]) => {
-      const sha = oid(content);
+      const sha = blob(content);
       blobs.set(sha, content);
       return { path, sha, type: 'blob', mode: '100644', size: Buffer.byteLength(content) };
     }) };
@@ -36,7 +39,8 @@ it('indexes a scripted GitHub default branch, detects stale evidence and publish
     if (path === `/git/commits/${head}`) return { sha: head, tree: { sha: oid(message) }, parents, message, author: { name: 'Fixture' } };
     if (path === `/git/trees/${oid(message)}?recursive=1`) return tree(files);
     const sha = path.slice('/git/blobs/'.length);
-    if (!blobs.has(sha) || sha === oid('unapproved')) throw new Error('Unexpected GitHub request');
+    if (!blobs.has(sha) || sha === blob('unapproved')) throw new Error('Unexpected GitHub request');
+    if (sha === blob(text)) sourceReads++;
     return { sha, encoding: 'base64', content: Buffer.from(blobs.get(sha)!).toString('base64') };
   }
   const git = githubPublication({
@@ -79,16 +83,26 @@ it('indexes a scripted GitHub default branch, detects stale evidence and publish
       expectedHead: status.head, action: status.head ? 'reindex' : 'index' });
   }
   expect((await index('first')).state).toBe('current');
+  const signal = new AbortController().signal;
+  const result = await service.candidates(owner, id, { text: 'catalog' }, signal);
+  const selection = { snapshot: result.snapshot!, id: result.candidates[0]!.id };
+  const before = sourceReads;
+  await expect(service.resolve(owner, id, selection, signal)).resolves.toMatchObject({
+    ...selection, blob: blob(text), path: 'README.md', commit: oid(text), text,
+  });
+  expect(sourceReads - before).toBe(1);
   text = '# Catalog\nRequest scopedApproval.\n';
+  await expect(service.resolve(owner, id, selection, signal)).rejects.toMatchObject({ code: 'STALE' });
   expect((await service.status(owner, id)).state).toBe('stale');
   expect((await index('refresh')).audit?.source.commit).toBe(oid(text));
   expect(validateSnapshot(files).files).toMatchObject([{
-    file: { path: 'README.md', blob: oid(text) },
+    file: { path: 'README.md', blob: blob(text) },
     records: [{ title: 'Catalog', start: 0, end: Buffer.byteLength(text),
       terms: ['catalog', 'request', 'scopedApproval', 'scopedapproval', 'scoped', 'approval'] }],
   }]);
   expect((await index('unchanged')).head).toBe(oid('refresh'));
   expect(writes).toBe(2);
+  service.stop();
 });
 
 it('reads GitHub source and information trees by the tree IDs returned for their pinned commits', async () => {

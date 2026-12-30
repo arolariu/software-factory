@@ -1,6 +1,6 @@
 import Type from 'typebox';
 import { payload } from '../../core/provider/github-rest.js';
-import type { SourceFile, SourceReader } from './types.js';
+import { SourceFailure, type SourceFile, type SourceReader } from './types.js';
 
 const sha = Type.String({ pattern: '^[0-9a-f]{40}$' });
 const treeSchema = Type.Object({
@@ -28,19 +28,19 @@ export function githubSource(repositoryId: string, get: (path: string, signal: A
     async pin(signal) {
       const repo = payload(Type.Object({ id: Type.Integer(), default_branch: Type.String({ minLength: 1 }) }),
         await get('', signal));
-      if (String(repo.id) !== repositoryId) throw new Error('Repository binding changed');
+      if (String(repo.id) !== repositoryId) throw new SourceFailure('STALE', 'Repository binding changed');
       const branch = repo.default_branch.split('/');
-      if (branch.some(part => !part || part === '.' || part === '..')) throw new Error('Invalid source ref');
+      if (branch.some(part => !part || part === '.' || part === '..')) throw new SourceFailure('STALE', 'Invalid source ref');
       const ref = `refs/heads/${repo.default_branch}`;
       const target = payload(Type.Object({ ref: Type.String(), object: Type.Object({ type: Type.Literal('commit'), sha }) }),
         await get(`/git/ref/heads/${branch.map(encodeURIComponent).join('/')}`, signal));
-      if (target.ref !== ref) throw new Error('Source ref changed');
+      if (target.ref !== ref) throw new SourceFailure('STALE', 'Source ref changed');
       return { repositoryId, ref, commit: target.object.sha };
     },
     async list(pin, signal) {
       if (objects) return objects.list(pin.commit, signal);
       const commit = payload(Type.Object({ sha, tree: Type.Object({ sha }) }), await get(`/git/commits/${pin.commit}`, signal));
-      if (commit.sha !== pin.commit) throw new Error('Source revision changed');
+      if (commit.sha !== pin.commit) throw new SourceFailure('STALE', 'Source revision changed');
       const { tree } = payload(treeSchema, await get(`/git/trees/${commit.tree.sha}?recursive=1`, signal));
       return tree.flatMap(entry => {
         if (entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode)) return [];
@@ -54,7 +54,7 @@ export function githubSource(repositoryId: string, get: (path: string, signal: A
       if (objects) return blobs.get(file.blob) ?? (await objects.batch([file], signal))[0]!;
       const blob = payload(Type.Object({ sha, encoding: Type.Literal('base64'), content: Type.String() }),
         await get(`/git/blobs/${file.blob}`, signal));
-      if (blob.sha !== file.blob) throw new Error('Source blob mismatch');
+      if (blob.sha !== file.blob) throw new SourceFailure('UNVERIFIED', 'Source blob mismatch');
       return Buffer.from(blob.content, 'base64');
     },
   };

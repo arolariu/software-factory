@@ -569,6 +569,18 @@ and ordinary issue drafting never publish an index. To stop using it,
 stop indexing; no branch deletion or schema downgrade is needed. This release
 does not change Create New Issue.
 
+Server-side [candidate discovery](architecture/README.md#candidate-discovery-and-resolution)
+can use an already approved, compatible version 3 index without rebuilding
+it. An empty index and a query with no candidates are distinct from an
+unavailable model or unverified index. Let an active build finish, recheck
+access and both branch tips, and review the selection before refreshing a
+stale index. Query exclusions do not change your approved folders. They
+can also hide distinct Markdown passages that the stored word counts,
+first-occurrence order and byte length cannot distinguish from a copy.
+The in-memory search cache holds up to four snapshots within 80 MiB.
+If one snapshot alone exceeds that budget, review fewer groups and
+confirm a smaller index. A busy cache can be retried after other reads finish.
+
 The [source policy](../src/server/slices/repository-information/policy.ts)
 recognizes Markdown (`.md`), TypeScript (`.ts`), TSX (`.tsx`), C# (`.cs`),
 JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), Python (`.py`), Go (`.go`),

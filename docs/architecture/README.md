@@ -417,6 +417,48 @@ discards the refused stage. A new scope immediately makes the previous snapshot
 ineligible for reuse, even if publication fails.
 Neither the issue composer nor its drafting sessions depend on this index.
 
+#### Candidate discovery and resolution
+
+The server-only [reader](../../src/server/slices/repository-information/reader.ts)
+offers `candidates` and `resolve`, not a raw corpus, HTTP endpoint or final
+ranking. Neither operation publishes or refreshes an index. They check the
+owner, connection generation, repository, live source and information refs,
+private approval revision, publication receipt, pending work and processing
+versions. They recheck before returning, including after inference or a blob
+read. Denial, drift and narrower permissions retire the affected snapshot.
+Classic Git uses the approved root and committed target, never working files.
+
+Up to four verified snapshots share an 80 MiB in-memory budget for retained
+records, decoded vectors, SQLite pages, graph and query permissions. This is
+an accounting limit, not process RSS. Cold loads check the published tree;
+adopted snapshots also require a local rebuild and comparison. One hydration
+runs at a time with up to eight waiting readers. Warm discovery still verifies
+access and both tips but reads no source blobs.
+
+The [retriever](../../src/server/slices/repository-information/retrieval.ts)
+keeps independent observations for exact declaration names, lexical BM25,
+multilingual vector similarity and verified links, up to 64 per channel.
+Only eligible direct hits seed a single hop: eight distinct seeds, up to
+eight linked records each. A link is navigation, not proof of a claim.
+Query exclusions remove evidence IDs, entire source IDs and equivalent
+copies before channel limits and traversal. Approved corpus statistics stay
+fixed. Version 3 has no raw passage digest. Markdown passages with identical
+byte width, first-occurrence terms and frequencies are blocked together,
+even when a path-derived title or batch-dependent vector differs. This can
+exclude distinct text with indistinguishable lexical projections.
+
+A query handle identifies only its returned candidates and their admitted
+origins. Only the latest eight grants per snapshot are valid, for at most five
+minutes. Resolution must repeat the original exclusions and may add more
+(256 IDs total). The server verifies required ID digests, then reconstructs
+the union of blocked copies from that same immutable snapshot. A graph-only
+hit needs at least one still-permitted original seed; an independent direct
+observation survives loss of a link. Resolution reads one pinned blob through
+the authorized source reader, checks eligibility and object identity, and
+returns the exact UTF-8 byte range for a Markdown passage or just the
+sanitized signature for a declaration. Neither the handle nor an evidence ID
+grants access by itself.
+
 #### Offline embedding
 
 The [local encoder](../../src/server/slices/repository-information/embeddings.ts)
@@ -426,7 +468,7 @@ the encoder. Changing one file invalidates its entire batch, not the vectors
 for other unchanged files in the same approved selection. Adoption recomputes
 all vectors from approved source. A verified refresh at the same pin and
 scope rechecks access and both revisions without opening the encoder or
-writing to Git. No search or ranking API is exposed.
+writing to Git. No search or ranking API is exposed to the portal.
 
 One lazy CPU session takes a single query or up to 64 passages from one
 file. Both use unprefixed text and at most 512 tokens including special tokens.

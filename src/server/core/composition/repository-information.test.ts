@@ -16,6 +16,70 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('resolves every Granite candidate from the same committed multilingual inputs on both providers', async () => {
+  const files = new Map([
+    ['README.md', '# Astros\nObserver les anneaux de Saturne avec un télescope.'],
+    ['eau.md', '用温度计测量海水的温度。'],
+    ['roue.md', '# Atelier\nGonfler les pneus du vélo. [pompe](pompe.js#Gonfler)'],
+    ['pompe.js', 'export function Gonfler(pression) { return pression; }'],
+  ]);
+  const pair = await pairedRepositories(files, localEmbedding);
+  const signal = new AbortController().signal;
+  const reports = [];
+  for (const { module, owner, id, pin, index, costs, head } of [pair.classic, pair.github]) {
+    const { records } = await index();
+    const published = head();
+    const results = [];
+    const search = (text: string) => module.candidates(owner, id, { text }, signal);
+    for (const [text, target] of [['Measure the temperature of seawater', 'eau.md'],
+      ['用望远镜观察土星环', 'README.md'], ['Gonfler', 'pompe.js']] as const) {
+      const cold = await search(text);
+      const before = costs();
+      const { candidates, reason, snapshot } = await search(text);
+      expect(reason).toBeNull();
+      expect(candidates).toEqual(cold.candidates);
+      expect(costs()).toMatchObject({ reads: before.reads, individual: before.individual, blobGets: before.blobGets });
+      const answer = candidates.find(hit => hit.path === target)!;
+      const channel = text === 'Gonfler' ? 'exact' : 'semantic';
+      expect(answer.observations.find(item => item.channel === channel)?.rank).toBe(1);
+      if (channel === 'semantic') expect(answer.lexical.terms).toHaveLength(0);
+      const resolved = [];
+      for (const hit of candidates) {
+        const { snapshot: handle, ...item } = await module.resolve(owner, id, { snapshot: snapshot!, id: hit.id }, signal);
+        expect(handle).toBe(snapshot);
+        const { file, records: evidence } = records.find(entry => entry.file.path === hit.path)!;
+        const { start, end, kind } = evidence.find(record => record.id === hit.id)!;
+        expect(item).toEqual({ id: hit.id, path: file.path, kind, start, end, blob: file.blob, commit: pin.commit,
+          text: kind === 'section' ? Buffer.from(files.get(hit.path)!).subarray(start, end).toString() : 'Gonfler(pression)' });
+        resolved.push(item);
+      }
+      expect(resolved).toHaveLength(4);
+      expect(costs()).toMatchObject({ reads: [...before.reads, 1, 1, 1, 1], individual: before.individual,
+        blobGets: before.blobGets, pushes: before.pushes, mutations: before.mutations, updates: before.updates });
+      results.push({ candidates, resolved });
+    }
+    expect(head()).toBe(published);
+    reports.push(results);
+  }
+  expect(reports[0]).toEqual(reports[1]);
+});
+
+it('rejects moving committed refs during the single selected source read through both configured providers', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
+  const signal = new AbortController().signal;
+  let revision = 0;
+  for (const { module, owner, id, index, costs } of [pair.classic, pair.github]) {
+    await index();
+    const result = await module.candidates(owner, id, { text: 'Ballast' }, signal);
+    const selection = { id: result.candidates[0]!.id, snapshot: result.snapshot! };
+    const before = costs();
+    pair.duringRead(async () => { pair.edit(new Map([['README.md', `# Ballast ${++revision}`]])); });
+    await expect(module.resolve(owner, id, selection, signal)).rejects.toMatchObject({ code: 'STALE' });
+    pair.duringRead();
+    expect(costs().reads).toEqual([...before.reads, 1]);
+  }
+});
+
 it('finds the same pinned answer spans through independent channels on both providers', async () => {
   const files = new Map([
     ['outil.js', 'export function Archiveur(valeur) {}'],
@@ -39,10 +103,12 @@ it('finds the same pinned answer spans through independent channels on both prov
   };
   const pair = await pairedRepositories(files, syntheticEmbedding(encoder));
   const signal = new AbortController().signal;
+  const paired = [];
   for (const { owner, module, id, index, costs } of [pair.classic, pair.github]) {
     await index();
     await module.candidates(owner, id, { text: 'note' }, signal);
     const before = costs();
+    const observed = [];
     for (const [text, path, start, end, expected, guide] of [
       ['Archiveur', 'outil.js', 16, 25, ['exact', 'lexical'], null],
       ['marée', 'guide.md', 0, 12, ['lexical'], null],
@@ -54,16 +120,24 @@ it('finds the same pinned answer spans through independent channels on both prov
       expect(result.reason).toBeNull();
       const target = result.candidates.find(item => item.path === path && item.start === start && item.end === end);
       expect(target?.observations.map(item => item.channel).sort()).toEqual(expected);
+      const selection = { snapshot: result.snapshot!, id: target!.id };
       if (guide) {
         const origin = result.candidates.find(item => item.path === guide)!;
         expect(target!.observations[0]!.originId).toBe(origin.id);
+        await expect(module.resolve(owner, id, { ...selection, excluded: [origin.sourceId] }, signal))
+          .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
         const filtered = await module.candidates(owner, id, { text, excluded: [origin.sourceId] }, signal);
         expect(filtered.reason).toBeNull();
         expect(filtered.candidates.some(item => item.path === path)).toBe(false);
       }
+      const { text: resolved } = await module.resolve(owner, id, selection, signal);
+      expect(resolved).toBe(target!.signature ?? Buffer.from(files.get(path)!).subarray(start, end).toString());
+      observed.push({ candidates: result.candidates, resolved });
     }
-    expect(costs()).toMatchObject({ reads: before.reads, blobGets: before.blobGets, individual: before.individual });
+    expect(costs()).toMatchObject({ reads: [...before.reads, 1, 1, 1, 1, 1], blobGets: before.blobGets, individual: before.individual });
+    paired.push(observed);
   }
+  expect(paired[0]).toEqual(paired[1]);
 });
 
 it.each(['classic', 'github'] as const)('reports the failed adoption command before offering verification again on %s', async connector => {

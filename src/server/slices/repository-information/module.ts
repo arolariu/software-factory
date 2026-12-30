@@ -8,6 +8,8 @@ import { informationStore } from './store.js';
 import type { InformationDeps } from './types.js';
 
 export { githubPublication, githubSource };
+export { EvidenceFailure } from './selection.js';
+export type { EvidenceSelection, ResolvedEvidence } from './types.js';
 
 export const localEmbedding: InformationDeps['embedding'] = {
   descriptor,
@@ -22,5 +24,5 @@ export const localEmbedding: InformationDeps['embedding'] = {
 export function createRepositoryInformationModule(deps: InformationDeps) {
   const store = informationStore(deps.db);
   const reader = evidenceReader(deps, store);
-  return { ...operations(deps, store, reader), candidates: reader.candidates };
+  return { ...operations(deps, store, reader), candidates: reader.candidates, resolve: reader.resolve };
 }

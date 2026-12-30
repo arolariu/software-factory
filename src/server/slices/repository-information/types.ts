@@ -104,6 +104,27 @@ export interface CandidateResult {
   candidates: readonly EvidenceCandidate[];
 }
 
+export interface EvidenceSelection {
+  snapshot: string;
+  id: string;
+  excluded?: readonly string[];
+}
+
+export interface ResolvedEvidence extends Pick<EvidenceCandidate, 'id' | 'path' | 'start' | 'end' | 'kind'> {
+  snapshot: string;
+  commit: string;
+  blob: string;
+  text: string;
+}
+
+export class SourceFailure extends Error {
+  readonly code: 'STALE' | 'UNVERIFIED';
+  constructor(code: 'STALE' | 'UNVERIFIED', message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 export interface Corpus {
   readonly entries: readonly {
     readonly file: Readonly<SourceFile>;

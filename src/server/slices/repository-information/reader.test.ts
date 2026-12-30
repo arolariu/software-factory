@@ -1,7 +1,10 @@
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson } from '../../core/security/digest.js';
+import * as telemetry from '../../core/telemetry/logger.js';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
 import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture, reviewAll } from './evaluation.test-helper.js';
@@ -12,9 +15,10 @@ import { operations } from './operations.js';
 import { treeDigest } from './publication.js';
 import { evidenceReader } from './reader.js';
 import * as retrieval from './retrieval.js';
+import { grantBytes } from './selection.js';
 import { validateSnapshot } from './snapshot.js';
 import { informationStore } from './store.js';
-import type { InformationDeps } from './types.js';
+import type { EvidenceSelection, InformationDeps } from './types.js';
 
 const signal = new AbortController().signal;
 const texts = new Map([
@@ -57,6 +61,271 @@ function pauseTree(git: Awaited<ReturnType<InformationDeps['access']>>['git']) {
   });
   return { started: started.promise, resume: finish.resolve };
 }
+
+it('resolves every permitted ID, rejects changed refs and narrowed permissions before release', async () => {
+  const bytes = Buffer.from('# 第一\r\nUn.\r\n# 海洋\r\nTempérature 🌊.\r\n');
+  const { service, owner, id, state, index, access } = await fixture(new Map([
+    ['a.md', bytes.toString()], ['b.js', 'export function 翻訳(mot) { return mot; }'],
+  ]));
+  onTestFinished(service.stop);
+  await index();
+  const original = access.reader.read;
+  const read = vi.spyOn(access.reader, 'read');
+  const search = () => service.candidates(owner, id, { text: '翻訳' }, signal);
+  const result = await search();
+  expect(result.candidates).toHaveLength(3);
+  const resolve = (selection: EvidenceSelection) => service.resolve(owner, id, selection, signal);
+  for (const { id: evidence, kind, signature, path, start, end } of result.candidates) {
+    const selection = { snapshot: result.snapshot!, id: evidence };
+    const section = await resolve(selection);
+    expect(section).toEqual({ ...selection, commit: state.source, blob: read.mock.calls.at(-1)![1].blob,
+      path, start, end, kind, text: kind === 'section' ? bytes.subarray(start, end).toString() : '翻訳(mot)' });
+    if (kind === 'declaration') expect(section.text).toBe(signature);
+  }
+  expect(read).toHaveBeenCalledTimes(3);
+  const selection = { snapshot: result.snapshot!, id: result.candidates[0]!.id };
+  const source = state.source;
+  read.mockImplementationOnce(async (...args) => {
+    state.source = 'd'.repeat(40);
+    return original(...args);
+  });
+  await expect(resolve(selection)).rejects.toMatchObject({ code: 'STALE' });
+  state.source = source;
+  await expect(resolve(selection)).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  const fresh = { ...selection, snapshot: (await search()).snapshot! };
+  read.mockImplementationOnce(async (...args) => {
+    state.allowed = false;
+    return original(...args);
+  });
+  await expect(resolve(fresh)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  state.allowed = true;
+  await search();
+  await expect(resolve(fresh)).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(read).toHaveBeenCalledTimes(5);
+  expect(state.writes).toBe(1);
+});
+
+it('binds membership to one owner, connection, query and original exclusions without trusting mutable results', async () => {
+  const { service, owner, id, access, index, connect, adopt } = await fixture();
+  onTestFinished(service.stop);
+  await index();
+  connect('second');
+  await adopt('second', 'approve');
+  const search = (excluded: string[]) => service.candidates(owner, id, { text: '海洋', excluded }, signal);
+  const first = await search([]);
+  const guide = first.candidates.find(item => item.path === 'guide.md')!;
+  const blocked = [guide.sourceId];
+  const restricted = await search(blocked);
+  expect(restricted.snapshot).not.toBe(first.snapshot);
+  const selection = { snapshot: restricted.snapshot!, id: restricted.candidates[0]!.id };
+  restricted.candidates[0]!.id = guide.id;
+  const read = vi.spyOn(access.reader, 'read');
+  const resolve = (input: EvidenceSelection) => service.resolve(owner, id, input, signal);
+  await expect(resolve(selection)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await expect(resolve({ ...selection, id: guide.id, excluded: blocked })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await expect(resolve({ ...selection, excluded: [selection.id, ...blocked] })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  const altered = [...blocked, selection.id];
+  Object.defineProperty(altered, 'slice', { value: () => blocked });
+  await expect(resolve({ ...selection, excluded: altered })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await expect(resolve({ ...selection, excluded: ['bad'] })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(resolve({ ...selection, snapshot: 'z'.repeat(8192) })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(service.resolve({ id: 'different' }, id, selection, signal)).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  await expect(service.resolve(owner, 'second', selection, signal)).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(read).not.toHaveBeenCalled();
+  const pending = resolve({ ...selection, excluded: blocked });
+  blocked.push(selection.id);
+  await expect(pending).resolves.toMatchObject({ text: '海温(valeur)' });
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it('requires an admitted unblocked graph origin after a batch-shifted bridge copy is excluded', async () => {
+  const guide = '# Hinge\nlatch [ref](hub.md#rotor)\n';
+  const files = new Map([['guide.md', guide], ['copy.md', `# Intro\n${guide}`], ['hub.md', '# Rotor'],
+    ['extra.md', '# Link\nlatch [ref](hub.md#rotor)']]);
+  for (let i = 0; i < 70; i++) files.set(`docs/${i}.md`, `note ${i}`);
+  const encoder = syntheticEncoder(2);
+  encoder.encode = async inputs => inputs.map(text => inputs.length === 1 && !text.includes('Rotor') ?
+    Float32Array.of(1, 0) : Float32Array.of(0, 1));
+  encoder.query = async () => Float32Array.of(1, 0);
+  const { service, owner, connectionId: id, deps, index } = await evaluationFixture(files, syntheticEmbedding(encoder));
+  onTestFinished(service.stop);
+  await index();
+  const search = (text: string) => service.candidates(owner, id, { text }, signal);
+  const first = await search('latch');
+  const hub = first.candidates.find(hit => hit.path === 'hub.md')!;
+  const bridge = first.candidates.find(hit => hit.path === 'guide.md')!;
+  const copy = first.candidates.find(hit => hit.path === 'copy.md')!;
+  const extra = first.candidates.find(hit => hit.path === 'extra.md')!;
+  expect(hub.observations.map(item => item.channel)).toEqual(['graph', 'graph', 'graph']);
+  expect(copy.duplicateKey).not.toBe(bridge.duplicateKey);
+  hub.observations = [{ channel: 'semantic', rank: 1, score: 1 }];
+  const read = vi.spyOn((await deps.access(owner, id)).reader, 'read');
+  const selection = { id: hub.id, snapshot: first.snapshot!, excluded: [copy.sourceId, extra.id] };
+  await expect(service.resolve(owner, id, selection, signal)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await expect(service.resolve(owner, id, { ...selection, id: bridge.id }, signal)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  expect(read).not.toHaveBeenCalled();
+  await expect(service.resolve(owner, id, { ...selection, excluded: [copy.id] }, signal)).resolves.toMatchObject({ text: '# Rotor' });
+  const direct = await search('Rotor latch');
+  await expect(service.resolve(owner, id, { ...selection, snapshot: direct.snapshot! }, signal))
+    .resolves.toMatchObject({ text: '# Rotor' });
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it('expires old queries, evicts oldest grants and never revives them after invalidation', async () => {
+  const { service, owner, id, index, access } = await fixture();
+  onTestFinished(service.stop);
+  await index();
+  const search = async () => {
+    const result = await service.candidates(owner, id, { text: '温' }, signal);
+    return { snapshot: result.snapshot!, id: result.candidates[0]!.id };
+  };
+  const resolve = (input: EvidenceSelection) => service.resolve(owner, id, input, signal);
+  const read = vi.spyOn(access.reader, 'read');
+  const first = await search();
+  for (let i = 0; i < 7; i++) await search();
+  const last = await search();
+  await expect(resolve(first)).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  const now = Date.now();
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(now + 300_001);
+  await expect(resolve(last)).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  clock.mockRestore();
+  const before = await search();
+  service.clearRetry(id);
+  await search();
+  await expect(resolve(before)).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('retires a query when the observed principal changes, even if restored before the next read', async () => {
+  const { service, owner, deps, id, index, access } = await fixture();
+  onTestFinished(service.stop);
+  await index();
+  const first = await service.candidates(owner, id, { text: '温' }, signal);
+  const resolve = () => service.resolve(owner, id, { snapshot: first.snapshot!, id: first.candidates[0]!.id }, signal);
+  const read = vi.spyOn(access.reader, 'read');
+  vi.spyOn(deps, 'access').mockResolvedValueOnce({ ...access, author: 'replacement' });
+  await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('revokes previous handles on a late generation failure while filtering a selection', async () => {
+  const { service, owner, deps, id, index, access, state } = await fixture();
+  onTestFinished(service.stop);
+  await index();
+  const first = await service.candidates(owner, id, { text: '温' }, signal);
+  const resolve = () => service.resolve(owner, id, { snapshot: first.snapshot!, id: first.candidates[0]!.id }, signal);
+  const read = vi.spyOn(access.reader, 'read');
+  const before = retrieval.exclusions;
+  using blocked = vi.spyOn(retrieval, 'exclusions').mockImplementationOnce(async (...args) => {
+    deps.localGeneration = () => undefined;
+    return before(...args);
+  });
+  await expect(resolve()).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  deps.localGeneration = () => state.generation;
+  await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(read).not.toHaveBeenCalled();
+  expect(blocked).toHaveBeenCalledOnce();
+});
+
+it('does not mistake a malformed checked tree for a generic provider failure', async () => {
+  const { service, owner, id, index, state } = await fixture();
+  await index();
+  state.tree.set('schema.json', '{}');
+  expect(await service.candidates(owner, id, { text: '温' }, signal))
+    .toEqual({ reason: 'UNVERIFIED', snapshot: null, candidates: [] });
+});
+
+it('retires confirmed read denial even when the caller cancels while waiting for that read', async () => {
+  const { service, owner, id, index, access } = await fixture();
+  onTestFinished(service.stop);
+  await index();
+  const { candidates, snapshot } = await service.candidates(owner, id, { text: '温' }, signal);
+  const resolve = (cancel: AbortSignal) => service.resolve(owner, id, { snapshot: snapshot!, id: candidates[0]!.id }, cancel);
+  const controller = new AbortController();
+  const read = vi.spyOn(access.reader, 'read').mockImplementationOnce(async () => {
+    controller.abort();
+    throw new ApiFailure('ACCESS_DENIED');
+  });
+  await expect(resolve(controller.signal)).rejects.toMatchObject({ code: 'CANCELLED' });
+  await expect(resolve(signal)).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it('rejects a known nonmember even with no exclusions and expires an outstanding grant during read', async () => {
+  const { service, owner, id, state, index, access } = await fixture();
+  onTestFinished(service.stop);
+  await index();
+  const evidence = validateSnapshot(state.tree).files[0]!.records[0]!.id;
+  const search = (text: string) => service.candidates(owner, id, { text }, signal);
+  const select = (snapshot: string) => service.resolve(owner, id, { snapshot, id: evidence }, signal);
+  const original = access.reader.read;
+  const read = vi.spyOn(access.reader, 'read');
+  await expect(select((await search(' ')).snapshot!)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  expect(read).not.toHaveBeenCalled();
+  const start = Date.now();
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  read.mockImplementationOnce(async (...args) => {
+    clock.mockReturnValue(start + 300_000);
+    return original(...args);
+  });
+  await expect(select((await search('温')).snapshot!)).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it('rejects substituted blobs, consent drift, revoked reads and deadlines without leaking provider details', async () => {
+  const { service, owner, id, index, access, deps } = await fixture(new Map([['note.md', 'sample']]));
+  onTestFinished(service.stop);
+  await index();
+  const read = vi.spyOn(access.reader, 'read');
+  const resolve = async (cancel = signal) => {
+    const result = await service.candidates(owner, id, { text: 'sample' }, signal);
+    return service.resolve(owner, id, { snapshot: result.snapshot!, id: result.candidates[0]!.id }, cancel);
+  };
+  using events = vi.spyOn(telemetry, 'logEvent');
+  await expect(resolve(AbortSignal.abort())).rejects.toMatchObject({ code: 'CANCELLED' });
+  await expect(resolve(AbortSignal.abort(new DOMException('deadline', 'TimeoutError')))).rejects.toMatchObject({ code: 'TIMEOUT' });
+  expect(read).not.toHaveBeenCalled();
+  read.mockRejectedValueOnce(new Error('provider canary'));
+  await expect(resolve()).rejects.toMatchObject({ code: 'FAILED', message: 'FAILED' });
+  for (const data of ['tamper', 'short', 'a\0bdef']) {
+    read.mockResolvedValueOnce(Buffer.from(data));
+    await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  }
+  read.mockRejectedValueOnce(new ApiFailure('ACCESS_DENIED'));
+  await expect(resolve()).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await expect(resolve()).resolves.toMatchObject({ text: 'sample' });
+  read.mockImplementationOnce(async () => {
+    deps.db.prepare("UPDATE repository_information_scope SET revision='new' WHERE connection_id=?").run(id);
+    return Buffer.from('sample');
+  });
+  await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(events.mock.calls).toContainEqual(['debug', 'INFORMATION_CANDIDATES', { count: 1 }]);
+  expect(events.mock.calls).toContainEqual(['debug', 'INFORMATION_RESOLUTION', { count: 1 }]);
+  expect(events.mock.calls.every(call => call.length === 3 && Object.keys(call[2]!).join() === 'count' &&
+    [0, 1].includes(Number(call[2]!['count'])))).toBe(true);
+});
+
+it('distinguishes missing, building, unverified and incompatible snapshots before loading evidence', async () => {
+  const { service, index, id, owner, deps, state, store } = await fixture();
+  onTestFinished(service.stop);
+  const search = () => service.candidates(owner, id, { text: '海洋' }, signal);
+  expect((await search()).reason).toBe('NOT_INDEXED');
+  await index();
+  const result = await search();
+  const selection = { id: result.candidates[0]!.id, snapshot: result.snapshot! };
+  const receipt = store.latest(id, state.generation)!;
+  deps.db.prepare(`INSERT INTO repository_information_operations
+    (connection_id,generation,request_id,fingerprint,repository_key,source_commit,digest,marker,author_hash,state,adopted)
+    VALUES (?,1,'busy','busy',?,?,'','busy','busy','staging',0)`).run(id, receipt.repositoryKey, state.source);
+  await expect(service.resolve(owner, id, selection, signal)).rejects.toMatchObject({ code: 'BUILDING' });
+  const pending = store.pending(receipt.repositoryKey)!;
+  store.dispatch(pending.sequence, receipt.digest);
+  expect((await search()).reason).toBe('UNVERIFIED');
+  store.finish(pending.sequence, null);
+  deps.embedding = syntheticEmbedding(syntheticEncoder(2));
+  expect((await search()).reason).toBe('INCOMPATIBLE');
+});
 
 it('isolates equal commits across connections, scope changes and cancelled waiters', async () => {
   const { reader, current, access, id, index, connect, adopt, deps, state, owner } = await fixture();
@@ -499,7 +768,7 @@ it('accounts for retained data and live retirees, never bypassing the 80 MiB lim
   const { current, reader, index, id } = await fixture();
   await index();
   const prepare = retrieval.prepareCorpus;
-  let charge = 80 * 1024 ** 2 + 1;
+  let charge = 80 * 1024 ** 2 - grantBytes + 1;
   const closed = vi.fn();
   using _prepares = vi.spyOn(retrieval, 'prepareCorpus').mockImplementation((...args) => {
     const corpus = prepare(...args);
@@ -611,7 +880,8 @@ it('owns immutable multilingual entries, equivalent spans and exactly one decode
 });
 
 it('uses the verified GitHub default ref and remote information head on every verification', async () => {
-  const { current, access, index, state, deps } = await fixture();
+  const { current, access, index, state, deps, service, owner, id } = await fixture();
+  onTestFinished(service.stop);
   const original = deps.access;
   deps.access = async (...args) => ({ ...await original(...args), host: 'github.com' });
   await index();
@@ -636,14 +906,20 @@ it('uses the verified GitHub default ref and remote information head on every ve
   await expect(second.verify()).rejects.toThrow('STALE');
   branch = 'trunk';
   using restored = await current();
+  const result = await service.candidates(owner, id, { text: '温' }, signal);
+  const selection = { snapshot: result.snapshot!, id: result.candidates[0]!.id };
   repositoryId = 43;
   await expect(current()).rejects.toThrow('Repository binding changed');
+  await expect(service.resolve(owner, id, selection, signal)).rejects.toMatchObject({ code: 'STALE' });
   repositoryId = 42;
   expect(restored.signal.aborted).toBe(true);
+  await expect(service.resolve(owner, id, selection, signal)).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  branch = '..';
+  expect((await service.candidates(owner, id, { text: '温' }, signal)).reason).toBe('STALE');
 });
 
 it('checks Classic Git committed tips and the live generation without a GitHub grant', async () => {
-  const { db, connector, owner, connectionId: id, binding, git } = await connectedFixture();
+  const { db, connector, owner, connectionId: id, binding, git, root } = await connectedFixture();
   const deps: InformationDeps = {
     db, embedding: syntheticEmbedding(),
     localGeneration: (requester, key) => connector.resolve(key, requester)?.generation,
@@ -651,6 +927,7 @@ it('checks Classic Git committed tips and the live generation without a GitHub g
       generation: binding.generation, writable: true, author: 'Software Factory' }),
   };
   const service = createRepositoryInformationModule(deps);
+  onTestFinished(service.stop);
   const page = await service.discover(owner, id, signal);
   await service.start(owner, id, { action: 'index', expectedHead: null, requestId: 'index', selected: [0],
     generation: page.generation, expectedSource: page.source, discovery: page.fingerprint });
@@ -659,6 +936,16 @@ it('checks Classic Git committed tips and the live generation without a GitHub g
   using lease = await reader.current(owner, id, signal);
   expect(lease.corpus.entries).toHaveLength(1);
   await lease.verify();
+  const result = await service.candidates(owner, id, { text: 'initial' }, signal);
+  const selection = { snapshot: result.snapshot!, id: result.candidates[0]!.id };
+  writeFileSync(join(root, 'README.md'), 'dirty');
+  await expect(service.resolve(owner, id, selection, signal)).resolves.toMatchObject({ text: 'initial\n' });
+  renameSync(root, `${root}-old`);
+  mkdirSync(root);
+  await expect(service.resolve(owner, id, selection, signal)).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  renameSync(root, `${root}-swapped`);
+  renameSync(`${root}-old`, root);
+  await expect(service.resolve(owner, id, selection, signal)).rejects.toMatchObject({ code: 'UNVERIFIED' });
   git('commit', '--allow-empty', '-qm', 'next');
   await expect(lease.verify()).rejects.toThrow('STALE');
 });

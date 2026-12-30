@@ -201,12 +201,16 @@ export function prepareCorpus(files: readonly IndexedFile[], dimensions: number)
 }
 
 export function checkedExclusions(ids: readonly string[] = []) {
-  if (!Array.isArray(ids) || ids.length > 256) throw new ApiFailure('INVALID_REQUEST');
-  for (let i = 0; i < ids.length; i++) {
+  if (!Array.isArray(ids)) throw new ApiFailure('INVALID_REQUEST');
+  const length = ids.length;
+  if (length > 256) throw new ApiFailure('INVALID_REQUEST');
+  const checked: string[] = [];
+  for (let i = 0; i < length; i++) {
     const id = ids[i];
     if (typeof id !== 'string' || id.length !== 64 || !/^[0-9a-f]+$/u.test(id)) throw new ApiFailure('INVALID_REQUEST');
+    checked.push(id);
   }
-  return ids;
+  return checked;
 }
 
 export async function exclusions(corpus: Corpus, ids: readonly string[] | undefined, signal: AbortSignal): Promise<ReadonlySet<string>> {

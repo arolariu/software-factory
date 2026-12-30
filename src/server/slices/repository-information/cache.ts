@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { rebuildImported } from './adoption.js';
 import { collectInventory, groupId, selectInventory } from './inventory.js';
-import { inspectSnapshot, type observe, openEncoder } from './operations.js';
+import { failure, inspectSnapshot, type observe, openEncoder } from './operations.js';
 import { maxCorpusBytes, prepareCorpus } from './retrieval.js';
+import { EvidenceFailure, grantBytes, queryGrants } from './selection.js';
 import type { informationStore } from './store.js';
 import type { Corpus } from './types.js';
 
@@ -35,7 +36,15 @@ async function hydrate(ctx: Context, head: string, adopted: boolean, signal: Abo
   ctx.check();
   const { author } = await ctx.git.commit(head);
   ctx.check();
-  const { prior, admitted } = inspectSnapshot(ctx.store, ctx, tree, author);
+  let inspected: ReturnType<typeof inspectSnapshot>;
+  try {
+    inspected = inspectSnapshot(ctx.store, ctx, tree, author);
+  } catch (error) {
+    // A failed schema, digest or shard check is not a transport outage.
+    if (failure(error) === 'FAILED') throw new Error('UNVERIFIED');
+    throw error;
+  }
+  const { prior, admitted } = inspected;
   if (!prior) throw new Error('INCOMPATIBLE');
   if (!admitted) throw new Error('UNVERIFIED');
   const { source, indexMetadata } = prior.manifest;
@@ -47,8 +56,10 @@ async function hydrate(ctx: Context, head: string, adopted: boolean, signal: Abo
 
 interface Entry {
   id: string;
+  owner: string;
   snapshot: string;
   corpus: Corpus;
+  grants: ReturnType<typeof queryGrants>;
   borrowers: number;
   retired: boolean;
 }
@@ -61,11 +72,12 @@ function pool() {
   function dispose(entry: Entry) {
     if (entry.borrowers || !entry.retired) return;
     count--;
-    used -= entry.corpus.bytes;
+    used -= entry.corpus.bytes + grantBytes;
     entry.corpus.close();
   }
   function retire(key: string, entry: Entry) {
     available.delete(key);
+    entry.grants.clear();
     entry.retired = true;
     dispose(entry);
   }
@@ -84,7 +96,7 @@ function pool() {
     entry.borrowers++;
     let released = false;
     return {
-      corpus: entry.corpus, snapshot: entry.snapshot,
+      corpus: entry.corpus, snapshot: entry.snapshot, grants: entry.grants,
       [Symbol.dispose]() {
         if (released) return;
         released = true;
@@ -96,6 +108,12 @@ function pool() {
   return {
     keys(id: string) {
       return [...available].filter(([, entry]) => entry.id === id).map(([key]) => key);
+    },
+    narrow(ctx: Context, previous: ReadonlySet<string>) {
+      for (const key of previous) {
+        const entry = available.get(key);
+        if (key !== ctx.cacheKey && entry?.owner === ctx.owner.id && entry.id === ctx.id) entry.grants.clear();
+      }
     },
     clear(id?: string, cacheKey?: string) {
       for (const [key, entry] of available) {
@@ -109,12 +127,13 @@ function pool() {
     makeRoom,
     put(ctx: Context, corpus: Corpus) {
       ctx.check();
-      makeRoom(corpus.bytes);
+      makeRoom(corpus.bytes + grantBytes);
       // A cleared handle must not spring back to life if the same grant is restored.
       const snapshot = randomUUID();
       count++;
-      used += corpus.bytes;
-      return borrow(ctx.cacheKey, { corpus, id: ctx.id, snapshot, borrowers: 0, retired: false });
+      used += corpus.bytes + grantBytes;
+      return borrow(ctx.cacheKey, { corpus, id: ctx.id, owner: ctx.owner.id, snapshot,
+        grants: queryGrants(), borrowers: 0, retired: false });
     },
   };
 }
@@ -138,10 +157,11 @@ export function snapshotCache() {
     signal.addEventListener('abort', cancel, { once: true });
     return promise;
   }
-  async function get(ctx: Context, head: string, adopted: boolean, signal: AbortSignal) {
+  async function get(ctx: Context, head: string, adopted: boolean, signal: AbortSignal, warmOnly = false) {
     signal.throwIfAborted();
     const ready = cache.get(ctx.cacheKey);
     if (ready) return ready;
+    if (warmOnly) throw new EvidenceFailure('UNVERIFIED');
     const queued = busy;
     if (queued) await wait(signal);
     busy = true;
@@ -168,5 +188,5 @@ export function snapshotCache() {
       } else busy = false;
     }
   }
-  return { get, clear: cache.clear, keys: cache.keys };
+  return { get, clear: cache.clear, keys: cache.keys, narrow: cache.narrow };
 }

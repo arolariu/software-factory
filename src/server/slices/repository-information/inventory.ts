@@ -8,7 +8,7 @@ import type { InformationDiscoveryDto, InformationStatusDto } from '../../../sha
 import { SHA256_ALGORITHM } from '../../core/security/constants.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { eligiblePath, maxSourceBytes, policyVersion, safeText, sourceFormat } from './policy.js';
-import type { SourceFile, SourcePin, SourceReader } from './types.js';
+import { SourceFailure, type SourceFile, type SourcePin, type SourceReader } from './types.js';
 
 export { bound, IndexLimit } from '../../../shared/slices/repository-information/limits.js';
 
@@ -55,7 +55,7 @@ async function readBytes(reader: SourceReader, pin: SourcePin, file: SourceFile,
   signal.throwIfAborted();
   const bytes = await reader.read(pin, file, signal);
   signal.throwIfAborted();
-  if (bytes.byteLength !== file.size) throw new Error('Incomplete source blob');
+  if (bytes.byteLength !== file.size) throw new SourceFailure('UNVERIFIED', 'Incomplete source blob');
   return bytes;
 }
 
@@ -106,7 +106,7 @@ function included(path: string, rules: Rules[]) {
 export async function collectInventory(reader: SourceReader, pin: SourcePin, signal: AbortSignal) {
   signal.throwIfAborted();
   if (!pin.ref.startsWith('refs/heads/') || pin.ref === `refs/heads/${INFORMATION_BRANCH}` ||
-    pin.ref.startsWith('refs/heads/software-factory-artifacts-')) throw new Error('Invalid source ref');
+    pin.ref.startsWith('refs/heads/software-factory-artifacts-')) throw new SourceFailure('STALE', 'Invalid source ref');
   const tree = await reader.list(pin, signal);
   signal.throwIfAborted();
   bound('Source entries', 'items', tree.length, 100_000);

@@ -390,6 +390,9 @@ it('sends selected ADR context to the offline turn and falls back when documenta
     draftWorkItemWithClient(client, context, signal));
   const info = vi.spyOn(console, 'info').mockImplementation(() => {});
   const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  const information = world.auth.portal.slices.repositoryInformation!;
+  using candidates = vi.spyOn(information, 'candidates');
+  using resolve = vi.spyOn(information, 'resolve');
   try {
     const text = '# Webhook\n\nUse the outbox for webhook delivery.';
     const bytes = Buffer.from(text);
@@ -451,6 +454,8 @@ it('sends selected ADR context to the offline turn and falls back when documenta
       expect(draft.mock.calls[2]![1].repositoryDocuments).toEqual([]);
       expect(sendAndWait.mock.calls[2]![0].prompt).toBe(ideaOnlyPrompt);
       expect(open).not.toHaveBeenCalled();
+      expect(candidates).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();
       const docLogs = docLogExporter.getFinishedLogRecords().filter((r) => r.body === 'REPOSITORY_DOCUMENTATION_RETRIEVED');
       expect(docLogs.at(-1)).toMatchObject({
         severityText: 'INFO',

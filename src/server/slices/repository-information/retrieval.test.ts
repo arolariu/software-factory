@@ -58,7 +58,7 @@ it('finds a literal beyond the BM25 cap and a translation without shared words',
   expect(dense[1]!.score).toBe(0.04);
   expect(dense[2]!.score).toBe(-0.8);
   expect(channel(translated.candidates, 'lexical')).toHaveLength(0);
-  expect(translated.snapshot).toBe(result.snapshot);
+  expect(translated.snapshot).not.toBe(result.snapshot);
   const sourceReadsAfter = reads.mock.calls.length;
   expect(sourceReadsAfter).toBe(sourceReadsBefore);
   expect(state.writes).toBe(1);
@@ -436,7 +436,7 @@ it('does not expose stale or unverifiable evidence on a failed final observation
   expect(await search({ text: 'guide', excluded: [candidates[0]!.id] }))
     .toEqual({ reason: 'UNVERIFIED', snapshot: null, candidates: [] });
   observe.mockRejectedValueOnce(new Error('Repository binding changed'));
-  expect(await search({ text: 'guide' })).toEqual({ reason: 'STALE', snapshot: null, candidates: [] });
+  expect(await search({ text: 'guide' })).toEqual({ reason: 'FAILED', snapshot: null, candidates: [] });
 });
 
 it('charges the FTS pages even when only frequency values grow and releases the index with its corpus', async () => {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
@@ -76,7 +77,10 @@ export async function evaluationFixture(texts = corpusV1, embedding = syntheticE
     pin: async () => ({ repositoryId: '42', ref: 'refs/heads/trunk', commit: state.source }),
     list: async () => {
       state.lists++;
-      return [...texts].map(([path, text]) => ({ path, blob: sha256Hex(text).slice(0, 40), size: Buffer.byteLength(text) }));
+      return [...texts].map(([path, text]) => {
+        const size = Buffer.byteLength(text);
+        return { path, size, blob: createHash('sha1').update(`blob ${size}\0${text}`).digest('hex') };
+      });
     },
     read: async (_, file) => Buffer.from(texts.get(file.path)!),
   };

@@ -2,12 +2,17 @@ import { isFloat32Array } from 'node:util/types';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
+import { logEvent } from '../../core/telemetry/logger.js';
 import { snapshotCache } from './cache.js';
 import { bindingDigest } from './discovery.js';
 import { contextChange, failure, knownHead, observe, openEncoder, requireBinding, scopeOf } from './operations.js';
 import { checkedExclusions, retrieve } from './retrieval.js';
+import { EvidenceFailure, readSelection, selected } from './selection.js';
 import type { informationStore } from './store.js';
-import type { CandidateResult, Corpus, EvidenceQuery, InformationDeps } from './types.js';
+import {
+  SourceFailure, type CandidateResult, type Corpus, type EvidenceQuery, type EvidenceSelection, type InformationDeps,
+  type ResolvedEvidence,
+} from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>>;
 type Store = ReturnType<typeof informationStore>;
@@ -19,27 +24,28 @@ function denied(error: unknown) {
 }
 
 function rejectedSnapshot(error: Error) {
+  if (error instanceof SourceFailure) return true;
   if (error instanceof ApiFailure) {
     return ['ACCESS_UNVERIFIED', 'LOCAL_GIT_CHANGED', 'LOCAL_GIT_DRIFT', 'LOCAL_GIT_UNSAFE'].includes(error.code);
   }
   return [
     'STALE', 'BUILDING', 'NOT_INDEXED', 'UNVERIFIED', 'HEAD_CHANGED', 'SOURCE_CHANGED', 'FOREIGN_BRANCH',
-    'INCOMPATIBLE', 'MODEL_UNAVAILABLE', 'Repository binding changed', 'Invalid source ref', 'Source ref changed',
+    'INCOMPATIBLE', 'MODEL_UNAVAILABLE',
   ].includes(error.message);
 }
 
-function queryFailure(error: unknown, signal: AbortSignal): CandidateResult['reason'] {
+function queryFailure(error: unknown, signal: AbortSignal): NonNullable<CandidateResult['reason']> {
   if (signal.aborted) return signal.reason?.name === 'TimeoutError' ? 'TIMEOUT' : 'CANCELLED';
+  if (error instanceof SourceFailure || error instanceof EvidenceFailure) return error.code;
   if (denied(error)) return 'ACCESS_DENIED';
   if (error instanceof Error) {
     if (error.name === 'AbortError') return 'CANCELLED';
     if (error instanceof ApiFailure && rejectedSnapshot(error)) return 'UNVERIFIED';
     switch (error.message) {
       case 'BUILDING': case 'NOT_INDEXED': case 'STALE': return error.message;
-      case 'Repository binding changed': case 'Invalid source ref': case 'Source ref changed': return 'STALE';
     }
   }
-  return failure(error);
+  return failure(error)!;
 }
 
 function checkedQuery(query: EvidenceQuery): EvidenceQuery {
@@ -47,7 +53,7 @@ function checkedQuery(query: EvidenceQuery): EvidenceQuery {
   if (query.text.length > 8192 || !Number.isInteger(limit) || limit < 1 || (query.expanded?.length ?? 0) > 32 ||
     query.expanded?.some(term => term.length > 128)) throw new ApiFailure('INVALID_REQUEST');
   const excluded = checkedExclusions(query.excluded);
-  return { text: query.text, limit, expanded: query.expanded?.slice() ?? [], excluded: excluded.slice() };
+  return { text: query.text, limit, expanded: query.expanded?.slice() ?? [], excluded };
 }
 
 async function discover(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus, query: EvidenceQuery, signal: AbortSignal) {
@@ -119,7 +125,7 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
     }
     return keys;
   }
-  async function current(owner: Requester, id: string, signal: AbortSignal) {
+  async function current(owner: Requester, id: string, signal: AbortSignal, warmOnly = false) {
     // A rejected admission can disprove existing evidence, not a newer read
     // that obtained its own binding while this observation was in flight.
     const previous = knownKeys(id);
@@ -133,7 +139,9 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       borrowed = undefined;
     }
     function failed(error: unknown, priorKeys?: ReadonlySet<string>): never {
-      if (!signal.aborted) {
+      // A caller cancellation must not mask a distinct, definitive provider denial.
+      if (request.controller.signal.aborted || (signal.aborted && signal.reason === error)) throw signal.reason;
+      if (!(error instanceof EvidenceFailure)) {
         request.controller.abort(error);
         if (denied(error)) clear(id);
         else if (error instanceof Error && rejectedSnapshot(error)) {
@@ -149,11 +157,19 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
     try {
       const ctx = await checked(deps, store, owner, id, signal);
       request.cacheKey = ctx.cacheKey;
-      const data = await cache.get(ctx, ctx.head, ctx.adopted, signal);
+      cache.narrow(ctx, previous);
+      const data = await cache.get(ctx, ctx.head, ctx.adopted, signal, warmOnly);
       borrowed = data;
       ctx.check();
       return {
-        ctx, signal, corpus: data.corpus, snapshot: data.snapshot, [Symbol.dispose]: release,
+        ctx, signal, corpus: data.corpus, snapshot: data.snapshot, grants: data.grants, failed, [Symbol.dispose]: release,
+        check() {
+          try {
+            ctx.check();
+          } catch (error) {
+            failed(error);
+          }
+        },
         async verify() {
           if (!active.has(request)) throw new Error('UNVERIFIED');
           try {
@@ -170,15 +186,45 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
   }
   async function candidates(owner: Requester, id: string, input: EvidenceQuery, signal: AbortSignal): Promise<CandidateResult> {
     const query = checkedQuery(input);
+    let count = 0;
     try {
       using lease = await current(owner, id, signal);
-      const matches = await discover(lease.ctx, lease.corpus, query, lease.signal);
+      const matches = await discover(lease.ctx, lease.corpus, query, lease.signal).catch(lease.failed);
       await lease.verify();
+      lease.check();
       const reason = !lease.corpus.entries.length ? 'EMPTY' : matches.length ? null : 'NO_MATCH';
-      return { snapshot: lease.snapshot, reason, candidates: matches };
+      const snapshot = lease.grants.issue(matches, query.excluded);
+      count = matches.length;
+      return { snapshot, reason, candidates: matches };
     } catch (error) {
       return { snapshot: null, reason: queryFailure(error, signal), candidates: [] };
+    } finally {
+      logEvent('debug', 'INFORMATION_CANDIDATES', { count });
     }
   }
-  return { current, candidates, clear, stop: () => clear() };
+  async function resolve(owner: Requester, id: string, input: EvidenceSelection, signal: AbortSignal): Promise<ResolvedEvidence> {
+    const { snapshot, id: evidence } = input;
+    if (typeof snapshot !== 'string' || snapshot.length !== 36) throw new ApiFailure('INVALID_REQUEST');
+    const excluded = checkedExclusions(input.excluded);
+    checkedExclusions([evidence]);
+    let count = 0;
+    try {
+      using lease = await current(owner, id, signal, true);
+      const grant = lease.grants.check(snapshot);
+      const entry = await selected(lease.corpus, grant, { snapshot, id: evidence, excluded }, lease.signal);
+      lease.check();
+      lease.grants.check(snapshot);
+      const result = await readSelection(lease.ctx, entry, snapshot, lease.signal).catch(lease.failed);
+      await lease.verify();
+      lease.check();
+      lease.grants.check(snapshot);
+      count = 1;
+      return result;
+    } catch (error) {
+      throw new EvidenceFailure(queryFailure(error, signal));
+    } finally {
+      logEvent('debug', 'INFORMATION_RESOLUTION', { count });
+    }
+  }
+  return { current, candidates, resolve, clear, stop: () => clear() };
 }
