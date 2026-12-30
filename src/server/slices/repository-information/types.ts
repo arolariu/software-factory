@@ -111,6 +111,8 @@ export interface Corpus {
     readonly duplicateKey: string;
   }[];
   readonly bytes: number;
+  lookup(id: string): Corpus['entries'][number] | undefined;
+  targets(entry: Corpus['entries'][number]): readonly Corpus['entries'][number][];
   named(leaf: string): Iterable<readonly { idx: number }[]>;
   documents(term: string): number;
   lexical(terms: readonly string[]): Iterable<readonly { idx: number; score: number }[]>;

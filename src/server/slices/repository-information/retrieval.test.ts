@@ -3,6 +3,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
 import { verifyInstalledNative } from './native-runtime.js';
+import { neighbors } from './neighbors.js';
 import { bulkCosine, exclusions, prepareCorpus, retrieve } from './retrieval.js';
 import { validateSnapshot } from './snapshot.js';
 import type { EmbeddingModel, EvidenceCandidate, EvidenceQuery } from './types.js';
@@ -121,6 +122,117 @@ it('excludes IDs, sources and identical spans before every cap, with stable ID t
   expect(channel(result.candidates, 'exact').map(item => item.candidate.id)).toEqual(eligible);
   expect(await search({ text: 'charger', excluded: [...excluded, ...eligible] }))
     .toMatchObject({ candidates: [], reason: 'NO_MATCH' });
+});
+
+it('never traverses a hidden, unresolved or two-hop intermediary', async () => {
+  const guide = '# Hinge\nlatch [hub](hub.md#rotor) [doc](doc.md#keeper) [self](#hinge) ' +
+    '[ambiguous](part.js#pair) [missing](part.js#gone) [file](part.js)\n';
+  const encoder = syntheticEncoder(2);
+  encoder.encode = async inputs => inputs.map(text => text.includes('Distractor') ? Float32Array.of(1, 0) : Float32Array.of(0, 1));
+  encoder.query = async () => Float32Array.of(1, 0);
+  const { search, reads } = await fixture(new Map([
+    ['guide.md', guide], ['copy.md', `# Intro\n${guide}# Retained\nlatch`],
+    ['hub.md', '# Rotor\n[return](guide.md#hinge) [next](part.js#axle)'],
+    ['doc.md', '# Keeper\nlatch'],
+    ['part.js', 'function pair(x) {} function pair(y) {} function axle() {}'],
+    ['noise.md', Array.from({ length: 70 }, (_, i) => `# Distractor ${i}\n`).join('')],
+  ]), encoder);
+  const before = reads.mock.calls.length;
+  const find = async (excluded: string[]) => (await search({ text: 'latch', excluded })).candidates;
+  const initial = await find([]);
+  const original = initial.find(item => item.path === 'guide.md')!;
+  const copy = initial.find(item => item.title === 'Hinge' && item.path === 'copy.md')!;
+  expect(copy.start).not.toBe(original.start);
+  expect(copy.duplicateKey).toBe(original.duplicateKey);
+  const hits = channel(initial, 'graph');
+  expect(hits.map(hit => hit.candidate.title).sort()).toEqual(['Keeper', 'Rotor']);
+  expect(new Set(hits.map(hit => hit.originId)).size).toBe(1);
+  expect([original.id, copy.id]).toContain(hits[0]!.originId);
+  expect(initial.some(item => item.path === 'part.js')).toBe(false);
+  const hub = hits.find(item => item.candidate.title === 'Rotor')!.candidate;
+  expect(hub.observations.map(item => item.channel)).toEqual(['graph']);
+  expect(channel(await find([hub.id]), 'graph').map(hit => hit.candidate.title)).toEqual(['Keeper']);
+  for (const excluded of [original.id, copy.sourceId]) {
+    const filtered = await find([excluded]);
+    const viaBlocked = channel(filtered, 'graph');
+    expect(viaBlocked).toHaveLength(0);
+    expect(filtered.some(item => ['Hinge', 'Rotor'].includes(item.title))).toBe(false);
+    const independentOrigin = filtered.find(item => item.title === 'Keeper')!.observations[0]!;
+    expect(independentOrigin.channel).toBe('lexical');
+    expect(filtered.some(item => item.title === 'Retained')).toBe(true);
+  }
+  expect(reads.mock.calls.length).toBe(before);
+});
+
+it('distinguishes reordered passages, unrelated declarations and continuations from equivalent copies', async () => {
+  const encoder = syntheticEncoder(2);
+  encoder.encode = async inputs => inputs.map(text => text.includes('amber amber') ? Float32Array.of(1, 0) : Float32Array.of(0, 1));
+  const long = `# Long\n${'alpha '.repeat(800)}`;
+  const { search, state } = await fixture(new Map([
+    ['a.md', '# Mix\namber ash amber ash'], ['b.md', '# Mix\namber amber ash ash'],
+    ['c.md', '# Mix\nash amber ash amber'], ['d.md', long], ['e.md', `# Other\n${long}`],
+    ['a.js', 'function pick(x) {} function pick(y) {}'], ['b.js', 'function pick(x) { return x; }'],
+  ]), encoder);
+  const { files } = validateSnapshot(state.tree);
+  const first = (path: string) => files.find(file => file.file.path === path)!.records[0]!;
+  const excluded = [first('a.md').id, first('a.js').id, first('d.md').id];
+  const find = async (ids: string[]) => (await search({ text: 'pick', excluded: ids })).candidates;
+  const result = await find(excluded);
+  expect(result.filter(item => item.title === 'Mix').map(item => item.path).sort()).toEqual(['b.md', 'c.md']);
+  expect(result.filter(item => item.title === 'pick').map(item => item.signature!).sort()).toEqual(['pick(x)', 'pick(y)']);
+  const continuations = result.filter(item => item.title === 'Long');
+  expect(continuations).toHaveLength(2);
+  expect(continuations.every(item => item.start >= 4000)).toBe(true);
+  expect((await find([first('d.md').sourceId])).some(item => item.title === 'Long')).toBe(false);
+});
+
+it('caps eight distinct eligible seeds and eight eligible targets each, preserving every independent origin', async () => {
+  const links = Array.from({ length: 12 }, (_, i) => `[ref](ref.js#zone${i})`).join(' ');
+  const { search, state } = await fixture(new Map([
+    ['guide.md', Array.from({ length: 10 }, (_, i) => `# Relay ${i}\n${links} ${links}\n`).join('')],
+    ['ref.js', Array.from({ length: 12 }, (_, i) => `function zone${i}() {}`).join('\n')],
+  ]));
+  const all = (await search({ text: 'relay' })).candidates;
+  const seeds = channel(all, 'lexical').map(item => item.candidate);
+  const targets = all.filter(item => item.path === 'ref.js').map(item => item.id).sort();
+  const excluded = [seeds[0]!.id, seeds[1]!.sourceId, targets[0]!, targets[1]!];
+  const query = { text: 'relay', excluded };
+  const results = (await search(query)).candidates;
+  const graph = channel(results, 'graph');
+  expect(graph).toHaveLength(64);
+  expect(graph.map(item => item.rank)).toEqual(Array.from({ length: 64 }, (_, i) => i + 1));
+  expect(results.flatMap(item => item.observations).length).toBeLessThanOrEqual(256);
+  expect(results.map(item => item.id)).toEqual(results.map(item => item.id).sort());
+  for (const seed of seeds.slice(2)) {
+    const group = graph.filter(item => item.originId === seed.id);
+    expect(group.map(item => item.candidate.id)).toEqual(targets.slice(2, 10));
+  }
+  expect(new Set(channel(all, 'graph').map(item => item.originId)).size).toBe(8);
+  expect((await search(query)).candidates).toEqual(results);
+  const { files } = validateSnapshot(state.tree);
+  const linked = prepareCorpus(files, 384);
+  const bare = prepareCorpus(files.map(file => ({ ...file, edges: [] })), 384);
+  onTestFinished(linked.close);
+  onTestFinished(bare.close);
+  expect(linked.bytes).toBeGreaterThan(bare.bytes);
+});
+
+it('checks canonical seed eligibility, graph-only provenance and cancellation before expanding', async () => {
+  const { search, state } = await fixture(new Map([
+    ['a.md', '# A\n[see](b.md#b)'], ['b.md', '# B\n[see](a.md#a)'],
+  ]));
+  const { candidates } = await search({ text: 'see' });
+  const corpus = prepareCorpus(validateSnapshot(state.tree).files, 384);
+  onTestFinished(corpus.close);
+  const seed = candidates.find(item => item.path === 'a.md')!;
+  const blocked = await exclusions(corpus, [seed.id], signal);
+  const forged = { ...seed, duplicateKey: 'unknown' };
+  expect(neighbors(corpus, [forged], blocked, signal)).toHaveLength(0);
+  expect(neighbors(corpus, [{ ...seed, id: '0'.repeat(64) }], blocked, signal)).toHaveLength(0);
+  const next = neighbors(corpus, [seed], new Set(), signal);
+  expect(next).toMatchObject([{ path: 'b.md', observations: [{ channel: 'graph', originId: seed.id }] }]);
+  expect(neighbors(corpus, next, new Set(), signal)).toHaveLength(0);
+  expect(() => neighbors(corpus, [seed], blocked, AbortSignal.abort())).toThrow();
 });
 
 it('bounds exclusions before reading or copying oversized input and accepts 256 canonical IDs', async () => {

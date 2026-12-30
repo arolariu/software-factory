@@ -21,27 +21,48 @@ it('finds the same pinned answer spans through independent channels on both prov
     ['outil.js', 'export function Archiveur(valeur) {}'],
     ['guide.md', 'marée guide'],
     ['metric.md', '潮位測定'],
+    ['atelier.md', '# Atelier\nAccordage [repère](pont.js#Chevalet)'],
+    ['pont.js', 'export function Chevalet(corde) {}'],
+    ['kiln.md', '# 窑炉\n[资料](catalog.md#glaze)'],
+    ['catalog.md', '# Glaze\nSlip'],
   ]);
   for (let i = 0; i < 70; i++) files.set(`docs/${i}.md`, `note ${i}`);
-  const encoder = syntheticEncoder(3);
+  const encoder = syntheticEncoder(4);
   encoder.encode = async inputs => inputs.map(text => {
-    if (text.includes('潮位')) return Float32Array.of(1, 0, 0);
-    return text.includes('note') ? Float32Array.of(0, 1, 0) : Float32Array.of(0, 0, 1);
+    if (text.includes('潮位')) return Float32Array.of(1, 0, 0, 0);
+    if (text.includes('窑炉')) return Float32Array.of(0, 0, 0, 1);
+    return text.includes('note') ? Float32Array.of(0.5, 0.5, 0, Math.SQRT1_2) : Float32Array.of(0, 0, 1, 0);
   });
-  encoder.query = async text => text === 'tidal level' ? Float32Array.of(1, 0, 0) : Float32Array.of(0, 1, 0);
+  encoder.query = async text => {
+    if (text === 'kiln settings') return Float32Array.of(0, 0, 0, 1);
+    return text === 'tidal level' ? Float32Array.of(1, 0, 0, 0) : Float32Array.of(0, 1, 0, 0);
+  };
   const pair = await pairedRepositories(files, syntheticEmbedding(encoder));
-  for (const { owner, module, id, index } of [pair.classic, pair.github]) {
+  const signal = new AbortController().signal;
+  for (const { owner, module, id, index, costs } of [pair.classic, pair.github]) {
     await index();
-    for (const [text, path, start, end, expected] of [
-      ['Archiveur', 'outil.js', 16, 25, ['exact', 'lexical']],
-      ['marée', 'guide.md', 0, 12, ['lexical']],
-      ['tidal level', 'metric.md', 0, 12, ['semantic']],
+    await module.candidates(owner, id, { text: 'note' }, signal);
+    const before = costs();
+    for (const [text, path, start, end, expected, guide] of [
+      ['Archiveur', 'outil.js', 16, 25, ['exact', 'lexical'], null],
+      ['marée', 'guide.md', 0, 12, ['lexical'], null],
+      ['tidal level', 'metric.md', 0, 12, ['semantic'], null],
+      ['accordage', 'pont.js', 16, 24, ['graph'], 'atelier.md'],
+      ['kiln settings', 'catalog.md', 0, 12, ['graph'], 'kiln.md'],
     ] as const) {
-      const result = await module.candidates(owner, id, { text }, new AbortController().signal);
+      const result = await module.candidates(owner, id, { text }, signal);
       expect(result.reason).toBeNull();
       const target = result.candidates.find(item => item.path === path && item.start === start && item.end === end);
       expect(target?.observations.map(item => item.channel).sort()).toEqual(expected);
+      if (guide) {
+        const origin = result.candidates.find(item => item.path === guide)!;
+        expect(target!.observations[0]!.originId).toBe(origin.id);
+        const filtered = await module.candidates(owner, id, { text, excluded: [origin.sourceId] }, signal);
+        expect(filtered.reason).toBeNull();
+        expect(filtered.candidates.some(item => item.path === path)).toBe(false);
+      }
     }
+    expect(costs()).toMatchObject({ reads: before.reads, blobGets: before.blobGets, individual: before.individual });
   }
 });
 

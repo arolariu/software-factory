@@ -131,6 +131,29 @@ it('rebuilds an adopted selection with the injected encoder only on cold verific
   expect(state.writes).toBe(1);
 });
 
+it('reuses the checked graph and statistics when only the selection changes', async () => {
+  const { index, reader, owner, id, access, state } = await fixture(new Map([
+    ['map.md', '# Plan\n[voie](route.js#voir)'], ['route.js', 'export function voir() {}'],
+  ]));
+  await index();
+  const search = (excluded: string[]) => reader.candidates(owner, id, { text: 'voie', excluded }, signal);
+  const first = await search([]);
+  const guide = first.candidates.find(item => item.path === 'map.md')!;
+  const target = first.candidates.find(item => item.path === 'route.js')!;
+  expect(target.observations).toContainEqual(expect.objectContaining({ channel: 'graph', originId: guide.id }));
+  using prepares = vi.spyOn(retrieval, 'prepareCorpus');
+  const reads = vi.spyOn(access.reader, 'read');
+  const before = state.reads;
+  const filtered = await search([guide.sourceId]);
+  expect(filtered.candidates).toMatchObject([{ id: target.id, observations: [{ channel: 'semantic' }] }]);
+  expect((await search([])).candidates).toEqual(first.candidates);
+  const rebuiltCorpusCount = prepares.mock.calls.length;
+  expect(rebuiltCorpusCount).toBe(0);
+  expect(reads).not.toHaveBeenCalled();
+  expect(state.reads).toBe(before);
+  expect(state.writes).toBe(1);
+});
+
 it('drops cold adoption preloads before lending the source reader', async () => {
   const { index, connect, adopt, deps, access, reader, owner, state } = await fixture();
   await index();

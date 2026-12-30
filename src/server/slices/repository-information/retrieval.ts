@@ -1,7 +1,9 @@
 import { setImmediate } from 'node:timers/promises';
 import SQLite from 'better-sqlite3';
 import { ApiFailure } from '../../core/http/problems.js';
+import { sha256Hex } from '../../core/security/digest.js';
 import { tokens } from './lexical.js';
+import { candidate, linkIndex, neighbors } from './neighbors.js';
 import type { IndexedFile } from './shards.js';
 import type { Corpus, EmbeddingModel, EvidenceCandidate, EvidenceQuery, EvidenceRecord } from './types.js';
 
@@ -130,6 +132,18 @@ function searchIndex(db: SQLite.Database, entries: readonly Entry[]) {
   };
 }
 
+function equivalence(file: IndexedFile['file'], record: EvidenceRecord, data: string) {
+  if (record.kind === 'declaration') {
+    // Equal sanitized signatures alone do not identify the same overload.
+    return sha256Hex(JSON.stringify([record.kind, record.language, record.declarationKind, record.signature,
+      file.blob, record.start, record.end]));
+  }
+  // v3 stores neither passage text nor its digest. Require agreement on
+  // visible metadata, ordered lexical facts and the exact checked vector.
+  const title = !record.anchorId && record.title === file.path ? null : record.title;
+  return sha256Hex(JSON.stringify([record.kind, title, record.end - record.start, record.terms, record.frequencies, data]));
+}
+
 export function prepareCorpus(files: readonly IndexedFile[], dimensions: number): Corpus {
   const entries: Entry[] = [];
   const vectors: Float32Array[] = [];
@@ -143,8 +157,9 @@ export function prepareCorpus(files: readonly IndexedFile[], dimensions: number)
       Object.freeze(record.terms);
       Object.freeze(record.frequencies);
       Object.freeze(record);
-      const duplicateKey = `${file.blob}:${record.start}:${record.end}`;
-      const vector = decode(encoded[i]!.data, dimensions);
+      const { data } = encoded[i]!;
+      const duplicateKey = equivalence(file, record, data);
+      const vector = decode(data, dimensions);
       bytes += vector.byteLength + textBytes(duplicateKey) + recordBytes(record);
       entries.push(Object.freeze({ file, record, duplicateKey }));
       vectors.push(vector);
@@ -157,8 +172,10 @@ export function prepareCorpus(files: readonly IndexedFile[], dimensions: number)
   const db = new SQLite(':memory:');
   try {
     const index = searchIndex(db, entries);
+    const graph = linkIndex(files, entries);
     return {
-      ...index, entries: Object.freeze(entries), bytes: bytes + index.bytes,
+      ...index, entries: Object.freeze(entries), bytes: bytes + index.bytes + graph.bytes,
+      lookup: graph.lookup, targets: graph.targets,
       score(i, query, similarity) {
         const vector = vectors[i];
         if (!vector) throw new Error('UNVERIFIED');
@@ -168,6 +185,7 @@ export function prepareCorpus(files: readonly IndexedFile[], dimensions: number)
       close() {
         vectors.length = 0;
         norms = new Float64Array();
+        graph.close();
         db.close();
       },
     };
@@ -188,6 +206,7 @@ export function checkedExclusions(ids: readonly string[] = []) {
 }
 
 export async function exclusions(corpus: Corpus, ids: readonly string[] | undefined, signal: AbortSignal): Promise<ReadonlySet<string>> {
+  signal.throwIfAborted();
   const checked = checkedExclusions(ids);
   const blocked = new Set<string>();
   if (!checked.length) return blocked;
@@ -242,17 +261,15 @@ async function queryFacts(corpus: Corpus, query: EvidenceQuery, signal: AbortSig
     leaves: new Set([...original.leaves, ...expanded.leaves]),
     terms: [...terms.keys()],
     original, expanded,
-    candidate({ file, record, duplicateKey }: Entry, observations: readonly Observation[]): EvidenceCandidate {
-      const { id, sourceId, kind, title, start, end, length } = record;
+    project(hit: EvidenceCandidate): EvidenceCandidate {
+      const { record } = corpus.lookup(hit.id)!;
       const matched = record.terms.flatMap((term, i) => {
         const facts = terms.get(term);
         return facts ? [{ ...facts, frequency: record.frequencies[i]! }] : [];
       });
       return {
-        id, sourceId, kind, title, start, end, path: file.path, duplicateKey,
-        ...(record.kind === 'declaration' && { signature: record.signature }),
-        nameMatch: original.match(record), expandedNameMatch: expanded.match(record),
-        lexical: { length, documents: corpus.entries.length, terms: matched }, observations,
+        ...hit, nameMatch: original.match(record), expandedNameMatch: expanded.match(record),
+        lexical: { ...hit.lexical, terms: matched },
       };
     },
   };
@@ -339,6 +356,13 @@ export async function retrieve(corpus: Corpus, query: EvidenceQuery, vector: Flo
   collect('exact', exact);
   collect('lexical', lexical.best);
   collect('semantic', semantic.best);
+  const seeds = [...observations].map(([entry, items]) => candidate(corpus, entry, items));
+  const hits = new Map(seeds.map(seed => [seed.id, seed]));
+  for (const neighbor of neighbors(corpus, seeds, blocked, signal)) {
+    const hit = hits.get(neighbor.id);
+    if (!hit) hits.set(neighbor.id, neighbor);
+    else hit.observations = [...hit.observations, ...neighbor.observations];
+  }
   // Only observations have a relevance order. Group by stable evidence identity.
-  return [...observations].map(([entry, items]) => facts.candidate(entry, items)).sort((a, b) => a.id < b.id ? -1 : 1);
+  return [...hits.values()].map(facts.project).sort((a, b) => a.id < b.id ? -1 : 1);
 }
