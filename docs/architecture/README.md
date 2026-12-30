@@ -432,8 +432,9 @@ read. Confirmed drift, loss of read access or narrower approval retires the
 affected snapshot, including queued loads, active readers and query handles.
 Readers, status polls and indexing commands retire the snapshot as soon as
 they confirm a change, even if the next check stalls or fails. A changed
-GitHub default branch retires it before the principal and ref probes. A timeout or
-caller cancellation alone does not invalidate other reads.
+GitHub default branch retires it before the principal and ref probes.
+A malformed shard found during status inspection also retires warm evidence.
+A transient Git failure, timeout or caller cancellation alone does not invalidate other reads.
 Restoring the same binding does not revive old queries. Losing write access
 alone does not revoke trusted reads.
 Classic Git uses the approved root and committed target, never working files.

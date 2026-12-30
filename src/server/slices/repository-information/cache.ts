@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { rebuildImported } from './adoption.js';
 import { collectInventory, groupId, selectInventory } from './inventory.js';
-import { failure, inspectSnapshot, type observe, openEncoder } from './operations.js';
+import { inspectSnapshot, type observe, openEncoder } from './operations.js';
 import { maxCorpusBytes, prepareCorpus } from './retrieval.js';
 import { EvidenceFailure, grantBytes, queryGrants } from './selection.js';
 import type { informationStore } from './store.js';
@@ -37,15 +37,7 @@ async function hydrate(ctx: Context, head: string, adopted: boolean, signal: Abo
   ctx.check();
   const { author } = await ctx.git.commit(head);
   ctx.check();
-  let inspected: ReturnType<typeof inspectSnapshot>;
-  try {
-    inspected = inspectSnapshot(ctx.store, ctx, tree, author);
-  } catch (error) {
-    // A failed schema, digest or shard check is not a transport outage.
-    if (failure(error) === 'FAILED') throw new Error('UNVERIFIED');
-    throw error;
-  }
-  const { prior, admitted } = inspected;
+  const { prior, admitted } = inspectSnapshot(ctx.store, ctx, tree, author, 'UNVERIFIED');
   if (!prior) throw new Error('INCOMPATIBLE');
   if (!admitted) throw new Error('UNVERIFIED');
   const { source, indexMetadata } = prior.manifest;

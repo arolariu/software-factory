@@ -115,6 +115,26 @@ it('retires prior grants on confirmed principal, information head and source ide
   expect(read).not.toHaveBeenCalled();
 });
 
+it('retires warm evidence when status inspects a malformed shard at the trusted head', async () => {
+  const { owner, id, service, state, access, resolve } = await fixture();
+  const invalid = new Map(state.tree).set('records/0000.json', '{}');
+  vi.spyOn(access.git, 'readTree').mockResolvedValueOnce(invalid);
+  const read = vi.spyOn(access.reader, 'read');
+  expect(await service.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'FOREIGN_BRANCH' });
+  await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('keeps warm evidence on transient Git errors before snapshot inspection', async () => {
+  const { owner, id, service, access, resolve } = await fixture();
+  vi.spyOn(access.git, 'readTree').mockRejectedValueOnce(new Error('Invalid information shard digest'));
+  vi.spyOn(access.git, 'commit').mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  for (let i = 0; i < 2; i++) {
+    expect(await service.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'FAILED' });
+    await expect(resolve()).resolves.toMatchObject({ text: 'guide' });
+  }
+});
+
 it('does not revoke trusted reads on write refusal, temporary failure or an unrelated owner’s observation', async () => {
   const { owner, id, service, deps, state, access, resolve } = await fixture();
   vi.spyOn(deps, 'access').mockResolvedValue({ ...access, writable: false });

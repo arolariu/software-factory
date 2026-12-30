@@ -121,10 +121,19 @@ export function knownHead(store: Store, ctx: Pick<Context, 'id' | 'generation' |
   return latest;
 }
 
-export function inspectSnapshot(store: Store, ctx: Context, tree: SnapshotTree, author: string) {
+export function inspectSnapshot(store: Store, ctx: Context, tree: SnapshotTree, author: string,
+  malformed: 'FOREIGN_BRANCH' | 'UNVERIFIED' = 'FOREIGN_BRANCH') {
   const receipt = knownHead(store, ctx);
   const known = !!receipt;
-  const { manifest, prior } = inspectTree(tree, ctx.pin, author, known, ctx.embedding.descriptor);
+  let inspected: ReturnType<typeof inspectTree>;
+  try {
+    inspected = inspectTree(tree, ctx.pin, author, known, ctx.embedding.descriptor);
+  } catch (error) {
+    // Only a completed tree can fail schema, digest or shard validation. Git outages are not evidence of drift.
+    if (failure(error) === 'FAILED') throw new Error(malformed);
+    throw error;
+  }
+  const { manifest, prior } = inspected;
   if (receipt && (receipt.scopeDigest || receipt.digest) && receipt.digest !== treeDigest(tree)) throw new Error('FOREIGN_BRANCH');
   let admitted = false;
   if (prior && receipt?.scopeDigest) {
@@ -352,9 +361,8 @@ async function describe(deps: InformationDeps, store: Store, ctx: Context, job?:
   } catch (error) {
     logEvent('warn', 'INFORMATION_INSPECTION_FAILED', {}, error);
     if (error instanceof IndexLimit) return { ...status, reason: 'LIMIT_EXCEEDED', limit: error.limit };
-    const reason = failure(error);
     ctx.rejected(error);
-    return { ...status, reason: reason === 'FAILED' ? 'FOREIGN_BRANCH' : reason };
+    return { ...status, reason: failure(error) };
   }
 }
 
