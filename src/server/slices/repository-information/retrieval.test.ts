@@ -1,0 +1,233 @@
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { ApiFailure } from '../../core/http/problems.js';
+import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
+import { evaluationFixture } from './evaluation.test-helper.js';
+import { prepareCorpus, retrieve } from './retrieval.js';
+import { validateSnapshot } from './snapshot.js';
+import type { EvidenceCandidate, EvidenceQuery } from './types.js';
+
+const signal = new AbortController().signal;
+
+async function fixture(files: Map<string, string>, encoder = syntheticEncoder()) {
+  const base = await evaluationFixture(files, syntheticEmbedding(encoder));
+  const { service, owner, connectionId, index, deps } = base;
+  onTestFinished(service.stop);
+  const source = await deps.access(owner, connectionId);
+  const reads = vi.spyOn(source.reader, 'read');
+  expect(['current', 'empty']).toContain((await index()).state);
+  const search = (query: EvidenceQuery, cancel = signal) => service.candidates(owner, connectionId, query, cancel);
+  return { ...base, reads, encoder, search };
+}
+
+function channel(candidates: readonly EvidenceCandidate[], name: EvidenceCandidate['observations'][number]['channel']) {
+  return candidates.flatMap(candidate => candidate.observations.filter(item => item.channel === name)
+    .map(item => ({ ...item, candidate }))).sort((a, b) => a.rank - b.rank);
+}
+
+it('finds a literal beyond the BM25 cap and a translation without shared words', async () => {
+  const files = new Map([
+    ['capteur.js', 'export function sonde(très, longue, liste, de, paramètres) { return hiddenBody(); }'],
+    ['海.md', '# 海温\n测量方法'],
+    ['計.js', 'export function 温度() {}'],
+  ]);
+  for (let i = 0; i < 70; i++) files.set(`docs/${i}.md`, `sonde sonde sonde ${i}`);
+  const encoder = syntheticEncoder(2);
+  encoder.encode = async inputs => inputs.map(text => /海温|温度/u.test(text) ? Float32Array.of(1, 0) : Float32Array.of(0, 1));
+  encoder.query = async text => text === 'température' ? Float32Array.of(1, 0) : Float32Array.of(0, 1);
+  encoder.similarity = (a, b) => a[0] === b[0] ? 0.04 : -0.8;
+  const { search, reads, state } = await fixture(files, encoder);
+  const sourceReadsBefore = reads.mock.calls.length;
+  const result = await search({ text: 'sonde', limit: 1 });
+  expect(result.reason).toBeNull();
+  const literal = channel(result.candidates, 'exact')[0]!;
+  expect(literal.rank).toBe(1);
+  expect(literal.candidate).toMatchObject({ title: 'sonde', nameMatch: 'literal', path: 'capteur.js' });
+  const lexical = channel(result.candidates, 'lexical');
+  expect(lexical).toHaveLength(64);
+  expect(lexical.some(item => item.candidate.title === 'sonde')).toBe(false);
+  expect(channel(result.candidates, 'semantic')).toHaveLength(64);
+  expect(JSON.stringify(result)).not.toMatch(/hiddenBody|vector|support|corpus|reader/);
+
+  const translated = await search({ text: 'température' });
+  const dense = channel(translated.candidates, 'semantic');
+  const semanticOnly = dense[0]!.candidate.observations[0]!;
+  expect(semanticOnly.channel).toBe('semantic');
+  expect(dense.slice(0, 2).map(item => item.candidate.title).sort()).toEqual(['海温', '温度']);
+  expect(dense[1]!.score).toBe(0.04);
+  expect(dense[2]!.score).toBe(-0.8);
+  expect(channel(translated.candidates, 'lexical')).toHaveLength(0);
+  expect(translated.snapshot).toBe(result.snapshot);
+  const sourceReadsAfter = reads.mock.calls.length;
+  expect(sourceReadsAfter).toBe(sourceReadsBefore);
+  expect(state.writes).toBe(1);
+});
+
+it('keeps exact names, verified dotted suffixes and overloads distinct from aliases and expansions', async () => {
+  const { search } = await fixture(new Map([['outil.js', `class Outil {
+    mesurer(texte) {}
+    mesurer(valeur) {}
+  }
+  function mesurer() {}
+  function Mesurer() {}
+  function mesurerVite() {}`]]));
+  const results = (await search({ text: 'mesurer' })).candidates;
+  const exact = channel(results, 'exact');
+  expect(exact.map(item => item.candidate.nameMatch)).toEqual(['literal', 'folded', 'suffix', 'suffix']);
+  expect(exact.slice(2).map(item => item.candidate.signature))
+    .toEqual(expect.arrayContaining(['Outil.mesurer(texte)', 'Outil.mesurer(valeur)']));
+  expect(exact[2]!.candidate.id < exact[3]!.candidate.id).toBe(true);
+  expect(exact[0]!.candidate.observations.map(item => item.channel).sort()).toEqual(['exact', 'lexical', 'semantic']);
+  expect(channel((await search({ text: 'Autre.mesurer' })).candidates, 'exact')).toHaveLength(0);
+  expect(channel((await search({ text: '`Outil.mesurer`' })).candidates, 'exact')).toHaveLength(2);
+  const expanded = await search({ text: '速度', expanded: ['mesurerVite'] });
+  const [hit] = channel(expanded.candidates, 'exact');
+  expect(hit!.candidate).toMatchObject({ title: 'mesurerVite', nameMatch: null, expandedNameMatch: 'literal' });
+  expect(hit!.candidate.lexical.terms).toContainEqual(expect.objectContaining({ term: 'mesurerVite', original: false, expanded: true }));
+});
+
+it('treats FTS operators literally, scores checked frequencies and preserves approved statistics after exclusion', async () => {
+  const { search } = await fixture(new Map([
+    ['a.md', 'renard renard renard'], ['b.md', 'renard doux noir'], ['c.md', 'éléphant'],
+    ['d.md', 'renardeau'], ['e.md', 'NOT'], ['f.md', 'éléphant'],
+  ]));
+  const find = async (text: string, excluded?: string[]) =>
+    channel((await search({ text, ...excluded && { excluded } })).candidates, 'lexical');
+  const hits = await find('renard');
+  expect(hits.map(item => item.candidate.path)).toEqual(['a.md', 'b.md']);
+  expect(hits[0]!.score).toBeGreaterThan(hits[1]!.score);
+  expect(hits[0]!.candidate.lexical).toMatchObject({ documents: 6,
+    terms: [{ term: 'renard', original: true, expanded: false, frequency: 3, documents: 2 }] });
+  const remaining = await find('renard', [hits[0]!.candidate.id]);
+  expect(remaining).toMatchObject([{ rank: 1, score: hits[1]!.score,
+    candidate: { path: 'b.md', lexical: hits[1]!.candidate.lexical } }]);
+  const quoted = await find('") renard* NOT (éléphant:"');
+  expect(quoted.map(item => item.candidate.path).sort()).toEqual(['a.md', 'b.md', 'c.md', 'e.md', 'f.md']);
+  expect(await find('éléphant', [quoted.find(item => item.candidate.path === 'c.md')!.candidate.sourceId])).toEqual([]);
+});
+
+it('excludes IDs, sources and identical spans before every cap, with stable ID ties', async () => {
+  const code = Array.from({ length: 70 }, (_, i) => `function charger(arg${i}) {}`).join('\n');
+  const { search, state } = await fixture(new Map([['a.js', code], ['b.js', code]]));
+  const [a, b] = validateSnapshot(state.tree).files;
+  const excluded = a!.records.slice(0, 38).map((record, i) => i % 2 ? record.sourceId : record.id);
+  const eligible = [a!, b!].flatMap(file => file.records.slice(38).map(record => record.id)).sort();
+  const result = await search({ text: 'charger', excluded });
+  for (const name of ['exact', 'semantic', 'lexical'] as const) {
+    const items = channel(result.candidates, name);
+    expect(items.map(item => item.candidate.id).sort()).toEqual(eligible);
+    expect(items.at(-1)!.rank).toBe(64);
+  }
+  expect(channel(result.candidates, 'exact').map(item => item.candidate.id)).toEqual(eligible);
+  expect(await search({ text: 'charger', excluded: [...excluded, ...eligible] }))
+    .toMatchObject({ candidates: [], reason: 'NO_MATCH' });
+});
+
+it('validates input before encoding and distinguishes empty queries, model limits and cancelled searches', async () => {
+  const { search, encoder } = await fixture(new Map([['guide.md', 'guide']]));
+  const infer = vi.spyOn(encoder, 'query');
+  for (const query of [{ text: 'x'.repeat(8193) }, { text: 'x', limit: 0 }, { text: 'x', limit: 0.5 },
+    { text: 'x', expanded: ['x'.repeat(129)] }, { text: 'x', expanded: Array<string>(33).fill('x') }]) {
+    await expect(search(query)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  expect(await search({ text: ' ', expanded: ['guide'] })).toMatchObject({ candidates: [], reason: 'NO_MATCH' });
+  expect(await search({ text: 'x' }, AbortSignal.abort())).toEqual({ candidates: [], snapshot: null, reason: 'CANCELLED' });
+  expect(await search({ text: 'x'.repeat(8192) })).toMatchObject({ candidates: [], reason: 'LIMIT_EXCEEDED' });
+  expect(infer).not.toHaveBeenCalled();
+  encoder.budget.countTokens = () => 512;
+  const result = await search({ text: 'x'.repeat(8192), expanded: Array<string>(32).fill('g'.repeat(128)) });
+  expect(result.reason).toBeNull();
+  expect(infer).toHaveBeenCalledOnce();
+});
+
+it('rechecks access after query inference and rejects incompatible, failed or malformed model results', async () => {
+  const { search, state, deps, encoder } = await fixture(new Map([['guide.md', 'guide']]));
+  const query = () => search({ text: 'guide' });
+  const rejected = { candidates: [], snapshot: null };
+  vi.spyOn(deps.embedding, 'open').mockResolvedValueOnce(syntheticEncoder(128));
+  expect(await query()).toEqual({ ...rejected, reason: 'MODEL_UNAVAILABLE' });
+  const infer = vi.spyOn(encoder, 'query');
+  for (const vector of [Float32Array.of(1), new Float32Array(384), new Float32Array(384).fill(NaN)]) {
+    infer.mockResolvedValueOnce(vector);
+    expect(await query()).toEqual({ ...rejected, reason: 'MODEL_UNAVAILABLE' });
+  }
+  vi.spyOn(encoder, 'similarity').mockReturnValueOnce(NaN);
+  expect(await query()).toEqual({ ...rejected, reason: 'MODEL_UNAVAILABLE' });
+  infer.mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'));
+  expect(await query()).toEqual({ ...rejected, reason: 'TIMEOUT' });
+  infer.mockImplementationOnce(async () => {
+    state.allowed = false;
+    return Float32Array.of(1, ...new Float32Array(383));
+  });
+  expect(await query()).toEqual({ ...rejected, reason: 'ACCESS_DENIED' });
+});
+
+it('returns the verified empty snapshot without loading a model', async () => {
+  const { search, deps, state } = await fixture(new Map([['vide.md', ' ']]));
+  const open = vi.spyOn(deps.embedding, 'open');
+  expect(await search({ text: 'ici' })).toEqual({ candidates: [], reason: 'EMPTY', snapshot: expect.any(String) });
+  expect(open).not.toHaveBeenCalled();
+  state.source = 'c'.repeat(40);
+  expect(await search({ text: ' ' })).toEqual({ candidates: [], reason: 'STALE', snapshot: null });
+});
+
+it('keeps caller deadlines distinct from shutdown during inference, then permits an independent query', async () => {
+  const { search, service, encoder } = await fixture(new Map([['guide.md', 'guide']]));
+  const controller = new AbortController();
+  const infer = vi.spyOn(encoder, 'query');
+  infer.mockImplementationOnce(async (_text, cancel) => {
+    controller.abort(new DOMException('deadline', 'TimeoutError'));
+    if (cancel.aborted) throw new DOMException('interrupted', 'AbortError');
+    throw new Error('Expected the model to receive the caller signal');
+  });
+  expect(await search({ text: 'guide' }, controller.signal)).toEqual({ reason: 'TIMEOUT', snapshot: null, candidates: [] });
+  infer.mockImplementationOnce(async (_text, cancel) => {
+    service.stop();
+    cancel.throwIfAborted();
+    throw new Error('Expected the model to receive the shutdown signal');
+  });
+  expect(await search({ text: 'guide' })).toEqual({ reason: 'CANCELLED', snapshot: null, candidates: [] });
+  expect((await search({ text: 'guide' })).reason).toBeNull();
+});
+
+it('does not expose stale or unverifiable evidence on a failed final observation, even for no matches', async () => {
+  const { search, deps } = await fixture(new Map([['guide.md', 'guide']]));
+  const { candidates } = await search({ text: 'guide' });
+  const access = deps.access;
+  const observe = vi.spyOn(deps, 'access');
+  observe.mockImplementationOnce(access).mockRejectedValueOnce(new ApiFailure('ACCESS_UNVERIFIED'));
+  expect(await search({ text: 'guide', excluded: [candidates[0]!.id] }))
+    .toEqual({ reason: 'UNVERIFIED', snapshot: null, candidates: [] });
+  observe.mockRejectedValueOnce(new Error('Repository binding changed'));
+  expect(await search({ text: 'guide' })).toEqual({ reason: 'STALE', snapshot: null, candidates: [] });
+});
+
+it('charges the FTS pages even when only frequency values grow and releases the index with its corpus', async () => {
+  const { state, encoder } = await fixture(new Map([
+    ['guide.md', '# Guide\n'.repeat(128)], ['import.js', 'import "./logic.js";'], ['logic.js', 'export function lire() {}'],
+  ]));
+  const { files } = validateSnapshot(state.tree);
+  const expanded = files.map(file => ({ ...file, records: file.records.map(record => record.kind === 'section'
+    ? { ...record, frequencies: [512], length: 512 } : record) }));
+  const large = prepareCorpus(expanded, 384);
+  const small = prepareCorpus(files, 384);
+  try {
+    expect(large.bytes).toBeGreaterThan(small.bytes);
+    const query = { text: 'guide' };
+    const vector = await encoder.query(query.text, signal);
+    expect(channel(retrieve(small, query, vector, encoder.similarity, signal), 'lexical')).toHaveLength(64);
+  } finally {
+    small.close();
+    large.close();
+  }
+  expect(() => small.documents('guide')).toThrow();
+});
+
+it('rejects inflated postings before expanding frequency metadata into an oversized document', async () => {
+  const { state } = await fixture(new Map([['guide.md', 'guide']]));
+  const { files } = validateSnapshot(state.tree);
+  const record = files[0]!.records[0]!;
+  record.terms = ['潮'.repeat(64)];
+  record.frequencies = [65536];
+  record.length = 65536;
+  expect(() => prepareCorpus(files, 384)).toThrow('LIMIT_EXCEEDED');
+});

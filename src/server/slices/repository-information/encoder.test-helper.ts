@@ -1,10 +1,15 @@
 import { sha256Hex } from '../../core/security/digest.js';
-import type { EmbeddingBatch, PassageEncoder } from './types.js';
+import type { EmbeddingBatch, InformationDeps } from './types.js';
 
 // Valid int64 tensor shapes, but Granite's vocabulary ends at token 179999.
 export const invalidTokenBatch: EmbeddingBatch = { input_ids: [[180000]], attention_mask: [[1]] };
 
-export function syntheticEncoder(dimensions = 384): PassageEncoder {
+export function syntheticEncoder(dimensions = 384): Awaited<ReturnType<InformationDeps['embedding']['open']>> {
+  function encode(text: string) {
+    const vector = new Float32Array(dimensions);
+    vector[Number.parseInt(sha256Hex(text).slice(0, 6), 16) % dimensions] = 1;
+    return vector;
+  }
   return {
     descriptor: {
       modelId: 'fixture', modelRevision: 'a'.repeat(40), tokenizerVersion: 'fixture@1', dimensions,
@@ -13,12 +18,13 @@ export function syntheticEncoder(dimensions = 384): PassageEncoder {
     budget: { maxTokens: 512, countTokens: text => Math.ceil(text.length / 16) + 2 },
     async encode(inputs, signal) {
       signal.throwIfAborted();
-      return inputs.map(text => {
-        const vector = new Float32Array(dimensions);
-        vector[Number.parseInt(sha256Hex(text).slice(0, 6), 16) % dimensions] = 1;
-        return vector;
-      });
+      return inputs.map(encode);
     },
+    async query(text, signal) {
+      signal.throwIfAborted();
+      return encode(text);
+    },
+    similarity: (a, b) => a.reduce((sum, value, i) => sum + value * b[i]!, 0),
   };
 }
 

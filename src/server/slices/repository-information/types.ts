@@ -1,4 +1,5 @@
 import type { InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
+import type { InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import type SQLite from 'better-sqlite3';
 import type { githubPublication } from './github-publication.js';
@@ -34,7 +35,7 @@ export interface InformationDeps {
   db: SQLite.Database;
   embedding: {
     descriptor: PassageEncoder['descriptor'];
-    open(signal: AbortSignal): Promise<PassageEncoder>;
+    open(signal: AbortSignal): Promise<PassageEncoder & Pick<EmbeddingModel, 'query' | 'similarity'>>;
     close?(): Promise<void>;
   };
   localGeneration?(owner: Requester, id: string): number | undefined;
@@ -69,6 +70,40 @@ export interface SourceReader {
 
 export type EvidenceRecord = IndexedFile['records'][number];
 
+export interface EvidenceQuery {
+  text: string;
+  expanded?: readonly string[];
+  excluded?: readonly string[];
+  limit?: number;
+}
+
+type NameMatch = 'literal' | 'folded' | 'suffix' | null;
+
+export interface EvidenceCandidate extends Pick<EvidenceRecord, 'id' | 'sourceId' | 'start' | 'end' | 'kind' | 'title'> {
+  path: string;
+  duplicateKey: string;
+  signature?: string;
+  nameMatch: NameMatch;
+  expandedNameMatch: NameMatch;
+  lexical: {
+    documents: number;
+    length: number;
+    terms: readonly { term: string; frequency: number; documents: number; original: boolean; expanded: boolean }[];
+  };
+  observations: readonly {
+    channel: 'exact' | 'lexical' | 'semantic' | 'graph';
+    rank: number;
+    score: number;
+    originId?: string;
+  }[];
+}
+
+export interface CandidateResult {
+  snapshot: string | null;
+  reason: InformationStatusDto['reason'] | 'NOT_INDEXED' | 'BUILDING' | 'STALE' | 'EMPTY' | 'NO_MATCH';
+  candidates: readonly EvidenceCandidate[];
+}
+
 export interface Corpus {
   readonly entries: readonly {
     readonly file: Readonly<SourceFile>;
@@ -76,6 +111,9 @@ export interface Corpus {
     readonly duplicateKey: string;
   }[];
   readonly bytes: number;
+  named(leaf: string): Iterable<{ idx: number }>;
+  documents(term: string): number;
+  lexical(terms: readonly string[]): Iterable<{ idx: number; score: number }>;
   score(index: number, query: Float32Array, similarity: EmbeddingModel['similarity']): number;
   close(): void;
 }

@@ -16,6 +16,35 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('finds the same pinned answer spans through independent channels on both providers', async () => {
+  const files = new Map([
+    ['outil.js', 'export function Archiveur(valeur) {}'],
+    ['guide.md', 'marée guide'],
+    ['metric.md', '潮位測定'],
+  ]);
+  for (let i = 0; i < 70; i++) files.set(`docs/${i}.md`, `note ${i}`);
+  const encoder = syntheticEncoder(3);
+  encoder.encode = async inputs => inputs.map(text => {
+    if (text.includes('潮位')) return Float32Array.of(1, 0, 0);
+    return text.includes('note') ? Float32Array.of(0, 1, 0) : Float32Array.of(0, 0, 1);
+  });
+  encoder.query = async text => text === 'tidal level' ? Float32Array.of(1, 0, 0) : Float32Array.of(0, 1, 0);
+  const pair = await pairedRepositories(files, syntheticEmbedding(encoder));
+  for (const { owner, module, id, index } of [pair.classic, pair.github]) {
+    await index();
+    for (const [text, path, start, end, expected] of [
+      ['Archiveur', 'outil.js', 16, 25, ['exact', 'lexical']],
+      ['marée', 'guide.md', 0, 12, ['lexical']],
+      ['tidal level', 'metric.md', 0, 12, ['semantic']],
+    ] as const) {
+      const result = await module.candidates(owner, id, { text }, new AbortController().signal);
+      expect(result.reason).toBeNull();
+      const target = result.candidates.find(item => item.path === path && item.start === start && item.end === end);
+      expect(target?.observations.map(item => item.channel).sort()).toEqual(expected);
+    }
+  }
+});
+
 it.each(['classic', 'github'] as const)('reports the failed adoption command before offering verification again on %s', async connector => {
   const embedding = syntheticEmbedding();
   const pair = await pairedRepositories(new Map([['README.md', '# Reviewed']]), embedding);

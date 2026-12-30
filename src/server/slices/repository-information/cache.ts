@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { rebuildImported } from './adoption.js';
 import { collectInventory, groupId, selectInventory } from './inventory.js';
 import { inspectSnapshot, type observe, openEncoder } from './operations.js';
-import { prepareCorpus } from './retrieval.js';
+import { maxCorpusBytes, prepareCorpus } from './retrieval.js';
 import type { informationStore } from './store.js';
 import type { Corpus } from './types.js';
 
@@ -15,7 +15,6 @@ type Context = Awaited<ReturnType<typeof observe>> & {
 };
 
 const maxSnapshots = 4;
-const maxBytes = 80 * 1024 ** 2;
 const maxWaiters = 8;
 
 async function verifyAdoption(ctx: Context, prior: NonNullable<ReturnType<typeof inspectSnapshot>['prior']>, signal: AbortSignal) {
@@ -71,8 +70,8 @@ function pool() {
     dispose(entry);
   }
   function makeRoom(bytes: number) {
-    if (bytes > maxBytes) throw new Error('LIMIT_EXCEEDED');
-    const fits = () => count < maxSnapshots && used + bytes <= maxBytes;
+    if (bytes > maxCorpusBytes) throw new Error('LIMIT_EXCEEDED');
+    const fits = () => count < maxSnapshots && used + bytes <= maxCorpusBytes;
     for (const [key, entry] of available) {
       if (fits()) return;
       if (!entry.borrowers) retire(key, entry);

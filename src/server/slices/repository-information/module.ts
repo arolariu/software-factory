@@ -12,7 +12,7 @@ export const localEmbedding: InformationDeps['embedding'] = {
   descriptor,
   async open(signal) {
     const model = await openLocalModel(signal);
-    return { descriptor: model.descriptor, encode: model.embed,
+    return { descriptor: model.descriptor, encode: model.embed, query: model.query, similarity: model.similarity,
       budget: { maxTokens: model.maxPassageTokens, countTokens: model.countPassageTokens } };
   },
   close: closeLocalModel,
@@ -21,5 +21,5 @@ export const localEmbedding: InformationDeps['embedding'] = {
 export function createRepositoryInformationModule(deps: InformationDeps) {
   const store = informationStore(deps.db);
   const reader = evidenceReader(deps, store);
-  return operations(deps, store, reader);
+  return { ...operations(deps, store, reader), candidates: reader.candidates };
 }

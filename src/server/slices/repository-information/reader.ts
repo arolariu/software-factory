@@ -1,11 +1,13 @@
+import { isFloat32Array } from 'node:util/types';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { snapshotCache } from './cache.js';
 import { bindingDigest } from './discovery.js';
-import { contextChange, failure, knownHead, observe, requireBinding, scopeOf } from './operations.js';
+import { contextChange, failure, knownHead, observe, openEncoder, requireBinding, scopeOf } from './operations.js';
+import { retrieve } from './retrieval.js';
 import type { informationStore } from './store.js';
-import type { InformationDeps } from './types.js';
+import type { CandidateResult, Corpus, EvidenceQuery, InformationDeps } from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>>;
 type Store = ReturnType<typeof informationStore>;
@@ -24,6 +26,38 @@ function rejectedSnapshot(error: Error) {
     'STALE', 'BUILDING', 'NOT_INDEXED', 'UNVERIFIED', 'HEAD_CHANGED', 'SOURCE_CHANGED', 'FOREIGN_BRANCH',
     'INCOMPATIBLE', 'MODEL_UNAVAILABLE', 'Repository binding changed', 'Invalid source ref', 'Source ref changed',
   ].includes(error.message);
+}
+
+function queryFailure(error: unknown, signal: AbortSignal): CandidateResult['reason'] {
+  if (signal.aborted) return signal.reason?.name === 'TimeoutError' ? 'TIMEOUT' : 'CANCELLED';
+  if (denied(error)) return 'ACCESS_DENIED';
+  if (error instanceof Error) {
+    if (error.name === 'AbortError') return 'CANCELLED';
+    if (error instanceof ApiFailure && rejectedSnapshot(error)) return 'UNVERIFIED';
+    switch (error.message) {
+      case 'BUILDING': case 'NOT_INDEXED': case 'STALE': return error.message;
+      case 'Repository binding changed': case 'Invalid source ref': case 'Source ref changed': return 'STALE';
+    }
+  }
+  return failure(error);
+}
+
+function checkedQuery(query: EvidenceQuery): EvidenceQuery {
+  const limit = query.limit ?? 8;
+  if (query.text.length > 8192 || !Number.isInteger(limit) || limit < 1 || (query.expanded?.length ?? 0) > 32 ||
+    query.expanded?.some(term => term.length > 128)) throw new ApiFailure('INVALID_REQUEST');
+  return { text: query.text, limit, expanded: query.expanded?.slice() ?? [], excluded: query.excluded?.slice() ?? [] };
+}
+
+async function discover(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus, query: EvidenceQuery, signal: AbortSignal) {
+  if (!corpus.entries.length || !query.text.trim()) return [];
+  const encoder = await openEncoder(ctx, signal, ctx.check);
+  if (encoder.budget.countTokens(query.text) > encoder.budget.maxTokens) throw new Error('LIMIT_EXCEEDED');
+  const vector = await encoder.query(query.text, signal);
+  ctx.check();
+  if (!isFloat32Array(vector) || vector.length !== ctx.embedding.descriptor.dimensions ||
+      !vector.every(Number.isFinite) || Math.abs(Math.hypot(...vector) - 1) > 1e-5) throw new Error('MODEL_UNAVAILABLE');
+  return retrieve(corpus, query, vector, encoder.similarity, signal);
 }
 
 function admission(deps: InformationDeps, store: Store, ctx: Context) {
@@ -133,5 +167,17 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       return failed(error, previous);
     }
   }
-  return { current, clear, stop: () => clear() };
+  async function candidates(owner: Requester, id: string, input: EvidenceQuery, signal: AbortSignal): Promise<CandidateResult> {
+    const query = checkedQuery(input);
+    try {
+      using lease = await current(owner, id, signal);
+      const matches = await discover(lease.ctx, lease.corpus, query, lease.signal);
+      await lease.verify();
+      const reason = !lease.corpus.entries.length ? 'EMPTY' : matches.length ? null : 'NO_MATCH';
+      return { snapshot: lease.snapshot, reason, candidates: matches };
+    } catch (error) {
+      return { snapshot: null, reason: queryFailure(error, signal), candidates: [] };
+    }
+  }
+  return { current, candidates, clear, stop: () => clear() };
 }
