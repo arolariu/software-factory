@@ -383,7 +383,10 @@ review keeps one current pack plan, bound to the session, selection and action.
 Starting another inspection of that review supersedes an earlier confirmation
 even while it checks local files. An observed change in access, repository
 identity, author or either revision retires affected reviews immediately,
-even if a later read times out. A timeout alone does not retire a review.
+even if a later read times out. GitHub's repository response can confirm a
+change in push permission or default branch before the identity or commit
+lookup finishes. An unreported permission blocks writes but does not prove
+revocation. A timeout alone does not retire a review.
 Restoring the earlier value does not restore consent.
 The browser sends the plan's `digest` as `planDigest` on the operation, never
 a file, URL or version. A missing digest cannot authorize a transfer. Changed

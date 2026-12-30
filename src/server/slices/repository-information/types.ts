@@ -5,16 +5,22 @@ import type { githubPublication } from './github-publication.js';
 import type { packStore } from './packs.js';
 import type { IndexedFile } from './shards.js';
 
+export interface SourceObservation {
+  writable?: boolean | undefined;
+  ref?: string;
+}
+
 export interface InformationDeps {
   db: SQLite.Database;
   packs?: ReturnType<typeof packStore>;
   sessionOwner?(session: string): Requester | null;
   localGeneration?(owner: Requester, id: string): number | undefined;
-  access(owner: Requester, id: string): Promise<{
+  access(owner: Requester, id: string, observed?: (fields: SourceObservation) => void): Promise<{
     reader: SourceReader;
     git: ReturnType<typeof githubPublication>;
     author: string;
-    writable: boolean;
+    // Missing permission never authorizes a write, but is not a confirmed revocation.
+    writable: boolean | undefined;
     generation: number;
     host?: string;
   }>;
@@ -59,7 +65,7 @@ export type LanguagePack = Pack & {
 );
 
 export interface SourceReader {
-  pin(signal: AbortSignal): Promise<SourcePin>;
+  pin(signal: AbortSignal, observed?: (fields: SourceObservation) => void): Promise<SourcePin>;
   list(pin: SourcePin, signal: AbortSignal): Promise<readonly SourceFile[]>;
   read(pin: SourcePin, file: SourceFile, signal: AbortSignal): Promise<Uint8Array>;
   preload?(files: readonly SourceFile[], signal: AbortSignal): Promise<void>;

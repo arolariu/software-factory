@@ -13,7 +13,7 @@ import { policyVersion } from './policy.js';
 import { publication, treeDigest } from './publication.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
 import { type informationStore, receiptFingerprint } from './store.js';
-import type { InformationDeps, SnapshotTree } from './types.js';
+import type { InformationDeps, SnapshotTree, SourceObservation } from './types.js';
 
 type Observer = ReturnType<typeof createObserver>;
 type Context = Awaited<ReturnType<Observer>>;
@@ -41,11 +41,15 @@ function createObserver(deps: InformationDeps, retry: { clear(id: string): void 
   return async (owner: Requester, id: string, signal = AbortSignal.timeout(30_000), session?: string) => {
     try {
       signal.throwIfAborted();
-      const access = await deps.access(owner, id);
+      const observed = (fresh: SourceObservation) => {
+        reviews.retire(owner, id, { fresh });
+        if (fresh.writable === false) retry.clear(id);
+      };
+      const access = await deps.access(owner, id, observed);
       reviews.retire(owner, id, { fresh: access });
-      if (!access.writable) retry.clear(id);
+      if (access.writable === false) retry.clear(id);
       const git = publication(access.git);
-      const pin = await access.reader.pin(signal);
+      const pin = await access.reader.pin(signal, observed);
       const key = sha256Hex(canonicalJson([access.host ?? 'local', pin.repositoryId]));
       const pinned = { ...access, git, pin, key };
       reviews.retire(owner, id, { fresh: pinned });

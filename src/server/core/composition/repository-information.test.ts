@@ -111,6 +111,47 @@ it('preserves the trusted GitHub head without dispatch after write permission lo
   expect(costs()).toMatchObject({ pushes: 0, mutations: 0 });
 });
 
+it.each([
+  ['revoked write access', 'identity', { permissions: { push: false } }, true],
+  ['changed default branch', 'identity', { default_branch: 'release/next' }, true],
+  ['unchanged metadata', 'identity', { permissions: { push: true }, default_branch: 'reviewed' }, false],
+  ['unknown metadata', 'identity', {}, false],
+  ['unreported write access', 'ref', { default_branch: 'reviewed' }, false],
+] as const)('compares only confirmed GitHub fields (%s) before a %s timeout', async (_, timeout, metadata, changed) => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Reviewed']]));
+  const { module, owner, id, review, costs } = pair.github;
+  const command = await review('approved');
+  const plan = await module.plan(owner, id, command);
+  if ('reason' in plan) throw new Error(plan.reason);
+  const entered = Promise.withResolvers<void>();
+  const stalled = Promise.withResolvers<Response>();
+  const repo = '/repos/fixture/catalog';
+  const probes = [repo, '/user'];
+  if (timeout === 'ref') probes.push(`${repo}/git/ref/heads/reviewed`);
+  pair.respondOnce(repo, async () => Response.json({ id: 91, ...metadata }));
+  pair.respondOnce(probes.at(-1)!, () => { entered.resolve(); return stalled.promise; });
+  const before = pair.paths.length;
+  const checking = module.status(owner, id);
+  await Promise.race([entered.promise, checking.then(() => { throw new Error('Missing GitHub probe'); })]);
+  try {
+    expect(pair.paths.slice(before)).toEqual(probes);
+    const page = module.discover(owner, id, new AbortController().signal, { fingerprint: command.discovery, offset: 0 });
+    if (changed) await expect(page).rejects.toThrow('ACTION_UNAVAILABLE');
+    else await expect(page).resolves.toMatchObject({ fingerprint: command.discovery });
+  } finally {
+    stalled.reject(new DOMException('unavailable', 'TimeoutError'));
+    await expect(checking).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  }
+  const start = () => module.start(owner, id, { ...command, planDigest: plan.digest });
+  if (timeout === 'ref') {
+    pair.respondOnce(repo, async () => Response.json({ id: 91, ...metadata }));
+    await expect(start()).rejects.toThrow('ACCESS_DENIED');
+  }
+  if (changed) await expect(start()).rejects.toThrow('ACTION_UNAVAILABLE');
+  else await expect(start()).resolves.toMatchObject({ state: 'current' });
+  expect(costs().pushes).toBe(changed ? 0 : 1);
+});
+
 it('retires pending reviews and staged retries on Classic disconnect', async () => {
   const pair = await pairedRepositories(new Map([['README.md', '# First']]));
   const clear = vi.spyOn(pair.classic.module, 'clearRetry');

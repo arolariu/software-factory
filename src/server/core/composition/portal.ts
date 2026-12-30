@@ -4,7 +4,9 @@ import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import { createArtifactsModule, createGitHubAccessCoordinator } from '../../slices/artifacts/module.js';
-import { createRepositoryInformationModule, githubPublication, githubSource, packStore } from '../../slices/repository-information/module.js';
+import {
+  createRepositoryInformationModule, githubPublication, githubSource, githubSourceMetadata, packStore,
+} from '../../slices/repository-information/module.js';
 import {
   createCopilotCatalog,
   createIdentity,
@@ -175,7 +177,7 @@ export function createConfiguredPortal(
     localGeneration(owner, id) {
       return repositoryAccess(id, owner) === 'valid' ? resolveRepository(id, owner)?.generation : undefined;
     },
-    async access(owner, id) {
+    async access(owner, id, observed) {
       if (localGit?.resolve(id, owner)) {
         await localGit.verify(id, owner);
         const binding = localGit.requireBinding(id, owner);
@@ -187,7 +189,9 @@ export function createConfiguredPortal(
       const { connection, subject, token } = resolved;
       const { host } = connection.target;
       const api = coordinator.client(connection, token, owner, id, 6 * 1024 ** 2, 32 * 1024 ** 2, subject);
-      const { pushAllowed } = await api.verifyRepository();
+      const verified = githubSourceMetadata(await api.request(''));
+      if (verified.repositoryId !== connection.repositoryId) throw new ApiFailure('NOT_FOUND');
+      observed?.(verified.observation);
       const registration = setup.registry.registration(host, 'repository');
       const profile = await transport.verifyIdentity(registration, await identity.readTokens(connection.grantId, owner), null);
       if (profile.subject !== subject) throw new ApiFailure('ACCESS_DENIED');
@@ -195,9 +199,9 @@ export function createConfiguredPortal(
       const reader = githubSource(connection.repositoryId, (path, signal) => {
         signal.throwIfAborted();
         return api.request(path);
-      }, objects);
+      }, objects, verified);
       return { reader, git: githubPublication(api, objects, profile.label), generation: connection.generation,
-        author: profile.label, writable: pushAllowed === true, host };
+        author: profile.label, writable: verified.observation.writable, host };
     },
   });
   const artifactsModule = createArtifactsModule({

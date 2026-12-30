@@ -8,6 +8,7 @@ import { createSessionGuards } from '../../core/http/guards.js';
 import { problemHandler } from '../../core/http/problems.js';
 import { registerInformationRoutes } from './routes.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
+import { githubSource } from './github-source.js';
 import { packStore } from './packs.js';
 import { informationStore } from './store.js';
 
@@ -157,9 +158,9 @@ it('retires reviews only for the owner and connection with observed drift', asyn
 
 it.each([
   ['write access', 'head'], ['author', 'head'], ['source', 'head'], ['generation', 'pin'], ['host', 'pin'],
-  ['none', 'head'], ['none', 'pin'],
+  ['default branch', 'ref'], ['GitHub write access', 'ref'], ['none', 'ref'], ['none', 'head'], ['none', 'pin'],
 ] as const)('retains only approvals without observed drift (%s) before a %s timeout', async (change, timeout) => {
-  const { app, headers, url, owner, connectionId, deps, discover, state } = await authenticatedRoutes();
+  const { app, headers, url, owner, connectionId, deps, discover, state, service } = await authenticatedRoutes();
   onTestFinished(async () => { await app.close(); });
   const post = (path: string, payload: object) => app.inject({ url: url + path, method: 'POST', headers, payload });
   const page = (await discover()).json();
@@ -169,17 +170,31 @@ it.each([
   const access = deps.access;
   const original = await access(owner, connectionId);
   const unavailable = async () => { throw new DOMException('unavailable', 'TimeoutError'); };
+  let branch = 'release/next';
+  const paths: string[] = [];
+  const github = githubSource('42', async path => {
+    paths.push(path);
+    return path ? unavailable() : { id: 42, default_branch: branch,
+      ...(change === 'GitHub write access' && { permissions: { push: false } }) };
+  });
   deps.access = async () => ({
     ...original,
     writable: change !== 'write access',
     author: change === 'author' ? 'Changed' : original.author,
     generation: change === 'generation' ? original.generation + 1 : original.generation,
     ...(change === 'host' && { host: 'github.com' }),
-    reader: timeout === 'pin' ? { ...original.reader, pin: unavailable } : original.reader,
+    reader: timeout === 'ref' ? github : timeout === 'pin' ? { ...original.reader, pin: unavailable } : original.reader,
     git: { ...original.git, head: unavailable },
   });
+  if (timeout === 'ref' && change === 'none') {
+    await expect(service.status(owner, 'unrelated')).rejects.toMatchObject({ name: 'TimeoutError' });
+    await expect(service.status({ id: 'another' }, connectionId)).rejects.toMatchObject({ name: 'TimeoutError' });
+    paths.length = 0;
+  }
+  if (change !== 'default branch') branch = 'trunk';
   if (change === 'source') state.source = 'e'.repeat(40);
   expect((await discover()).json()).toEqual({ reason: 'TIMEOUT' });
+  if (timeout === 'ref') expect(paths).toEqual(['', `/git/ref/heads/${branch}`]);
   deps.access = access;
   state.source = page.source.commit;
   const result = await post('/operations', { ...selection, planDigest: plan.digest, requestId: 'reviewed',

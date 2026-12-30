@@ -1128,9 +1128,8 @@ it('verifies multi-provider connections, enforces host guards on issue creation,
 
     const indexUrl = `/api/connections/${ghConn.id}/repository-information`;
     const indexStatus = () => server.inject({ url: indexUrl, headers });
-    transport.mockResolvedValueOnce(Response.json({ id: 91, permissions: { push: true } }))
+    transport.mockResolvedValueOnce(Response.json({ id: 91, default_branch: 'stable', permissions: { push: true } }))
       .mockResolvedValueOnce(Response.json({ id: 42, login: 'fixture', name: 'Fixture' }))
-      .mockResolvedValueOnce(Response.json({ id: 91, default_branch: 'stable' }))
       .mockResolvedValueOnce(Response.json({ ref: 'refs/heads/stable', object: { type: 'commit', sha: 'a'.repeat(40) } }))
       .mockResolvedValueOnce(Response.json({}, { status: 404 }));
     expect((await indexStatus()).json()).toMatchObject({

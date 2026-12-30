@@ -213,6 +213,14 @@ it('pins only the exact GitHub branch ref without requesting commit patches', as
   await expect(invalid.pin(signal)).rejects.toThrow('Invalid source ref');
 });
 
+it('reports confirmed GitHub write loss without inventing a missing default branch', async () => {
+  const get = vi.fn(async () => ({ id: 42, permissions: { push: false } }));
+  const observed = vi.fn();
+  await expect(githubSource('42', get).pin(signal, observed)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(observed).toHaveBeenCalledExactlyOnceWith({ writable: false });
+  expect(get).toHaveBeenCalledOnce();
+});
+
 it('pins a non-main GitHub default and refuses a partial tree', async () => {
   const source = githubSource('42', async (path) => {
     if (!path) return { id: 42, default_branch: 'trunk' };

@@ -5,7 +5,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { collectInventory, groupId } from './inventory.js';
 import { policyVersion } from './policy.js';
-import type { SourcePin, SourceReader } from './types.js';
+import type { SourceObservation, SourcePin, SourceReader } from './types.js';
 
 interface Binding {
   owner: Requester;
@@ -16,7 +16,7 @@ interface Binding {
   head: string | null;
   host?: string;
   author?: string;
-  writable?: boolean;
+  writable?: boolean | undefined;
   session?: string | undefined;
 }
 
@@ -38,14 +38,16 @@ interface Review {
   approval?: { selection: string; digest: string; view: PackPlanDto };
 }
 
-function identity({ host, generation, author, writable, key, pin, head }: Observation) {
-  const access = sha256Hex(canonicalJson([host ?? 'local', generation, author ?? '', writable ?? false, policyVersion]));
-  return { access, source: pin && sha256Hex(canonicalJson([key, pin])), head };
+function identity({ host, generation, author, writable, key, pin, head, ref = pin?.ref }: Partial<Observation> & SourceObservation) {
+  const access = generation === undefined ? undefined : sha256Hex(canonicalJson([host ?? 'local', generation, author ?? '', policyVersion]));
+  return { access, writable, ref: ref && sha256Hex(ref), source: pin && sha256Hex(canonicalJson([key, pin])), head };
 }
 
 function matches({ binding }: Review, observed: Review['binding']) {
   // An unread ref is unknown, not the same as an observed missing branch.
-  return binding.access === observed.access &&
+  return (observed.access === undefined || binding.access === observed.access) &&
+    (observed.writable === undefined || binding.writable === observed.writable) &&
+    (observed.ref === undefined || binding.ref === observed.ref) &&
     (observed.source === undefined || binding.source === observed.source) &&
     (observed.head === undefined || binding.head === observed.head);
 }
@@ -111,7 +113,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
         },
       };
     },
-    retire(owner: Requester, id: string, { fresh, session }: { fresh?: Observation; session?: string } = {}) {
+    retire(owner: Requester, id: string, { fresh, session }: { fresh?: Observation | SourceObservation; session?: string } = {}) {
       // Status and recovery observe revisions too, but are not tied to a review's session.
       const binding = fresh && identity(fresh);
       for (const review of reviews.values()) {

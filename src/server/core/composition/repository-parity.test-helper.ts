@@ -93,9 +93,15 @@ function conditionalCommit(git: (...args: string[]) => string, body: string) {
 
 function scriptedGitHub(git: (...args: string[]) => string, source: () => string) {
   const paths: string[] = [];
+  const overrides = new Map<string, () => Promise<Response>>();
   const request: typeof fetch = async (url, options) => {
     const path = new URL(String(url)).pathname;
     paths.push(path);
+    const respond = overrides.get(path);
+    if (respond) {
+      overrides.delete(path);
+      return respond();
+    }
     if (path === '/graphql') {
       transport.mutations++;
       return conditionalCommit(git, String(options?.body));
@@ -122,7 +128,7 @@ function scriptedGitHub(git: (...args: string[]) => string, source: () => string
     }
     throw new Error('Unexpected GitHub operation');
   };
-  return { paths, request };
+  return { paths, request, respondOnce(path: string, response: () => Promise<Response>) { overrides.set(path, response); } };
 }
 
 async function createPair(files: ReadonlyMap<string, string>) {
@@ -148,7 +154,7 @@ async function createPair(files: ReadonlyMap<string, string>) {
   writeFileSync(join(root, 'README.md'), '# Uncommitted\n');
   const localSelections = createLocalSelections(db, data);
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture' }]);
-  const { paths, request } = scriptedGitHub(git, () => commit);
+  const { paths, request, respondOnce } = scriptedGitHub(git, () => commit);
   const repositoriesRoot = join(data, 'repositories');
   const packsRoot = join(data, 'packs');
   const formats = new Set([...files.keys()].map(path => formatFor(path, languagePacks)));
@@ -253,7 +259,7 @@ async function createPair(files: ReadonlyMap<string, string>) {
       transport.commands.length = 0;
       return { head, batches: () => transport.commands.filter(args => args.includes('--batch')).length };
     },
-    git, repositoriesRoot, paths, cacheStatus: () => githubCache!.status(owner, hosted.id),
+    git, repositoriesRoot, paths, respondOnce, cacheStatus: () => githubCache!.status(owner, hosted.id),
     deny: () => identity.markConnectionDenied(hosted.id, owner, hosted.generation!),
   };
 }
