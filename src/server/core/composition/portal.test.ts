@@ -39,8 +39,17 @@ import type { WorkItemDrafter, WorkItemFieldDrafter } from '../../slices/issues/
 import { planOf } from '../../slices/runs/fake-ports.test-helper.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
+const ranking = vi.hoisted(() => ({ calls: 0 }));
+vi.mock('../../slices/repository-information/ranking.js', async original => {
+  const actual = await original<typeof import('../../slices/repository-information/ranking.js')>();
+  return { ...actual, rank(...args: Parameters<typeof actual.rank>) {
+    ranking.calls++;
+    return actual.rank(...args);
+  } };
+});
 vi.mock('../../slices/repositories/documentation/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
 
+const startupRankCalls = ranking.calls;
 const origin = 'https://factory.example';
 
 it('signs in, connects and syncs through the app', async () => {
@@ -375,6 +384,8 @@ it('withholds a standalone PR review when repository access expires during the f
 });
 
 it('sends selected ADR context to the offline turn and falls back when documentation is missing or unavailable', async () => {
+  expect(startupRankCalls).toBe(0);
+  const before = ranking.calls;
   using open = vi.spyOn(localEmbedding, 'open').mockRejectedValue(new Error('MODEL_UNAVAILABLE'));
   const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(async () => ({
     data: { content: '{"title":"Add webhook","body":"Details","labels":[]}' },
@@ -457,6 +468,7 @@ it('sends selected ADR context to the offline turn and falls back when documenta
       expect(open).not.toHaveBeenCalled();
       expect(candidates).not.toHaveBeenCalled();
       expect(search.mock.calls.length).toBe(0);
+      expect(ranking.calls).toBe(before);
       expect(resolve).not.toHaveBeenCalled();
       const docLogs = docLogExporter.getFinishedLogRecords().filter((r) => r.body === 'REPOSITORY_DOCUMENTATION_RETRIEVED');
       expect(docLogs.at(-1)).toMatchObject({

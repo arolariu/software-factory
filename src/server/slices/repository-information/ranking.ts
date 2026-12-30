@@ -12,6 +12,7 @@ interface RankedEvidence {
   queryPolicyVersion: number;
 }
 
+export const queryPolicyVersion = 2;
 const strength = { literal: 3, folded: 2, suffix: 1 };
 
 function namePriority({ nameMatch, expandedNameMatch }: EvidenceCandidate) {
@@ -87,7 +88,7 @@ export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidat
   const hits = select(eligible).slice(0, Math.min(20, limit));
   const support = hits.some(hit => hit.support === 'direct') ? 'direct' : hits.length ? 'related' : 'none';
   return {
-    hits, support, rejected, queryPolicyVersion: 2,
+    hits, support, rejected, queryPolicyVersion,
     warning: support === 'related' ? 'PARTIAL_EVIDENCE' : null,
     gaps: support === 'related' ? nameGaps(query.text, hits) : [],
   };

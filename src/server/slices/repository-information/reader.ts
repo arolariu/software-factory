@@ -6,7 +6,7 @@ import { logEvent } from '../../core/telemetry/logger.js';
 import { snapshotCache } from './cache.js';
 import { bindingDigest } from './discovery.js';
 import { contextChange, failure, knownHead, observe, openEncoder, requireBinding, scopeOf } from './operations.js';
-import { rank } from './ranking.js';
+import { queryPolicyVersion, rank } from './ranking.js';
 import { checkedExclusions, retrieve } from './retrieval.js';
 import { EvidenceFailure, readSelection, selected } from './selection.js';
 import type { informationStore } from './store.js';
@@ -18,9 +18,6 @@ import {
 type Context = Awaited<ReturnType<typeof observe>>;
 type Store = ReturnType<typeof informationStore>;
 type ActiveRead = { id: string; controller: AbortController; cacheKey?: SnapshotKey };
-
-// Use the ranker's policy version even when a read fails before discovery.
-const { queryPolicyVersion } = rank({ text: '' }, []);
 
 function reportSearch(start: number, matches: readonly EvidenceCandidate[], result: EvidenceResult) {
   const counts = { exact: 0, lexical: 0, semantic: 0, graph: 0 };
