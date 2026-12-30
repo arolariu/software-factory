@@ -1,9 +1,28 @@
 import Type, { type Static } from 'typebox';
 import { id, names, nullable, strictObject } from '../../core/schemas.js';
-import { maxSourceBytes } from './limits.js';
+import { maxPackStorageBytes, maxSourceBytes } from './limits.js';
 import { informationManifest, informationOid, informationSource, referenceCoverage } from './manifest.js';
 
 const fingerprint = Type.String({ pattern: '^[a-f0-9]{64}$' });
+const packText = Type.String({ minLength: 1, maxLength: 128 });
+const packCost = Type.Integer({ minimum: 0, maximum: maxPackStorageBytes });
+export const packPlan = strictObject({
+  digest: fingerprint,
+  packs: Type.Array(strictObject({ id, label: packText, version: Type.Integer({ minimum: 1 }) }), { maxItems: 64 }),
+  files: Type.Array(strictObject({
+    packIds: Type.Array(id, { minItems: 1, maxItems: 64, uniqueItems: true }),
+    name: packText,
+    source: packText,
+    revision: packText,
+    license: packText,
+    bytes: Type.Integer({ minimum: 1, maximum: maxPackStorageBytes }),
+    installed: Type.Boolean(),
+  }), { maxItems: 128 }),
+  missingBytes: packCost,
+  storageBytes: packCost,
+});
+export type PackPlanDto = Static<typeof packPlan>;
+
 const position = Type.Integer({ minimum: 0, maximum: 99_999 });
 const offset = Type.Integer({ minimum: 0, maximum: 99_900, multipleOf: 100 });
 export const informationPage = strictObject({ fingerprint, offset });

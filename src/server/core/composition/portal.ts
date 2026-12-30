@@ -4,7 +4,7 @@ import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import { createArtifactsModule, createGitHubAccessCoordinator } from '../../slices/artifacts/module.js';
-import { createRepositoryInformationModule, githubPublication, githubSource } from '../../slices/repository-information/module.js';
+import { createRepositoryInformationModule, githubPublication, githubSource, packStore } from '../../slices/repository-information/module.js';
 import {
   createCopilotCatalog,
   createIdentity,
@@ -58,6 +58,7 @@ export function createConfiguredPortal(
     registry: Registry;
     localSelections?: ReturnType<typeof createLocalSelections>;
     repositoriesRoot?: string;
+    packsRoot?: string;
     keepSignedIn?: ManagementOptions['keepSignedIn'];
   },
   vault: CredentialVault,
@@ -169,6 +170,7 @@ export function createConfiguredPortal(
   }
   const repositoryInformation = createRepositoryInformationModule({
     db,
+    ...(setup.packsRoot && { packs: packStore(setup.packsRoot, fetcher) }),
     localGeneration(owner, id) {
       return repositoryAccess(id, owner) === 'valid' ? resolveRepository(id, owner)?.generation : undefined;
     },

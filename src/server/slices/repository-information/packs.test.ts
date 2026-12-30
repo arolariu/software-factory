@@ -1,0 +1,410 @@
+import { hash, randomUUID } from 'node:crypto';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { statfs } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import Value from 'typebox/value';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { packPlan } from '../../../shared/slices/repository-information/schemas.js';
+import { languagePacks } from './catalog.js';
+import { packStore } from './packs.js';
+import type { Pack, PackFile } from './types.js';
+
+vi.mock('node:fs/promises', async original => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, statfs: vi.fn(fs.statfs) };
+});
+
+const signal = new AbortController().signal;
+const revision = 'a'.repeat(40);
+function file(name: string, text: string): PackFile {
+  return { name, revision, license: 'UNLICENSED', source: 'arolariu/software-factory',
+    url: `https://raw.githubusercontent.com/arolariu/software-factory/${revision}/catalog/languages/${name}`,
+    bytes: text.length, sha256: hash('sha256', text) };
+}
+const shared = file('shared.json', 'abc');
+const second = file('second.json', 'defg');
+const firstPack: Pack = { id: 'first', label: 'First', version: 1, files: [shared] };
+const otherPack: Pack = { id: 'second', label: 'Second', version: 2, files: [second, { ...shared }] };
+const release = [firstPack, otherPack];
+
+function fixture(fetcher: typeof fetch = async url => new Response(url === shared.url ? 'abc' : 'defg')) {
+  mkdirSync('.tsbuildinfo', { recursive: true });
+  const base = mkdtempSync(resolve('.tsbuildinfo', 'packs-'));
+  onTestFinished(() => rmSync(base, { recursive: true, force: true, maxRetries: 3 }));
+  const root = join(base, 'store'), source = join(base, 'source');
+  mkdirSync(source);
+  const request = vi.fn(fetcher);
+  const open = () => packStore(root, request, release);
+  const installed = () => join(root, readdirSync(root)[0]!, shared.sha256);
+  return { root, source, request, installed, open, store: open() };
+}
+
+it('never fetches while planning, on a changed plan or from a stale approval', async () => {
+  const { store, request, open } = fixture();
+  const plan = await store.plan(release);
+  expect(Value.Check(packPlan, plan)).toBe(true);
+  expect(JSON.stringify(plan)).not.toMatch(/https:|sha256|url/iu);
+  expect(plan).toMatchObject({ missingBytes: 7, storageBytes: 7, packs: [{ label: 'First' }, { version: 2 }] });
+  expect(plan.files).toHaveLength(2);
+  expect(plan.files).toContainEqual(expect.objectContaining({
+    name: 'shared.json', packIds: ['first', 'second'], installed: false, license: 'UNLICENSED',
+  }));
+  expect((await store.plan([otherPack, firstPack])).digest).toBe(plan.digest);
+  await expect(store.install({ ...plan }, signal)).rejects.toThrow('PACK_REVIEW_CHANGED');
+  await expect(open().install(plan, signal)).rejects.toThrow('PACK_REVIEW_CHANGED');
+  const injected = await store.plan([firstPack]);
+  Object.assign(injected.files[0]!, { url: 'https://example.invalid/override' });
+  expect(Value.Check(packPlan, injected)).toBe(false);
+  await expect(store.install(injected, signal)).rejects.toThrow('PACK_REVIEW_CHANGED');
+  plan.missingBytes = 0;
+  await expect(store.install(plan, signal)).rejects.toThrow('PACK_REVIEW_CHANGED');
+  const expired = await store.plan(release);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 300_001);
+  try {
+    await expect(store.install(expired, signal)).rejects.toThrow('PACK_REVIEW_CHANGED');
+  } finally { clock.mockRestore(); }
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('uses the release catalog only, counting shared TypeScript and TSX rules once', async () => {
+  const { root, request } = fixture();
+  const production = packStore(root, request);
+  const local = languagePacks.filter(pack => pack.adapter === 'markdown');
+  await production.install(await production.plan(local), signal);
+  const plan = await production.plan(languagePacks);
+  expect(Value.Check(packPlan, plan)).toBe(true);
+  expect(plan.files).toHaveLength(15);
+  expect(plan.files.find(item => item.name === 'typescript.json')?.packIds).toEqual(['tsx', 'typescript']);
+  expect(plan.missingBytes).toBe(10_585_589);
+  await expect(production.plan([firstPack])).rejects.toThrow('INVALID_PACK');
+  await expect(production.plan([{ ...local[0]!, files: [shared] }])).rejects.toThrow('INVALID_PACK');
+  await expect(production.lease(shared)).rejects.toThrow('INVALID_PACK');
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('installs once for concurrent waiters and verifies again on use', async () => {
+  const response = Promise.withResolvers<Response>(), started = Promise.withResolvers<void>();
+  const { store, request, installed } = fixture(async () => { started.resolve(); return response.promise; });
+  const a = await store.plan([firstPack]), b = await store.plan([firstPack]);
+  const controller = new AbortController();
+  const cancelled = store.install(a, controller.signal);
+  await started.promise;
+  const other = store.install(b, signal);
+  controller.abort();
+  await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+  response.resolve(new Response('abc'));
+  await other;
+  expect(request).toHaveBeenCalledExactlyOnceWith(shared.url, expect.objectContaining({
+    redirect: 'error', credentials: 'omit', headers: { 'accept-encoding': 'identity' },
+  }));
+  const lease = await store.lease(shared);
+  expect(lease.bytes.toString()).toBe('abc');
+  writeFileSync(installed(), 'bad');
+  await expect(store.lease(shared)).rejects.toThrow('INVALID_PACK');
+  expect(lease.bytes.toString()).toBe('abc');
+  lease.release();
+  await expect(store.plan([firstPack])).rejects.toThrow('INVALID_PACK');
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('does not download a removed or damaged file, or any other file in the same stale review', async () => {
+  const { store, source, installed, request } = fixture();
+  writeFileSync(join(source, shared.name), 'abc');
+  await store.seed([firstPack], source, signal);
+  const plan = await store.plan(release);
+  expect(plan.missingBytes).toBe(4);
+  writeFileSync(installed(), 'bad');
+  await expect(store.install(plan, signal)).rejects.toThrow('INVALID_PACK');
+  writeFileSync(installed(), 'abc');
+  const current = await store.plan(release);
+  await store.remove(shared);
+  await expect(store.install(current, signal)).rejects.toThrow('PACK_REVIEW_CHANGED');
+  await expect(store.lease(shared)).rejects.toThrow('PACK_MISSING');
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('publishes a whole verified set once, reuses shared files offline and removes only idle files', async () => {
+  const { store, open, request } = fixture();
+  await store.install(await store.plan(release), signal);
+  expect(request).toHaveBeenCalledTimes(2);
+  const offline = open();
+  const view = await offline.plan(release);
+  expect(view).toMatchObject({ missingBytes: 0, storageBytes: 0 });
+  await offline.install(view, signal);
+  const a = await offline.lease(shared), b = await offline.lease(shared);
+  a.release();
+  a.release();
+  await expect(offline.remove(shared)).rejects.toThrow('PACK_BUSY');
+  b.release();
+  await offline.remove(shared);
+  expect((await offline.plan(release)).missingBytes).toBe(3);
+  const data = await offline.lease(second);
+  expect(data.bytes.toString()).toBe('defg');
+  data.release();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  { url: 'https://example.invalid/file' },
+  { url: shared.url.replace('https:', 'http:') },
+  { url: shared.url.replace('//', '//token@') },
+  { url: `${shared.url}?q=extra` },
+  { name: '../shared.json' },
+  { revision: 'main' },
+  { license: '' },
+  { sha256: 'not-a-digest' },
+  { bytes: 0 },
+  { bytes: 16_385 },
+])('rejects a bad release pin before any network access: %j', async override => {
+  const { root, request } = fixture();
+  const invalid = [{ ...firstPack, files: [{ ...shared, ...override }] }];
+  await expect(async () => packStore(root, request, invalid).plan(invalid)).rejects.toThrow('INVALID_PACK');
+  expect(request).not.toHaveBeenCalled();
+});
+
+it.each([
+  () => Response.redirect('https://example.invalid/', 302),
+  () => Response.redirect(shared.url, 301),
+  () => Object.defineProperty(new Response('abc'), 'redirected', { value: true }) as Response,
+  () => Object.defineProperty(new Response('defg'), 'url', { value: shared.url }) as Response,
+  () => new Response(),
+  () => new Response(null, { status: 204 }),
+  () => new Response('defg', { headers: { 'content-length': '5' } }),
+  () => new Response('defg', { headers: { 'content-encoding': 'gzip' } }),
+  () => new Response('defgh'),
+  () => new Response('def'),
+  () => new Response('bad!'),
+  () => new Response(new ReadableStream({ start(controller) { controller.error(new Error('INVALID_PACK')); } })),
+])('rejects bad responses without exposing a partial set (%#)', async invalid => {
+  const { store, root, request } = fixture(async url => url === shared.url ? new Response('abc') : invalid());
+  await expect(store.install(await store.plan(release), signal)).rejects.toThrow('INVALID_PACK');
+  expect(readdirSync(root)).toEqual([]);
+  await expect(store.lease(shared)).rejects.toThrow('PACK_MISSING');
+  expect(request.mock.calls.length).toBeLessThanOrEqual(2);
+});
+
+it('cancels an oversized stream immediately and leaves nothing to load', async () => {
+  const cancelled = vi.fn();
+  const { store, root } = fixture(async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(Buffer.from('abcd')); },
+    cancel: cancelled,
+  })));
+  await expect(store.install(await store.plan([firstPack]), signal)).rejects.toThrow('INVALID_PACK');
+  expect(cancelled).toHaveBeenCalled();
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it('aborts the last waiter, cleans partial files and reconciles interrupted staging on restart', async () => {
+  const started = Promise.withResolvers<void>();
+  const { store, open, root } = fixture(async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(Buffer.from('a')); started.resolve(); },
+  })));
+  const abort = new AbortController();
+  const work = store.install(await store.plan([firstPack]), abort.signal);
+  await started.promise;
+  abort.abort();
+  await expect(work).rejects.toMatchObject({ name: 'AbortError' });
+  expect(readdirSync(root)).toEqual([]);
+  const stage = join(root, `.stage-${randomUUID()}`);
+  mkdirSync(stage);
+  writeFileSync(join(stage, shared.sha256), 'a');
+  expect((await open().plan([firstPack])).missingBytes).toBe(3);
+  expect(existsSync(stage)).toBe(false);
+});
+
+it('bounds a stalled stream and keeps staging invisible during inspection', async () => {
+  const reading = Promise.withResolvers<void>(), timeout = new AbortController();
+  const { store, root } = fixture(async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(Buffer.from('a')); },
+    pull() { reading.resolve(); },
+  })));
+  const plan = await store.plan([firstPack]);
+  const deadline = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(timeout.signal);
+  const work = store.install(plan, signal);
+  deadline.mockRestore();
+  await reading.promise;
+  expect((await store.plan([firstPack])).missingBytes).toBe(3);
+  await expect(store.lease(shared)).rejects.toThrow('PACK_MISSING');
+  timeout.abort(new DOMException('deadline', 'TimeoutError'));
+  await expect(work).rejects.toMatchObject({ name: 'TimeoutError' });
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it('checks free space before transfer and before publication', async () => {
+  const { store, root, request } = fixture();
+  const review = await store.plan([firstPack]);
+  const space = await statfs(root);
+  const full = await statfs(root);
+  full.bavail = 0;
+  vi.mocked(statfs).mockResolvedValueOnce(full);
+  await expect(store.install(review, signal)).rejects.toThrow('PACK_FULL');
+  expect(request).not.toHaveBeenCalled();
+  vi.mocked(statfs).mockResolvedValueOnce(space).mockResolvedValueOnce(full);
+  await expect(store.install(await store.plan([firstPack]), signal)).rejects.toThrow('PACK_FULL');
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it('seeds strictly from regular files with the exact release names and digests', async () => {
+  const { store, root, source, request } = fixture();
+  const path = join(source, shared.name);
+  writeFileSync(path, 'bad');
+  await expect(store.seed([firstPack], source, signal)).rejects.toThrow('INVALID_PACK');
+  writeFileSync(path, 'abc');
+  const extra = join(source, 'extra');
+  writeFileSync(extra, 'unknown');
+  await expect(store.seed([firstPack], source, signal)).rejects.toThrow('INVALID_PACK');
+  rmSync(extra);
+  const alias = `${source}-alias`;
+  linkSync(path, alias);
+  await expect(store.seed([firstPack], source, signal)).rejects.toThrow('INVALID_PACK');
+  rmSync(alias);
+  symlinkSync(source, alias, 'junction');
+  await expect(store.seed([firstPack], alias, signal)).rejects.toThrow('INVALID_PACK');
+  await store.seed([firstPack], source, signal);
+  expect((await store.plan([firstPack])).missingBytes).toBe(0);
+  expect(readdirSync(root)).toHaveLength(1);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('refuses hard links, redirected storage and unexpected files on disk', async () => {
+  const { store, open, root, installed, source } = fixture();
+  await store.install(await store.plan([firstPack]), signal);
+  const alias = join(source, 'alias');
+  linkSync(installed(), alias);
+  await expect(store.lease(shared)).rejects.toThrow('INVALID_PACK');
+  rmSync(alias);
+  writeFileSync(join(root, 'unknown'), 'do not delete');
+  await expect(store.plan([firstPack])).rejects.toThrow('INVALID_PACK');
+  expect(existsSync(join(root, 'unknown'))).toBe(true);
+  rmSync(root, { recursive: true });
+  symlinkSync(source, root, 'junction');
+  await expect(open().plan(release)).rejects.toThrow('INVALID_PACK');
+});
+
+it('never falls back to the network if an offline seed directory is missing', async () => {
+  const { store, request } = fixture();
+  await expect(store.seed([firstPack], undefined as unknown as string, signal)).rejects.toThrow();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('shares a transfer across overlapping approvals without sending a second request for the shared file', async () => {
+  const started = Promise.withResolvers<void>(), releaseFirst = Promise.withResolvers<void>();
+  const { store, request } = fixture(async url => {
+    if (url === shared.url) {
+      started.resolve();
+      await releaseFirst.promise;
+      return new Response('abc');
+    }
+    return new Response('defg');
+  });
+  const a = await store.plan([firstPack]), b = await store.plan([otherPack]);
+  const first = store.install(a, signal);
+  await started.promise;
+  const secondInstall = store.install(b, signal);
+  await expect(store.remove(shared)).rejects.toThrow('PACK_BUSY');
+  expect(request).toHaveBeenCalledTimes(1);
+  releaseFirst.resolve();
+  await Promise.all([first, secondInstall]);
+  expect(request.mock.calls.map(([url]) => url)).toEqual([shared.url, second.url]);
+  expect((await store.plan(release)).missingBytes).toBe(0);
+});
+
+it('rejects an old review even if another installation could reduce the transfer', async () => {
+  const { store, request } = fixture();
+  const waiting = await store.plan(release);
+  await store.install(await store.plan([firstPack]), signal);
+  await expect(store.install(waiting, signal)).rejects.toThrow('PACK_REVIEW_CHANGED');
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('cancels queued work promptly without interrupting the active transfer', async () => {
+  const started = Promise.withResolvers<void>(), response = Promise.withResolvers<Response>();
+  const { store, request } = fixture(async () => { started.resolve(); return response.promise; });
+  const a = await store.plan([firstPack]), b = await store.plan([otherPack]);
+  const first = store.install(a, signal);
+  await started.promise;
+  const abort = new AbortController();
+  const pending = store.install(b, abort.signal);
+  abort.abort();
+  const winner = await Promise.race([pending.catch((err: unknown) => err), new Promise(resolve => setImmediate(resolve))]);
+  response.resolve(new Response('abc'));
+  await first;
+  expect(winner).toMatchObject({ name: 'AbortError' });
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('honors cancellation during a no-download recheck', async () => {
+  const { store, request } = fixture();
+  const view = await store.plan([]);
+  const abort = new AbortController();
+  const work = store.install(view, abort.signal);
+  queueMicrotask(() => abort.abort());
+  await expect(work).rejects.toMatchObject({ name: 'AbortError' });
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('limits waiters and distinct queued jobs before they can start network work', async () => {
+  const started = Promise.withResolvers<void>(), response = Promise.withResolvers<Response>();
+  const { store, source, request } = fixture(async () => { started.resolve(); return response.promise; });
+  writeFileSync(join(source, shared.name), 'abc');
+  const views = await Promise.all(Array.from({ length: 9 }, () => store.plan([firstPack])));
+  const pending = views.slice(0, 8).map(view => store.install(view, signal));
+  await started.promise;
+  await expect(store.install(views[8]!, signal)).rejects.toThrow('PACK_BUSY');
+  const seeds = Array.from({ length: 7 }, () => store.seed([firstPack], source, signal));
+  await expect(store.seed([firstPack], source, signal)).rejects.toThrow('PACK_BUSY');
+  response.resolve(new Response('abc'));
+  await Promise.all([...pending, ...seeds]);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('stops immediately on a digest mismatch, without requesting later files', async () => {
+  const { store, request } = fixture(async () => new Response('bad'));
+  await expect(store.install(await store.plan(release), signal)).rejects.toThrow('INVALID_PACK');
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('rejects ambiguous catalog identities and duplicate pack choices', async () => {
+  const { root, request, store } = fixture();
+  expect(() => packStore(root, request, [firstPack, { ...firstPack }])).toThrow('INVALID_PACK');
+  const conflicting: Pack = { ...otherPack, files: [file('other.json', 'abc')] };
+  expect(() => packStore(root, request, [firstPack, conflicting])).toThrow('INVALID_PACK');
+  await expect(store.plan([firstPack, firstPack])).rejects.toThrow('INVALID_PACK');
+  const files = Array.from({ length: 129 }, (_, i) => file(`fixture-${i}.json`, String(i)));
+  expect(() => packStore(root, request, [{ ...firstPack, files }])).toThrow('INVALID_PACK');
+});
+
+it('bounds the proposed payload and refuses an oversized on-disk cache before downloading', async () => {
+  const { store, root, installed, request } = fixture();
+  const files = Array.from({ length: 9 }, (_, i) => {
+    const name = `tree-sitter-fixture-${i}.wasm`;
+    return { name, source: '@vscode/tree-sitter-wasm', revision: '0.3.1', license: 'MIT',
+      url: `https://cdn.jsdelivr.net/npm/@vscode/tree-sitter-wasm@0.3.1/wasm/${name}`,
+      bytes: 8 * 1024 * 1024, sha256: hash('sha256', name) };
+  });
+  const packs = [{ ...firstPack, files }];
+  await expect(packStore(root, request, packs).plan(packs)).rejects.toThrow('PACK_FULL');
+  expect(request).not.toHaveBeenCalled();
+  await store.install(await store.plan([firstPack]), signal);
+  truncateSync(installed(), 64 * 1024 * 1024 + 1);
+  await expect(store.plan(release)).rejects.toThrow('PACK_FULL');
+});
+
+it('excludes overlapping mutations and reads until idle removal finishes', async () => {
+  const { store, source, request } = fixture();
+  const view = await store.plan(release);
+  const removal = store.remove(shared);
+  const attempts = [store.install(view, signal), store.seed([firstPack], source, signal), store.lease(shared)];
+  await Promise.all(attempts.map(attempt => expect(attempt).rejects.toThrow('PACK_BUSY')));
+  await removal;
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('rejects a linked store, then allows a fresh review after local repair', async () => {
+  const { store, root, source } = fixture();
+  symlinkSync(source, root, 'junction');
+  await expect(store.plan(release)).rejects.toThrow('INVALID_PACK');
+  rmSync(root);
+  expect((await store.plan(release)).missingBytes).toBe(7);
+});

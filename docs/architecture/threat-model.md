@@ -290,6 +290,27 @@ during work; that does not probe upstream access. No rejected model text enters 
 
 ## Repository information
 
+The server has a private [pack store](../../src/server/slices/repository-information/packs.ts)
+under `packs/` in the instance data directory. No portal command uses it yet.
+A review is valid for five minutes in its issuing store. Its public fields
+and digest are not a source of URLs or repository authority. The caller must
+separately check the owner's approval and repository binding. The store checks
+the catalog and current files again before acquisition. Only another approved
+transfer already in flight can supply overlapping files without a new review.
+
+[Downloads](../../src/server/slices/repository-information/pack-download.ts)
+use only the exact HTTPS paths in [ADR 0046](../adr/0046-verify-release-pinned-index-packs.md),
+without credentials or redirects. Hosts can observe the requester and asset
+choice. One writer admits up to eight jobs with eight waiters each and a
+two-minute deadline including queue time. The store allows 64 MiB of payload
+and requires another 64 MiB free. A grammar is at most 8 MiB and rules at most
+16 KiB. No automatic eviction. Offline seeds must contain exactly the selected
+files under their catalog names. The store rejects links, verifies lengths and
+SHA-256 before publishing a batch by directory rename, and checks the bytes
+again on every lease. First use after restart clears interrupted staging.
+Protect the local directory like the installation. Pins detect substitution,
+not defects in a reviewed grammar.
+
 The [GitHub cache](../adr/0044-github-repository-cache.md) stores **unfiltered**
 history on the factory host. Restrict host and backup access accordingly.
 Local Git objects are not proof of current authorization. Check the binding

@@ -71,7 +71,10 @@ grammar package license. The grammar package declares MIT. Factory declares
 no distribution license for its own rules; `UNLICENSED` records that absence,
 not an MIT grant. The rule commit must remain reachable.
 
-Runtime installation, owner confirmation and the corresponding
-[threat model](../architecture/threat-model.md) controls remain open in
+The [server store](../../src/server/slices/repository-information/packs.ts)
+can now verify, install and lease files under the
+[storage and transfer limits](../architecture/threat-model.md#repository-information).
+Nothing invokes installation from the portal yet. Owner confirmation and
+integration with indexing remain open in
 [#210](https://github.com/arolariu/software-factory/pull/210). The existing
 indexer still uses bundled grammars and compiler binding.

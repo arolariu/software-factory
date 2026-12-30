@@ -2,10 +2,12 @@ import type { InformationManifestDto } from '../../../shared/slices/repository-i
 import type { Requester } from '../../../shared/core/types.js';
 import type SQLite from 'better-sqlite3';
 import type { githubPublication } from './github-publication.js';
+import type { packStore } from './packs.js';
 import type { IndexedFile } from './shards.js';
 
 export interface InformationDeps {
   db: SQLite.Database;
+  packs?: ReturnType<typeof packStore>;
   localGeneration?(owner: Requester, id: string): number | undefined;
   access(owner: Requester, id: string): Promise<{
     reader: SourceReader;
@@ -39,12 +41,16 @@ export interface PackFile {
   readonly sha256: string;
 }
 
-export type LanguagePack = {
+export interface Pack {
   readonly id: string;
   readonly label: string;
+  readonly version: number;
+  readonly files: readonly PackFile[];
+}
+
+export type LanguagePack = Pack & {
   readonly suffixes: readonly string[];
   readonly ignoreCase: boolean;
-  readonly version: number;
 } & (
   | { readonly adapter: 'markdown'; readonly imports: false; readonly files: readonly [] }
   | { readonly adapter: 'tree-sitter'; readonly imports: boolean; readonly abi: number;

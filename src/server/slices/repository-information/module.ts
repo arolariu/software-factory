@@ -5,6 +5,7 @@ import { informationStore } from './store.js';
 import type { InformationDeps } from './types.js';
 
 export { githubPublication, githubSource };
+export { packStore } from './packs.js';
 
 export function createRepositoryInformationModule(deps: InformationDeps) {
   return operations(deps, informationStore(deps.db));
