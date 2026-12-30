@@ -1,0 +1,2 @@
+# The frozen comparison hashes the exact bytes of these synthetic inputs.
+*.json text eol=lf

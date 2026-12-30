@@ -1,0 +1,473 @@
+[
+  {
+    "id": "E01",
+    "family": "scientific",
+    "language": "en",
+    "files": {
+      "docs/instruments.md": "# Dark exposure\nKeep the shutter closed for the same duration as the light frame.\n# Flat exposure\nPoint the camera at a diffuser before recording the flat frame.\n# Frame rejection\nDiscard a frame when more than twenty pixels are saturated.\n# Guide star\nChoose the brightest star inside the green rectangle to guide the mount.\n# Mount alignment\nAdjust the polar axis until the projected circles overlap.\n# Focus correction\nRepeat the focus sweep after the mirror cools by two degrees.",
+      "docs/observations.md": "# Stack alignment\nRegister the images against the middle frame before stacking.\n# Sky subtraction\nEstimate background brightness from an annulus outside the source aperture.\n# Brightness scale\nCalibrate the magnitude scale using the reference star catalogue.\n# Observation times\nRecord the midpoint of the exposure in universal time.\n# Image rotation\nRotate the image so that north points upward before marking positions.\n# Image export\nSelect the lossless FITS option to retain the pixel uncertainties.",
+      "src/camera.ts": "export function captureDarkFrame() {}\nexport function captureFlatFrame() {}\nexport function subtractDarkFrame() {}\nexport function countSaturatedPixels() {}\nexport function rejectSaturatedFrame() {}\nexport function chooseGuideStar() {}\nexport function alignPolarAxis() {}\nexport function repeatFocusSweep() {}",
+      "src/images.ts": "export function alignImageStack() {}\nexport function subtractSkyBackground() {}\nexport function calibrateMagnitudeScale() {}\nexport function recordExposureMidpoint() {}\nexport function rotateImageNorth() {}\nexport function exportFitsImage() {}"
+    },
+    "cases": [
+      {
+        "id": "E01-01",
+        "language": "en",
+        "query": "How long should I leave the detector collecting a dark frame?",
+        "gold": {
+          "path": "docs/instruments.md",
+          "kind": "section",
+          "start": 0,
+          "end": 82,
+          "text": "# Dark exposure\nKeep the shutter closed for the same duration as the light frame.\n"
+        }
+      },
+      {
+        "id": "E01-02",
+        "language": "en",
+        "query": "How many saturated pixels make a picture unusable?",
+        "gold": {
+          "path": "docs/instruments.md",
+          "kind": "section",
+          "start": 162,
+          "end": 240,
+          "text": "# Frame rejection\nDiscard a frame when more than twenty pixels are saturated.\n"
+        }
+      },
+      {
+        "id": "E01-03",
+        "language": "en",
+        "query": "When must cooling prompt another focus sweep?",
+        "gold": {
+          "path": "docs/instruments.md",
+          "kind": "section",
+          "start": 403,
+          "end": 483,
+          "text": "# Focus correction\nRepeat the focus sweep after the mirror cools by two degrees."
+        }
+      },
+      {
+        "id": "E01-04",
+        "language": "en",
+        "query": "Which reference image should the other frames line up with?",
+        "gold": {
+          "path": "docs/observations.md",
+          "kind": "section",
+          "start": 0,
+          "end": 80,
+          "text": "# Stack alignment\nRegister the images against the middle frame before stacking.\n"
+        }
+      },
+      {
+        "id": "E01-05",
+        "language": "en",
+        "query": "Where should I sample the sky background around the object?",
+        "gold": {
+          "path": "docs/observations.md",
+          "kind": "section",
+          "start": 80,
+          "end": 174,
+          "text": "# Sky subtraction\nEstimate background brightness from an annulus outside the source aperture.\n"
+        }
+      },
+      {
+        "id": "E01-06",
+        "language": "en",
+        "query": "What image format preserves measurement errors on export?",
+        "gold": {
+          "path": "docs/observations.md",
+          "kind": "section",
+          "start": 422,
+          "end": 503,
+          "text": "# Image export\nSelect the lossless FITS option to retain the pixel uncertainties."
+        }
+      },
+      {
+        "id": "E01-07",
+        "language": "en",
+        "query": "capture a dark frame",
+        "gold": {
+          "path": "src/camera.ts",
+          "kind": "declaration",
+          "start": 16,
+          "end": 32,
+          "text": "captureDarkFrame()"
+        }
+      },
+      {
+        "id": "E01-08",
+        "language": "en",
+        "query": "count the pixels that reached saturation",
+        "gold": {
+          "path": "src/camera.ts",
+          "kind": "declaration",
+          "start": 131,
+          "end": 151,
+          "text": "countSaturatedPixels()"
+        }
+      },
+      {
+        "id": "E01-09",
+        "language": "en",
+        "query": "choose a guide star",
+        "gold": {
+          "path": "src/camera.ts",
+          "kind": "declaration",
+          "start": 215,
+          "end": 230,
+          "text": "chooseGuideStar()"
+        }
+      },
+      {
+        "id": "E01-10",
+        "language": "en",
+        "query": "remove the sky background",
+        "gold": {
+          "path": "src/images.ts",
+          "kind": "declaration",
+          "start": 53,
+          "end": 74,
+          "text": "subtractSkyBackground()"
+        }
+      },
+      {
+        "id": "E01-11",
+        "language": "en",
+        "query": "record exposure midpoint",
+        "gold": {
+          "path": "src/images.ts",
+          "kind": "declaration",
+          "start": 141,
+          "end": 163,
+          "text": "recordExposureMidpoint()"
+        }
+      },
+      {
+        "id": "E01-12",
+        "language": "en",
+        "query": "rotate the image north",
+        "gold": {
+          "path": "src/images.ts",
+          "kind": "declaration",
+          "start": 185,
+          "end": 201,
+          "text": "rotateImageNorth()"
+        }
+      }
+    ]
+  },
+  {
+    "id": "E02",
+    "family": "publishing",
+    "language": "en",
+    "files": {
+      "docs/editorial.md": "# Manuscript intake\nReturn unsigned submissions to the contributor within three working days.\n# Anonymous review\nRemove author names from the manuscript and its file properties before review.\n# Peer reports\nWait for two independent reports before requesting revisions.\n# Revision deadline\nGive contributors four weeks to supply the revised manuscript.\n# Rights clearance\nRequest written consent from the photographer before printing an illustration.\n# Caption editing\nPlace the image credit after the final sentence of each caption.",
+      "docs/production.md": "# Proof delivery\nSend page proofs to the corresponding author as a single PDF.\n# Proof corrections\nMark typographical errors in the margin with a red annotation.\n# Contents page\nOrder the articles by their opening page rather than by surname.\n# Index entries\nList a joint article under the surname of every contributor.\n# Print edition\nInclude a blank page when the final page count is odd.\n# Online corrections\nAttach an erratum to the published article without replacing the original file.",
+      "src/manuscript.ts": "export function returnUnsignedSubmission() {}\nexport function removeAuthorNames() {}\nexport function requestPeerReport() {}\nexport function requestRevisions() {}\nexport function acceptRevisedManuscript() {}\nexport function clearImageRights() {}\nexport function editImageCaption() {}\nexport function addImageCredit() {}",
+      "src/edition.ts": "export function sendPageProofs() {}\nexport function markProofCorrections() {}\nexport function orderContentsPage() {}\nexport function indexContributors() {}\nexport function countPrintPages() {}\nexport function attachErratum() {}"
+    },
+    "cases": [
+      {
+        "id": "E02-01",
+        "language": "en",
+        "query": "Where else should author names be removed for anonymous review?",
+        "gold": {
+          "path": "docs/editorial.md",
+          "kind": "section",
+          "start": 94,
+          "end": 192,
+          "text": "# Anonymous review\nRemove author names from the manuscript and its file properties before review.\n"
+        }
+      },
+      {
+        "id": "E02-02",
+        "language": "en",
+        "query": "How many reviews are needed to ask for changes?",
+        "gold": {
+          "path": "docs/editorial.md",
+          "kind": "section",
+          "start": 192,
+          "end": 269,
+          "text": "# Peer reports\nWait for two independent reports before requesting revisions.\n"
+        }
+      },
+      {
+        "id": "E02-03",
+        "language": "en",
+        "query": "Whose permission is required to print an illustration?",
+        "gold": {
+          "path": "docs/editorial.md",
+          "kind": "section",
+          "start": 352,
+          "end": 450,
+          "text": "# Rights clearance\nRequest written consent from the photographer before printing an illustration.\n"
+        }
+      },
+      {
+        "id": "E02-04",
+        "language": "en",
+        "query": "Where does the credit belong in an image caption?",
+        "gold": {
+          "path": "docs/editorial.md",
+          "kind": "section",
+          "start": 450,
+          "end": 532,
+          "text": "# Caption editing\nPlace the image credit after the final sentence of each caption."
+        }
+      },
+      {
+        "id": "E02-05",
+        "language": "en",
+        "query": "How are coauthors listed in the index?",
+        "gold": {
+          "path": "docs/production.md",
+          "kind": "section",
+          "start": 243,
+          "end": 320,
+          "text": "# Index entries\nList a joint article under the surname of every contributor.\n"
+        }
+      },
+      {
+        "id": "E02-06",
+        "language": "en",
+        "query": "Will an online correction overwrite the published document?",
+        "gold": {
+          "path": "docs/production.md",
+          "kind": "section",
+          "start": 391,
+          "end": 491,
+          "text": "# Online corrections\nAttach an erratum to the published article without replacing the original file."
+        }
+      },
+      {
+        "id": "E02-07",
+        "language": "en",
+        "query": "request a peer report",
+        "gold": {
+          "path": "src/manuscript.ts",
+          "kind": "declaration",
+          "start": 101,
+          "end": 118,
+          "text": "requestPeerReport()"
+        }
+      },
+      {
+        "id": "E02-08",
+        "language": "en",
+        "query": "accept the updated manuscript",
+        "gold": {
+          "path": "src/manuscript.ts",
+          "kind": "declaration",
+          "start": 178,
+          "end": 201,
+          "text": "acceptRevisedManuscript()"
+        }
+      },
+      {
+        "id": "E02-09",
+        "language": "en",
+        "query": "add credit for an image",
+        "gold": {
+          "path": "src/manuscript.ts",
+          "kind": "declaration",
+          "start": 299,
+          "end": 313,
+          "text": "addImageCredit()"
+        }
+      },
+      {
+        "id": "E02-10",
+        "language": "en",
+        "query": "deliver page proofs",
+        "gold": {
+          "path": "src/edition.ts",
+          "kind": "declaration",
+          "start": 16,
+          "end": 30,
+          "text": "sendPageProofs()"
+        }
+      },
+      {
+        "id": "E02-11",
+        "language": "en",
+        "query": "mark proof corrections",
+        "gold": {
+          "path": "src/edition.ts",
+          "kind": "declaration",
+          "start": 52,
+          "end": 72,
+          "text": "markProofCorrections()"
+        }
+      },
+      {
+        "id": "E02-12",
+        "language": "en",
+        "query": "count the pages in print",
+        "gold": {
+          "path": "src/edition.ts",
+          "kind": "declaration",
+          "start": 172,
+          "end": 187,
+          "text": "countPrintPages()"
+        }
+      }
+    ]
+  },
+  {
+    "id": "E03",
+    "family": "logistics",
+    "language": "en",
+    "files": {
+      "docs/warehouse.md": "# Inbound pallets\nScan the pallet label before cutting the wrapping film.\n# Damaged pallets\nMove damaged pallets to the yellow inspection lane.\n# Bin assignment\nStore heavy cartons on the bottom shelf of the assigned bin.\n# Picking list\nSort the list by aisle number to reduce walking distance.\n# Carton labels\nAffix the carton label to the short side facing the aisle.\n# Stock discrepancy\nCount the bin again with a second operator before adjusting stock.",
+      "docs/dispatch.md": "# Vehicle assignment\nAllocate a refrigerated van to any route carrying chilled parcels.\n# Loading order\nLoad the final delivery first so the first stop remains accessible.\n# Departure scan\nScan the seal at the exit barrier before leaving the depot.\n# Delivery proof\nCapture a signature on the handheld terminal when the parcel changes hands.\n# Failed delivery\nBring unclaimed parcels back to the depot at the end of the shift.\n# Return receipt\nPrint a return receipt only after the depot clerk checks the seal.",
+      "src/stock.ts": "export function scanPalletLabel() {}\nexport function inspectDamagedPallet() {}\nexport function assignCartonBin() {}\nexport function sortPickingList() {}\nexport function printCartonLabel() {}\nexport function scanCartonLabel() {}\nexport function countBinStock() {}\nexport function adjustBinStock() {}",
+      "src/route.ts": "export function assignDeliveryVehicle() {}\nexport function reverseLoadingOrder() {}\nexport function scanDepartureSeal() {}\nexport function captureDeliverySignature() {}\nexport function returnUnclaimedParcel() {}\nexport function printReturnReceipt() {}"
+    },
+    "cases": [
+      {
+        "id": "E03-01",
+        "language": "en",
+        "query": "Where do I put a pallet that arrived damaged?",
+        "gold": {
+          "path": "docs/warehouse.md",
+          "kind": "section",
+          "start": 74,
+          "end": 144,
+          "text": "# Damaged pallets\nMove damaged pallets to the yellow inspection lane.\n"
+        }
+      },
+      {
+        "id": "E03-02",
+        "language": "en",
+        "query": "Which shelf should hold the heaviest cartons?",
+        "gold": {
+          "path": "docs/warehouse.md",
+          "kind": "section",
+          "start": 144,
+          "end": 222,
+          "text": "# Bin assignment\nStore heavy cartons on the bottom shelf of the assigned bin.\n"
+        }
+      },
+      {
+        "id": "E03-03",
+        "language": "en",
+        "query": "Who has to help with the recount when stock is missing?",
+        "gold": {
+          "path": "docs/warehouse.md",
+          "kind": "section",
+          "start": 370,
+          "end": 456,
+          "text": "# Stock discrepancy\nCount the bin again with a second operator before adjusting stock."
+        }
+      },
+      {
+        "id": "E03-04",
+        "language": "en",
+        "query": "Which vehicle do chilled parcels need?",
+        "gold": {
+          "path": "docs/dispatch.md",
+          "kind": "section",
+          "start": 0,
+          "end": 88,
+          "text": "# Vehicle assignment\nAllocate a refrigerated van to any route carrying chilled parcels.\n"
+        }
+      },
+      {
+        "id": "E03-05",
+        "language": "en",
+        "query": "What gets loaded onto the truck first?",
+        "gold": {
+          "path": "docs/dispatch.md",
+          "kind": "section",
+          "start": 88,
+          "end": 172,
+          "text": "# Loading order\nLoad the final delivery first so the first stop remains accessible.\n"
+        }
+      },
+      {
+        "id": "E03-06",
+        "language": "en",
+        "query": "When do undelivered packages go back to the depot?",
+        "gold": {
+          "path": "docs/dispatch.md",
+          "kind": "section",
+          "start": 342,
+          "end": 427,
+          "text": "# Failed delivery\nBring unclaimed parcels back to the depot at the end of the shift.\n"
+        }
+      },
+      {
+        "id": "E03-07",
+        "language": "en",
+        "query": "scan a pallet label",
+        "gold": {
+          "path": "src/stock.ts",
+          "kind": "declaration",
+          "start": 16,
+          "end": 31,
+          "text": "scanPalletLabel()"
+        }
+      },
+      {
+        "id": "E03-08",
+        "language": "en",
+        "query": "sort the picking list",
+        "gold": {
+          "path": "src/stock.ts",
+          "kind": "declaration",
+          "start": 132,
+          "end": 147,
+          "text": "sortPickingList()"
+        }
+      },
+      {
+        "id": "E03-09",
+        "language": "en",
+        "query": "update the stock in a bin",
+        "gold": {
+          "path": "src/stock.ts",
+          "kind": "declaration",
+          "start": 279,
+          "end": 293,
+          "text": "adjustBinStock()"
+        }
+      },
+      {
+        "id": "E03-10",
+        "language": "en",
+        "query": "assign a vehicle for delivery",
+        "gold": {
+          "path": "src/route.ts",
+          "kind": "declaration",
+          "start": 16,
+          "end": 37,
+          "text": "assignDeliveryVehicle()"
+        }
+      },
+      {
+        "id": "E03-11",
+        "language": "en",
+        "query": "record the recipient signature",
+        "gold": {
+          "path": "src/route.ts",
+          "kind": "declaration",
+          "start": 139,
+          "end": 163,
+          "text": "captureDeliverySignature()"
+        }
+      },
+      {
+        "id": "E03-12",
+        "language": "en",
+        "query": "print a return receipt",
+        "gold": {
+          "path": "src/route.ts",
+          "kind": "declaration",
+          "start": 228,
+          "end": 246,
+          "text": "printReturnReceipt()"
+        }
+      }
+    ]
+  }
+]
