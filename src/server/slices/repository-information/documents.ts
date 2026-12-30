@@ -29,9 +29,10 @@ const markdown = structuralMarkdown().data('fromMarkdownExtensions', [{
 }]);
 type DocumentTree = ReturnType<typeof markdown.parse>;
 
-// Flattened formatting can contribute to the heading slug, but only literal labels have exact source offsets.
-function imageLabel(alt: string | null | undefined) {
-  return alt && !/[<>]|[^\s@]@[^\s@]+\.|:\/\/|www\./iu.test(alt) ? alt : '';
+// The parser rejected HTML and autolinks. Only trust angle brackets that survive literally, not flattened markup.
+function imageLabel(alt: string | null | undefined, literal: boolean) {
+  if (!alt || (!literal && /[<>]/u.test(alt))) return '';
+  return /[^\s@]@[^\s@]+\.|:\/\/|www\./iu.test(alt) ? '' : alt;
 }
 
 function mask(tree: DocumentTree, input: string, bytes: Buffer, at: (offset: number) => number, structural: boolean) {
@@ -50,8 +51,8 @@ function mask(tree: DocumentTree, input: string, bytes: Buffer, at: (offset: num
         if (node.alt) bytes.write(node.alt, from, to - from);
         return;
       }
-      node.alt = imageLabel(node.alt);
       const literal = input.startsWith(`![${node.alt}]`, start.offset);
+      node.alt = imageLabel(node.alt, literal);
       bytes.fill(32, from, from + 2);
       bytes.fill(32, from + 2 + (literal ? Buffer.byteLength(node.alt) : 0), to);
     } else if (node.type === 'link' || node.type === 'linkReference') {

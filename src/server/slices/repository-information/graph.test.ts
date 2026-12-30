@@ -92,6 +92,17 @@ it('resolves repeated GFM slugs, encoded paths and used definitions, not ambiguo
   expect(coverage).toEqual({ resolved: 2, missing: 0, ambiguous: 1, unsupported: 0 });
 });
 
+it('does not redirect a plain fragment to a heading with a comparison in its image label', async () => {
+  const { files, entries } = await graph({
+    'doc.md': '[Plain](guide.md#chart) [Comparison](guide.md#chart-x--y)',
+    'guide.md': '# Chart ![x < y](chart.svg)\n# Chart',
+  });
+  const [comparison, plain] = files[1]!.records;
+  expect(entries[0]!.edges.slice(1)).toMatchObject([
+    { state: 'resolved', target: plain!.id }, { state: 'resolved', target: comparison!.id },
+  ]);
+});
+
 it('recognizes exact relative module paths without inferring a binding, bare package or body call', async () => {
   const text = '// 🚀\r\nimport { Run } from "./one/run.js"; import "two"; export function Start() { Run(); }';
   const { entries } = await graph({ 'entry.ts': text, 'one/run.js': 'export function Run() {}',

@@ -58,10 +58,18 @@ it('measures and returns only the masked passage, never metadata or Markdown des
 
 it('keeps nested autolinks and HTML out of image labels used as evidence', () => {
   const text = '# Guide ![<https://hidden.example>](a) ![<i id="hidden">alt</i>](b) ![https://hidden.example](c) ' +
-    '![<hidden@example.org>](d) ![**<urn:hidden>**](e) ![hidden@example.org](f)';
+    '![<hidden@example.org>](d) ![**<urn:hidden>**](e) ![hidden@example.org](f) ' +
+    '![&lt;img src="hidden"&gt;](g) ![`<urn:hidden>`](h) ![<b title="hidden">alt</b>][ref]\n\n[ref]: hidden.svg';
   const doc = extract('guide.md', text);
   expect(doc.passages.join('')).not.toContain('hidden');
   expect(JSON.stringify(doc.records)).not.toContain('hidden');
+});
+
+it('retains literal comparisons in visible image text and section titles', () => {
+  const text = '# Chart ![x < y](chart.svg)\n# Trend ![水 > 2][ref]\n\n[ref]: trend.svg';
+  const { records, passages } = extract('guide.md', text);
+  expect(records.map(record => record.title)).toEqual(['Chart x < y', 'Trend 水 > 2']);
+  expect(passages.join('').replace(/\s+/gu, ' ').trim()).toBe('# Chart x < y # Trend 水 > 2');
 });
 
 it('keeps visible image labels in heading identities without redirecting a later anchor', () => {

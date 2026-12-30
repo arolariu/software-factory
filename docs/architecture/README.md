@@ -415,8 +415,9 @@ and cancellation requests can run even when all reads resolve from memory.
 One remark parse supplies headings, links and positions for masking Markdown
 destinations, reference definitions, HTML and autolinks before extracting
 terms, measuring model tokens or encoding passages. Only plain image labels
-that match the original bytes are retained; flattened labels can hide HTML
-or autolinks.
+that match the original bytes enter passages. Literal comparisons such as
+`x < y` also count toward heading anchors. The parser rejects HTML and
+autolinks before flattening image labels for headings.
 YAML and TOML front matter are not evidence. Adding eligible paths can require
 re-reading unchanged documents and modules: omitted links have no stored target.
 The factory recomputes the profile and graph from approved facts on every build.
