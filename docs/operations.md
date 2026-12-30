@@ -395,14 +395,31 @@ comes back even after **Later**. An open page asks the server again every hour.
   - **A known limit:** once the installer has started, the app can't undo it. If it fails partway,
     install the release by hand over the app. Your data and the vault key are outside the app's
     folder, and the installer doesn't touch them.
-- **Web checkout.** **Show command** reveals the steps. Stop the server, run
-  `bash scripts/update.sh v0.4.0` in the checkout, and start the server. The
+- **Web checkout.** **Show command** reveals the steps. Stop the server.
+  For the **first upgrade from a release without the encoder**, the old script
+  builds the new release in a clean worktree. It cannot see a model in your
+  checkout. In a separate checkout of the target release,
+  [prepare and verify its model](../CONTRIBUTING.md#work-locally) or obtain
+  the already prepared `granite` directory offline. Keep it outside the old
+  checkout. In the old checkout, give the update command its absolute path:
+
+  ```bash
+  SF_BUILD_MODEL_DIR="/path/to/prepared/.models/granite" bash scripts/update.sh v0.4.0
+  ```
+
+  On Windows use a drive-qualified path such as `C:/models/granite` in Git Bash.
+  The build verifies the exact files against the target release's pins. It
+  never downloads the model. The usual Git and npm access is still required.
+  For **later upgrades**, run `bash scripts/update.sh v0.4.0` with the new tag.
+  The script uses `.models/granite` or, only when absent, the installed
+  `dist/server/models/granite`. If the pins change or files are damaged,
+  supply the new verified directory explicitly as above.
+
+  Restart the server after the update. The
   [script](../scripts/update.sh) refuses local changes, a tag that isn't on `origin` and a tag
   that isn't ahead of the checkout. It fast-forwards a branch to the tag, so `git pull` still works,
   and detaches at the tag on a detached checkout. It installs and builds the release in a folder
-  next to the checkout, where it verifies a copy of `.models/granite` against the new pins.
-  [Prepare the release's approved files](../CONTRIBUTING.md#work-locally) first if they're
-  missing or the pins changed. Only after the checks does it swap `node_modules` and `dist` and move the
+  next to the checkout. Only after the checks does it swap `node_modules` and `dist` and move the
   branch. If anything fails, it puts the old ones back and says which step failed. If the
   checkout already is at the tag, it says so and changes nothing. It never touches `data/`. The server
   [upgrades its data](#upgrade-or-roll-back) at the next start, after a backup. Installations that

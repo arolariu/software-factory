@@ -54,7 +54,11 @@ and a second argument naming a JSON record with `model`, `revision` and `license
 The provisioner checks the pins and Apache-2.0 text before publishing the directory.
 Run `npm run model:prepare` without arguments to verify it offline. If verification
 fails, move the damaged directory aside before provisioning again. Never commit it.
-`npm run build` verifies the local inputs without fetching the model. The
+`npm run build` verifies the local inputs without fetching the model. For a
+[first web upgrade](docs/operations.md#update-the-app), set `SF_BUILD_MODEL_DIR`
+to an absolute path to a prepared `granite` directory for that build only.
+The build verifies it and imports it when the cache is absent. Plain
+`npm run model:prepare` and the running server ignore this variable. The
 [staging step](scripts/stage-model.mjs) checks both copies, puts the seven
 verified files in `dist/server/models/granite` and writes attribution and
 the ONNX Runtime license to `dist/server/models/NOTICE.txt`. Keep these together.

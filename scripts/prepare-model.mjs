@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import {
   assets, manifest, modelDirectory, readVerified, verifyBytes, verifyModelAssets,
 } from '../src/server/slices/repository-information/model-assets.ts';
@@ -72,10 +72,22 @@ async function prepare(args) {
   }
 }
 
+// Pre-model web updaters run only npm ci and npm run build in a clean worktree.
+async function prepareBuild() {
+  const source = process.env.SF_BUILD_MODEL_DIR;
+  if (source === undefined) return verifyModelAssets(modelDirectory);
+  if (!isAbsolute(source)) throw new Error('Expected an absolute model directory');
+  if (existsSync(modelDirectory)) await verifyModelAssets(source);
+  return prepare(['--from', source]);
+}
+
 try {
-  await prepare(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === '--build') await prepareBuild();
+  else await prepare(args);
 } catch {
   console.error('Missing or invalid .models/granite. Check the pinned assets and license. ' +
+    'For a first web upgrade, set SF_BUILD_MODEL_DIR to the absolute path of a prepared granite directory. ' +
     'Provision a clean directory with --from DIR [METADATA] or explicitly authorize --fetch.');
   process.exitCode = 1;
 }
