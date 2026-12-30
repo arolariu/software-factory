@@ -1,5 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson } from '../../core/security/digest.js';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
 import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
@@ -189,6 +190,8 @@ it('checks pending publications, private consent and trusted tree digest even wi
   deps.db.prepare(`INSERT INTO repository_information_operations
     (connection_id,generation,request_id,fingerprint,repository_key,source_commit,digest,marker,author_hash,state,adopted)
     VALUES (?,1,'busy','busy',?,?,'','busy','busy','staging',0)`).run(id, receipt.repositoryKey, state.source);
+  await expect(current()).rejects.toThrow('BUILDING');
+  expect(leased.signal.aborted).toBe(true);
   await expect(leased.verify()).rejects.toThrow('BUILDING');
   const pending = store.pending(receipt.repositoryKey)!;
   store.dispatch(pending.sequence, receipt.digest);
@@ -323,6 +326,80 @@ it('keeps sibling leases reusable on caller cancellation and temporary capacity 
   await sibling.verify();
   using warm = await current();
   expect(warm.snapshot).toBe(sibling.snapshot);
+});
+
+it('keeps an independent borrower live when another observation times out or is rate limited', async () => {
+  const { current, index, access, state } = await fixture();
+  await index();
+  using borrower = await current();
+  const head = vi.spyOn(access.git, 'head');
+  for (const error of [new DOMException('Timeout', 'TimeoutError'), new Error('offline'), new ApiFailure('RATE_LIMITED')]) {
+    head.mockRejectedValueOnce(error);
+    await expect(current()).rejects.toBe(error);
+    expect(borrower.signal.aborted).toBe(false);
+    await borrower.verify();
+    using warm = await current();
+    expect(warm.snapshot).toBe(borrower.snapshot);
+    head.mockRejectedValueOnce(error);
+    await expect(warm.verify()).rejects.toBe(error);
+    await borrower.verify();
+  }
+  state.allowed = false;
+  await expect(current()).rejects.toThrow('ACCESS_DENIED');
+  state.allowed = true;
+  await expect(borrower.verify()).rejects.toThrow('ACCESS_DENIED');
+  using restored = await current();
+  head.mockRejectedValueOnce(new ApiFailure('ACCESS_UNVERIFIED'));
+  await expect(current()).rejects.toThrow('ACCESS_UNVERIFIED');
+  await expect(restored.verify()).rejects.toThrow('ACCESS_UNVERIFIED');
+});
+
+it('retires known evidence when another admission detects a stale pin or untrusted head', async () => {
+  const { current, index, state } = await fixture();
+  await index();
+  const { source, head } = state;
+  using first = await current();
+  state.source = 'c'.repeat(40);
+  await expect(current()).rejects.toThrow('STALE');
+  state.source = source;
+  await expect(first.verify()).rejects.toThrow('STALE');
+  const second = await current();
+  expect(second.snapshot).not.toBe(first.snapshot);
+  second[Symbol.dispose]();
+  state.head = null;
+  await expect(current()).rejects.toThrow('UNVERIFIED');
+  state.head = head;
+  using fresh = await current();
+  expect(fresh.snapshot).not.toBe(second.snapshot);
+});
+
+it('spares evidence admitted while an older observation was waiting for the head', async () => {
+  const { current, index, state, access } = await fixture();
+  await index();
+  using old = await current();
+  const { head } = state;
+  const pending = Promise.withResolvers<string | null>();
+  vi.spyOn(access.git, 'head').mockReturnValueOnce(pending.promise);
+  const delayed = current();
+  await setImmediate();
+  state.source = 'd'.repeat(40);
+  await index();
+  using latest = await current();
+  pending.resolve(head);
+  await expect(delayed).rejects.toThrow('UNVERIFIED');
+  expect(old.signal.aborted).toBe(true);
+  await latest.verify();
+});
+
+it('retires the former model when another admission observes an incompatible descriptor', async () => {
+  const { current, index, deps } = await fixture();
+  await index();
+  using lease = await current();
+  const embedding = deps.embedding;
+  deps.embedding = syntheticEmbedding(syntheticEncoder(128));
+  await expect(current()).rejects.toThrow('INCOMPATIBLE');
+  deps.embedding = embedding;
+  await expect(lease.verify()).rejects.toThrow('INCOMPATIBLE');
 });
 
 it('lets an independent waiter hydrate after the first cold caller cancels', async () => {
@@ -517,12 +594,13 @@ it('uses the verified GitHub default ref and remote information head on every ve
   await index();
   let remote = state.head!;
   let branch = 'trunk';
+  let repositoryId = 42;
   const git = githubPublication({
     ref: async () => ({ sha: remote, etag: null }),
     request: async () => ({ sha: remote, parents: [], author: { name: 'Fixture' }, message: '' }),
     createCommitOnBranch: async () => { throw new Error('Unexpected write'); },
   }, { readTree: async () => state.tree, publish: async () => { throw new Error('Unexpected write'); } });
-  const reader = githubSource('42', async path => path === '' ? { id: 42, default_branch: branch }
+  const reader = githubSource('42', async path => path === '' ? { id: repositoryId, default_branch: branch }
     : { ref: `refs/heads/${branch}`, object: { type: 'commit', sha: state.source } });
   deps.access = async () => ({ ...access, git, reader, host: 'github.com', writable: false });
   using first = await current();
@@ -533,6 +611,12 @@ it('uses the verified GitHub default ref and remote information head on every ve
   using second = await current();
   branch = 'nouveau';
   await expect(second.verify()).rejects.toThrow('STALE');
+  branch = 'trunk';
+  using restored = await current();
+  repositoryId = 43;
+  await expect(current()).rejects.toThrow('Repository binding changed');
+  repositoryId = 42;
+  expect(restored.signal.aborted).toBe(true);
 });
 
 it('checks Classic Git committed tips and the live generation without a GitHub grant', async () => {

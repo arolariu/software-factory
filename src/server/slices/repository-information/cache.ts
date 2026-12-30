@@ -95,6 +95,9 @@ function pool() {
     };
   }
   return {
+    keys(id: string) {
+      return [...available].filter(([, entry]) => entry.id === id).map(([key]) => key);
+    },
     clear(id?: string, cacheKey?: string) {
       for (const [key, entry] of available) {
         if ((!id || entry.id === id) && (!cacheKey || key === cacheKey)) retire(key, entry);
@@ -166,5 +169,5 @@ export function snapshotCache() {
       } else busy = false;
     }
   }
-  return { get, clear: cache.clear };
+  return { get, clear: cache.clear, keys: cache.keys };
 }

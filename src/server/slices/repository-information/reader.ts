@@ -11,6 +11,21 @@ type Context = Awaited<ReturnType<typeof observe>>;
 type Store = ReturnType<typeof informationStore>;
 type ActiveRead = { id: string; controller: AbortController; cacheKey?: string };
 
+function denied(error: unknown) {
+  return failure(error) === 'ACCESS_DENIED' || (error instanceof ApiFailure &&
+    ['AUTH_REQUIRED', 'GRANT_REAUTH_REQUIRED', 'NOT_FOUND'].includes(error.code));
+}
+
+function rejectedSnapshot(error: Error) {
+  if (error instanceof ApiFailure) {
+    return ['ACCESS_UNVERIFIED', 'LOCAL_GIT_CHANGED', 'LOCAL_GIT_DRIFT', 'LOCAL_GIT_UNSAFE'].includes(error.code);
+  }
+  return [
+    'STALE', 'BUILDING', 'NOT_INDEXED', 'UNVERIFIED', 'HEAD_CHANGED', 'SOURCE_CHANGED', 'FOREIGN_BRANCH',
+    'INCOMPATIBLE', 'MODEL_UNAVAILABLE', 'Repository binding changed', 'Invalid source ref', 'Source ref changed',
+  ].includes(error.message);
+}
+
 function admission(deps: InformationDeps, store: Store, ctx: Context) {
   requireBinding(deps, ctx);
   const pending = store.pending(ctx.key);
@@ -62,7 +77,17 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
   function clear(id?: string) {
     invalidate(id, undefined, id ? new ApiFailure('ACCESS_DENIED') : undefined);
   }
+  function knownKeys(id: string) {
+    const keys = new Set(cache.keys(id));
+    for (const read of active) {
+      if (read.id === id && read.cacheKey) keys.add(read.cacheKey);
+    }
+    return keys;
+  }
   async function current(owner: Requester, id: string, signal: AbortSignal) {
+    // A rejected admission can disprove existing evidence, not a newer read
+    // that obtained its own binding while this observation was in flight.
+    const previous = knownKeys(id);
     const request: ActiveRead = { id, controller: new AbortController() };
     active.add(request);
     signal = AbortSignal.any([signal, request.controller.signal]);
@@ -72,12 +97,17 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       borrowed?.[Symbol.dispose]();
       borrowed = undefined;
     }
-    function failed(error: unknown): never {
+    function failed(error: unknown, priorKeys?: ReadonlySet<string>): never {
       if (!signal.aborted) {
         request.controller.abort(error);
-        const reason = failure(error);
-        if (error instanceof ApiFailure || reason === 'ACCESS_DENIED') clear(id);
-        else if (reason !== 'CACHE_UNAVAILABLE') invalidate(id, request.cacheKey, error);
+        if (denied(error)) clear(id);
+        else if (error instanceof Error && rejectedSnapshot(error)) {
+          if (request.cacheKey) invalidate(id, request.cacheKey, error);
+          // An incompatible descriptor gives the failed hydration a different key.
+          if (priorKeys && (!request.cacheKey || error.message === 'INCOMPATIBLE')) {
+            for (const key of priorKeys) invalidate(id, key, error);
+          }
+        }
       }
       throw error;
     }
@@ -100,7 +130,7 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       };
     } catch (error) {
       release();
-      return failed(error);
+      return failed(error, previous);
     }
   }
   return { current, clear, stop: () => clear() };
