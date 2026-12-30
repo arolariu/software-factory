@@ -15,6 +15,22 @@ function captured(work: () => void): unknown {
 }
 
 describe('schema', () => {
+  it('preserves published v62 information heads without inventing local consent', () => {
+    const db = openV56TestDb();
+    migrate(db, migrations.filter(step => step.version <= 62));
+    db.exec(`INSERT INTO repository_information_operations
+      (connection_id,generation,request_id,fingerprint,repository_key,source_commit,digest,marker,author_hash,state,head,adopted)
+      SELECT id,generation,'first','fingerprint','key','source','digest','marker','author','confirmed','verified',0
+      FROM current_connections LIMIT 1`);
+    migrate(db);
+    expect(db.prepare('SELECT * FROM repository_information_operations').get())
+      .toMatchObject({ state: 'confirmed', head: 'verified', scope_digest: null });
+    expect(db.prepare('SELECT group_digest FROM repository_information_scope').all()).toEqual([]);
+    expect(describeSchema(db)).toEqual(expectedSchema());
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+    db.close();
+  });
+
   it('gives a new and an upgraded database the same schema', () => {
     const created = new SQLiteDatabase(':memory:');
     migrate(created);

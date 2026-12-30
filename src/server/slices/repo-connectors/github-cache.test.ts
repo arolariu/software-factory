@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +8,9 @@ import { createGitHubCache } from './github-cache.js';
 import { decodeBatch, listTree, readBatch, readInformation } from './github-objects.js';
 import { checkCache, checkSpace, openCache, receivePack } from './github-storage.js';
 import { githubPublication } from '../repository-information/github-publication.js';
+import { githubSource } from '../repository-information/github-source.js';
+
+vi.setConfig({ testTimeout: 300_000 });
 
 vi.mock('node:fs/promises', async original => {
   const fs = await original<typeof import('node:fs/promises')>();
@@ -46,13 +49,42 @@ it('rejects out-of-bounds batch selections and malformed or trailing bytes', asy
   const signal = new AbortController().signal;
   const entry = { blob, size: 1 };
   expect(await readBatch('', [], signal)).toEqual([]);
-  for (const item of [{ blob: '--help', size: 0 }, { blob, size: NaN }, { blob, size: -1 }, { blob, size: 70 * 1024 ** 2 }]) {
+  for (const item of [{ blob: '--help', size: 0 }, { blob, size: NaN }, { blob, size: -1 }]) {
     await expect(readBatch('', [item], signal)).rejects.toThrow('LIMIT_EXCEEDED');
   }
-  await expect(readBatch('', Array(5001).fill(entry), signal)).rejects.toThrow('LIMIT_EXCEEDED');
+  await expect(readBatch('absent', [{ blob, size: 67_108_864 }, entry], signal)).rejects.toMatchObject({
+    message: 'LIMIT_EXCEEDED', limit: { resource: 'Source files', unit: 'bytes', actual: 67_108_865, maximum: 67_108_864 },
+  });
+  await expect(readBatch('', Array(5001).fill(entry), signal)).rejects.toMatchObject({
+    message: 'LIMIT_EXCEEDED', limit: { resource: 'Source files', unit: 'items', actual: 5001, maximum: 5000 },
+  });
   await expect(listTree('', 'HEAD', signal)).rejects.toThrow('Invalid object');
   expect(() => decodeBatch(Buffer.from('wrong\n'), [entry])).toThrow('Invalid Git batch');
   expect(() => decodeBatch(Buffer.from(`${blob} blob 1\nx\ntrailing`), [entry])).toThrow('Unexpected Git data');
+});
+
+it('accepts 100,000 long paths and counts all additional entries even when they are not regular files', async () => {
+  const { owner, cache, git, root } = fixture();
+  const signal = new AbortController().signal;
+  const objects = cache.bind(owner, 'id', 1);
+  const tree = (input: string) => execFileSync('git', ['mktree'], { cwd: root, input, encoding: 'utf8' }).trim();
+  const blob = git('rev-parse', 'HEAD:README.md');
+  const leaf = tree(Array.from({ length: 1000 }, (_, i) => `100644 blob ${blob}\tfile-${i}.txt\n`).join(''));
+  const prefix = 'd'.repeat(140);
+  const paths = Array.from({ length: 100 }, (_, i) => `040000 tree ${leaf}\t${prefix}-${i}\n`).join('');
+  function publish(input: string) {
+    const commit = git('commit-tree', tree(input), '-p', 'HEAD', '-m', 'long paths');
+    git('update-ref', 'refs/heads/main', commit);
+    return commit;
+  }
+  const files = await objects.list(publish(paths), signal);
+  expect(files).toHaveLength(100_000);
+  expect(files[0]).toEqual({ blob, path: `${prefix}-0/file-0.txt`, size: 6 });
+  const over = publish(`${paths}120000 blob ${blob}\tlink\n120000 blob ${blob}\tother\n`);
+  await expect(objects.list(over, signal)).rejects.toMatchObject({
+    message: 'LIMIT_EXCEEDED', limit: { resource: 'Source entries', unit: 'items', actual: 100_002, maximum: 100_000 },
+  });
+  expect(cache.status(owner, 'id').state).toBe('ready');
 });
 
 it('never sends a GitHub credential over local transport, including on publication', async () => {
@@ -72,7 +104,20 @@ it('never sends a GitHub credential over local transport, including on publicati
     await cache.retire('id');
     await cache.retire('id');
   } finally { await cache.close(); }
-}, 30_000);
+});
+
+it('does not expose preloaded bytes after grant revocation or cancellation', async () => {
+  const { owner, cache, git, revoke } = fixture();
+  const objects = cache.bind(owner, 'id', 1);
+  const reader = githubSource('12', async () => { throw new Error('Unexpected REST read'); }, objects);
+  const pin = { repositoryId: '12', ref: 'refs/heads/main', commit: git('rev-parse', 'HEAD') };
+  const signal = new AbortController().signal;
+  const files = await reader.list(pin, signal);
+  await reader.preload!(files, signal);
+  await expect(reader.read(pin, files[0]!, AbortSignal.abort())).rejects.toThrow();
+  revoke();
+  await expect(reader.read(pin, files[0]!, signal)).rejects.toThrow('ACCESS_DENIED');
+});
 
 it('cancels a transfer when available space drops while receiving a pack', async () => {
   const { cache, owner, dir, local } = fixture();
@@ -106,7 +151,7 @@ it('reads reachable history but refuses unrelated commits and a reserved default
   await expect(objects.list('0'.repeat(40), signal)).rejects.toThrow('LOCAL_GIT_UNAVAILABLE');
   git('switch', '-q', 'software-factory-information');
   await expect(cache.prepare(owner, 'id')).rejects.toThrow('SOURCE_CHANGED');
-}, 45_000);
+});
 
 it('stops a retiring binding while live verification is in flight', async () => {
   const { dir, owner, binding } = fixture();
@@ -165,7 +210,7 @@ it('retires an old principal and never seeds or reads a stale generation or an u
   expect(readdirSync(dir)).toHaveLength(1);
   await cache.sweep(owner, []);
   expect(readdirSync(dir)).toEqual([]);
-}, 30_000);
+});
 
 it('does not retain a missing copy as ready and rejects an alternate object store', async () => {
   const { cache, owner, local, root } = fixture();
@@ -176,7 +221,7 @@ it('does not retain a missing copy as ready and rejects an alternate object stor
   await cache.prepare(owner, 'id');
   rmSync(local(), { recursive: true });
   expect(cache.status(owner, 'id').state).toBe('idle');
-}, 30_000);
+});
 
 it('evicts disposable copies under disk pressure and reports insufficient free space', async () => {
   const { cache, owner, dir, local } = fixture();
@@ -193,7 +238,7 @@ it('evicts disposable copies under disk pressure and reports insufficient free s
     expect(cache.status(owner, 'id')).toMatchObject({ state: 'failed', problem: 'CACHE_FULL' });
     expect(readdirSync(dir)).toEqual([]);
   } finally { probe.mockReset(); }
-}, 30_000);
+});
 
 it('checks free space before staging and discards rejected packs instead of accumulating unreachable data', async () => {
   const { cache, owner, local, git, dir } = fixture();
@@ -212,7 +257,7 @@ it('checks free space before staging and discards rejected packs instead of accu
   expect(git('branch', '--list', 'software-factory-information')).toBe('');
   await expect(objects.publish({ ...candidate, dispatch() { throw new Error('cancel'); } })).rejects.toThrow('cancel');
   expect(git('--git-dir', local(), 'count-objects', '-v')).toBe(before);
-}, 30_000);
+});
 
 it('rejects a renamed source at the same commit before dispatch, and rejects untrusted pack inputs', async () => {
   const { cache, owner, git } = fixture();
@@ -223,11 +268,16 @@ it('rejects a renamed source at the same commit before dispatch, and rejects unt
   await expect(objects.publish({ ...candidate, author: 'wrong\nname' })).rejects.toThrow('Invalid commit');
   await expect(objects.publish({ ...candidate, files: new Map([['other', '']]) })).rejects.toThrow('Invalid index path');
   await expect(objects.publish({ ...candidate, files: new Map([['schema.json', 'x'.repeat(4194305)]]) })).rejects.toThrow('LIMIT_EXCEEDED');
+  const large = new Map(Array.from({ length: 16 }, (_, i) => [`records/${String(i).padStart(4, '0')}.json`, 'x'.repeat(4194304)]));
+  large.set('manifest.json', 'x');
+  await expect(objects.publish({ ...candidate, files: large })).rejects.toMatchObject({
+    limit: { resource: 'Index', actual: 67_108_865, maximum: 67_108_864, unit: 'bytes' },
+  });
   git('branch', '-m', 'trunk');
   const dispatch = vi.fn();
   await expect(objects.publish({ ...candidate, dispatch })).rejects.toThrow('SOURCE_CHANGED');
   expect(dispatch).not.toHaveBeenCalled();
-}, 30_000);
+});
 
 it('honors an exact head lease if the remote changes between dispatch and push', async () => {
   const { cache, owner, git } = fixture();
@@ -240,7 +290,7 @@ it('honors an exact head lease if the remote changes between dispatch and push',
   await expect(objects.publish({ ...candidate, parent: source, dispatch() { git('branch', '-D', branch); } }))
     .rejects.toThrow('PUSH_REFUSED');
   expect(git('branch', '--list', branch)).toBe('');
-}, 30_000);
+});
 it('coalesces preparation, follows the default branch and fetches the optional information ref only', async () => {
   const { git, root, local, cache, owner, checks } = fixture();
   const first = git('rev-parse', 'HEAD');
@@ -265,7 +315,7 @@ it('coalesces preparation, follows the default branch and fetches the optional i
   expect((await objects.batch(files, signal))[0]?.toString()).toBe('second\n');
   await cache.retire('id');
   expect(readdirSync(join(root, 'repositories'))).toEqual([]);
-}, 30_000);
+});
 
 it('rejects cache reuse after config edits or a changed binding', async () => {
   const { cache, local, owner, revoke } = fixture();
@@ -275,7 +325,7 @@ it('rejects cache reuse after config edits or a changed binding', async () => {
   expect(cache.status(owner, 'id').state).toBe('failed');
   revoke();
   expect(() => cache.bind(owner, 'id', 1)).toThrow();
-}, 20_000);
+});
 
 it('rejects a missing bare HEAD instead of discovering an enclosing checkout', async () => {
   const { cache, owner, local, git } = fixture();
@@ -289,11 +339,16 @@ it('rejects a missing bare HEAD instead of discovering an enclosing checkout', a
 it('rebuilds an owned copy whose advertised tip lost its object pack', async () => {
   const { cache, owner, local, git } = fixture();
   await cache.prepare(owner, 'id');
+  const signal = new AbortController().signal;
+  const objects = cache.bind(owner, 'id', 1);
+  const source = git('rev-parse', 'HEAD');
+  const pinned = await objects.list(source, signal);
   const pack = join(local(), 'objects', 'pack');
   for (const name of readdirSync(pack)) rmSync(join(pack, name));
+  await expect(objects.batch(pinned, signal)).rejects.toThrow('CACHE_UNAVAILABLE');
+  expect(cache.status(owner, 'id').state).toBe('failed');
   await cache.prepare(owner, 'id');
-  const files = await cache.bind(owner, 'id', 1).list(git('rev-parse', 'HEAD'), new AbortController().signal);
-  expect(files).toHaveLength(1);
+  expect((await objects.batch(pinned, signal))[0]?.toString()).toBe('first\n');
 });
 
 it('stops preparation on disconnect and rejects forged batch sizes', async () => {
@@ -317,7 +372,7 @@ it('sweeps only retired factory clones after restart', async () => {
   await next.sweep(owner, []);
   expect(readdirSync(dir).sort()).toEqual([foreign, 'other']);
   await next.close();
-}, 20_000);
+});
 
 it('never serves the old information tree after deletion or a failed fetch of its replacement', async () => {
   const { git, cache, owner, local, root } = fixture();
@@ -333,12 +388,13 @@ it('never serves the old information tree after deletion or a failed fetch of it
   await cache.prepare(owner, 'id');
   expect(cache.status(owner, 'id')).toMatchObject({ state: 'ready', information: 'failed' });
   expect(await objects.seed(join(root, 'run'), 'main', root)).toBe(true);
+  await expect(objects.readTree(source)).rejects.toThrow('CACHE_UNAVAILABLE');
   await expect(objects.readTree(head)).rejects.toThrow('HEAD_CHANGED');
   rmSync(lock);
   git('branch', '-D', branch);
   await expect(objects.readTree(head)).rejects.toThrow('HEAD_CHANGED');
   expect(cache.status(owner, 'id').information).toBe('absent');
-}, 30_000);
+});
 
 it('seeds a private source-only clone that survives eviction without alternates', async () => {
   const { cache, owner, git, root } = fixture();
@@ -346,13 +402,17 @@ it('seeds a private source-only clone that survives eviction without alternates'
   const run = join(root, 'run');
   const objects = cache.bind(owner, 'id', 1);
   expect(await objects.seed(run, 'main', root)).toBe(true);
+  const pack = join(run, '.git', 'objects', 'pack');
+  const packs = readdirSync(pack).filter(name => name.endsWith('.pack'));
+  expect(packs.length).toBeGreaterThan(0);
+  for (const name of packs) expect(statSync(join(pack, name)).nlink).toBe(1);
   await cache.retire('id');
   expect(git('-C', run, 'rev-parse', 'origin/main')).toBe(git('rev-parse', 'HEAD'));
   expect(git('-C', run, 'remote', 'get-url', 'origin')).toBe(root);
   expect(git('-C', run, 'branch', '-a')).not.toContain('information');
   expect(readdirSync(join(run, '.git', 'objects', 'info'))).not.toContain('alternates');
   git('-C', run, 'fsck', '--full');
-}, 30_000);
+});
 
 it('publishes a complete 22 MiB root and a guarded update, never replacing a deleted or moved parent', async () => {
   const { cache, owner, git } = fixture();
@@ -377,4 +437,4 @@ it('publishes a complete 22 MiB root and a guarded update, never replacing a del
   expect(git('branch', '--list', branch)).toBe('');
   expect(git('rev-parse', 'HEAD')).toBe(source);
   expect(dispatched).toBe(2);
-}, 60_000);
+});

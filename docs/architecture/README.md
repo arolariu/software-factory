@@ -74,7 +74,8 @@ tells it, and never reads GitHub.
 
 **Server build.** The [TypeScript build](../../tsconfig.build.json) starts from the server,
 the desktop sidecar and the development CLIs. [Build artifacts](../../scripts/build-artifacts.mjs)
-add the database schema and migrations, the bundled agent packages and build metadata. The desktop app
+add the database schema and migrations, the bundled agent packages and build metadata.
+The build also stages the self-contained compiler and [verified encoder](#offline-embedding). The desktop app
 ships the compiled sidecar as [a bundle](../../scripts/bundle-desktop-server.mjs) of a few files.
 Ship the server and portal output together.
 
@@ -363,27 +364,210 @@ before the first layout and route reads. Navigation events use route templates, 
 ### Repository information
 
 The [repository information slice](../../src/server/slices/repository-information/module.ts)
-owns [manual publication](../operations.md#index-a-repository) and server-only
-search and resolution. A bounded process cache holds validated vectors and
-a contentless, in-memory SQLite FTS5 table for an exact binding and pair of
-commits. FTS5 ranks declaration names, paths and sanitized signatures with
-BM25 (weights 4:1:1). A query instruction is added only for search. Documents
-use cosine similarity over normalized BGE CLS vectors. A native CPU session
-encodes at most 16 inputs from one file per batch: changing batch membership
-can change INT8 inference. The resulting vectors stay Float32.
+owns [manual publication](../operations.md#index-a-repository), status and recovery.
+Its owner-only discovery route groups eligible committed entries by exact
+directory and format in UTF-8 byte order. Each page and command checks the
+connection and both revisions. The server keeps at most eight reviews and
+100,000 eligible entries in memory for up to five minutes. Each review has
+its own fingerprint, expiry and paging progress. A separate digest binds
+the owner, connection and generation, repository, source ref and commit,
+information head, policy, ignore files and ordered inventory. Commands
+identify groups by sorted, unique positions already shown in that review.
+No paths or wildcard approvals come from the browser. The review also pins
+the local [scope revision](data-model.md#repository-information). Confirmation
+records the exact choices with the receipt before staging. Only those groups
+start checked on a later review of the same binding, ref and policy.
 
-The [ranker](../../src/server/slices/repository-information/ranking.ts)
-shares slots between independent lists, preferring documents unless a
-declaration name matches exactly. Candidate sections need similarity of
-at least 0.50 with a shared search term, or 0.65 without one. Explicit
-identifiers and likely names must occur in the candidate's terms. These
-heuristics can miss lowercase names and reject useful paraphrases. Neither
-similarity nor a term match proves a claim. No eligible candidates yields
-no match; candidates failing support checks yield below threshold.
-Resolution reads only
-the selected pinned blob, returning a Markdown span or a sanitized declaration.
-Stale, absent, unverified, empty and weak results are not grounded evidence.
+The slice extracts selected Markdown and declarations and enriches that
+evidence with local vectors in a single snapshot. It checks the resulting
+shards and verifies both revisions before publication.
+GitHub pins the exact default branch through the Git ref endpoint, checking
+the ref name and commit object ID without requesting commit patches.
+Selection precedes blob batching, record reuse and link resolution. During
+extraction, the server yields between files after 16 ms of work so progress
+and cancellation requests can run even when all reads resolve from memory.
+One remark parse supplies headings, links and positions for masking Markdown
+destinations, reference definitions, HTML and autolinks before extracting
+terms, measuring model tokens or encoding passages. Only plain image labels
+that match the original bytes are retained; flattened labels can hide HTML
+or autolinks.
+YAML and TOML front matter are not evidence. Adding eligible paths can require
+re-reading unchanged documents and modules: omitted links have no stored target.
+The factory recomputes the profile and graph from approved facts on every build.
+TypeScript calls can depend on intermediate files and C# calls on other overloads.
+A change in selected compiler inputs invalidates that language's bindings. When a
+prior build skipped files, a moved tip can require listing the old pinned tree
+and applying its committed ignore rules to the same selection. Compare inputs
+that yielded no shard too. Stable omissions do not force another parse or
+compiler pass on a document edit. Rebinding re-screens omitted inputs only for
+the affected language. The prior malformed count already includes unchanged
+omissions, even those screened again. A change in ignored or oversized C# siblings
+can invalidate bindings even when the skipped count stays constant.
+The compiler never requests additional blobs.
+Adoption checks the manifest’s selection digest against the confirmed groups
+before reading source content. At an older source commit, the factory applies
+the same group digests to that tree’s eligible files, not the current page
+positions. It requires the same paths, blobs and sizes in both directions,
+including files that yielded no shard. Only then does it rebuild from the
+original source and compare processing versions, counts and shard digests.
+This verification needs no Git write access. After a definite refusal,
+a fresh review can reuse staging only for the same inventory, scope revision,
+selection and author. Losing access, even during status inspection or discovery,
+discards the refused stage. A new scope immediately makes the previous snapshot
+ineligible for reuse, even if publication fails.
 Neither the issue composer nor its drafting sessions depend on this index.
+
+#### Offline embedding
+
+The [local encoder](../../src/server/slices/repository-information/embeddings.ts)
+supplies the passage token budget and encodes masked Markdown spans and
+sanitized declaration signatures. No code bodies or graph facts go into
+the encoder. Changing one file invalidates its entire batch, not the vectors
+for other unchanged files in the same approved selection. Adoption recomputes
+all vectors from approved source. A verified refresh at the same pin and
+scope rechecks access and both revisions without opening the encoder or
+writing to Git. No search or ranking API is exposed.
+
+One lazy CPU session takes a single query or up to 64 passages from one
+file. Both use unprefixed text and at most 512 tokens including special tokens.
+The server uses one tokenizer for synchronous counting and for padding inputs.
+Markdown splits prefer word boundaries and recheck the actual token count.
+An oversized signature fails with its measured token count and limit, never a
+truncated signature. A dedicated
+[inference worker](../../src/server/slices/repository-information/inference-worker.ts)
+runs the blocking native calls so HTTP requests and deadlines can run meanwhile.
+The server sends one batch of at most 16 at a time because dynamic quantization
+depends on batch neighbors. Cancellation or the staging deadline rejects
+queued opens and inference immediately, without starting the cancelled work.
+An active batch finishes, but the server discards its result and sends no
+further batches for that call. Closing drains the queue before disposing of
+the encoder. If the worker exits, the next open starts a fresh session.
+
+The encoder returns 384 finite, L2-normalized float32 values from the
+first token of the attention-masked output. The [asset pins](../../src/server/slices/repository-information/model-assets.ts)
+and recipe identify the vector space, not just its dimensions.
+
+The [stager](../../scripts/stage-model.mjs) verifies the model before and
+after copying it. The seven files including the manifest and Apache-2.0 text
+total 123,576,866 bytes. The model is beside the server, not a browser asset.
+The container and desktop [keep only the host's CPU runtime](../../scripts/prune-inference.mjs)
+and omit the browser distribution and Windows DirectML, DXCompiler and DXIL
+libraries. Before signing or compression, the installed ONNX Runtime binaries
+total 46,218,000 bytes for Linux x64, 29,053,080 for Windows x64 and 89,446,696
+for macOS ARM64. The [native pins](../../src/server/slices/repository-information/native-runtime.ts)
+cover the binding and companion libraries, not just the JavaScript version.
+Packaging and cold opens verify the files; the encoder worker also checks
+which libraries the operating system loaded. The desktop bundle places the
+adapter and worker beside the sidecar. [Build checks](../../scripts/smoke-embedding.mjs)
+run real local inference separately from server startup.
+
+**Why IBM Granite Embedding 97M Multilingual R2?** On two frozen synthetic
+sets of 81 queries each, nine for every English, French and Chinese query/target
+pair, the first-party quint8 graph recovered all targets in the first eight
+places. The English BGE-small control recovered 41 of 81 in each set. We ranked
+21 sections and 13 sanitized declarations by cosine, using one input per call.
+Classic Git and scripted GitHub gave identical ranks; repeats are not extra samples.
+
+| Set | Granite first / top three / top eight | Granite MRR@8 | English control MRR@8 |
+|---|---|---|---|
+| Replay | 74 / 80 / 81 | .9510 | .2887 |
+| Fresh | 72 / 81 / 81 | .9403 | .2848 |
+
+On the fresh set, cross-language MRR rose from .1621 to .9383 and adding
+declarations reduced section MRR by .0093. The five files total 123,564,497
+bytes. Windows x64 measurements including repeats peaked at 557,816 KiB RSS
+and 2,467 ms for a cold process to verify and load. These are not portability,
+mixed-batch or arbitrary repository quality guarantees. The
+[permanent controls](../../src/server/slices/repository-information/embedding-evaluation.test.ts)
+cover all six cross-language directions without shared query terms.
+
+#### Structural index capabilities
+
+The [Tree-sitter queries](../../src/server/slices/repository-information/declarations.ts)
+use the bundled grammars, never builds, project plugins or repository code.
+Records identify declarations by their original identifier byte span, not a body.
+Parameter annotations are kept only when every named node belongs to the
+grammar's supported type syntax. A literal, expression, comment or unknown
+node drops the annotation from both the signature and its lexical terms.
+The table gives representative supported forms, not exhaustive language coverage.
+
+| Format | Records | Outgoing references beyond containment or definition |
+|---|---|---|
+| Markdown | GFM headings, duplicate GitHub slugs, preamble and section passages | Inline links and uses of reference definitions to exact relative files and fragments |
+| TypeScript, TSX | Named classes, interfaces, methods, function signatures, type aliases and variables | Exact relative imports and re-exports, plus compiler-verified direct function calls |
+| JavaScript | Named classes, methods, functions and variables | Same static relative paths as TypeScript |
+| C# | Namespaces, classes, structs, records, interfaces, methods, constructors and properties | Compiler-verified method calls within an approved folder |
+| Python | Classes and functions, including methods | None |
+| Go | Named types, functions and methods with simple receivers | None |
+| Rust | Named types, modules, traits, functions and methods in simple `impl` blocks | None |
+| Java | Classes, records, interfaces, constructors and methods | None |
+
+The [graph](../../src/server/slices/repository-information/graph.ts) keeps one edge per
+explicit relationship. Each Markdown passage has its own containment edge, so
+links from continuations remain reachable. A section slug points only to its first
+passage. A file link or import points to that file alone, never all
+its declarations. A Markdown fragment may identify a section slug or one exact,
+case-sensitive qualified declaration title in the named file. Duplicate declarations
+stay ambiguous. Missing or ambiguous fragments have no target. Omitted files
+have no links or inbound counts.
+
+#### TypeScript call binding
+
+When approved `.ts` or `.tsx` files contain calls, indexing can start one
+[worker thread](../../src/server/slices/repository-information/typescript-resolution.ts)
+for the job. Only the worker loads the pinned TypeScript compiler. The same
+worker entry ships in the container and beside the bundled desktop server.
+Its V8 limits are 512 MiB old generation, 32 MiB young generation and 4 MiB
+stack. Aborting the job or reaching the two-minute compiler deadline terminates
+it. A worker failure stops staging; there is no syntax-only fallback.
+
+The [in-memory compiler host](../../src/server/slices/repository-information/typescript-compiler.ts)
+partitions modules by relative dependencies and forces module scope. It accepts
+exact relative `.ts` and `.tsx` paths and an extensionless relative path to
+`.ts` without a competing `.tsx`. It does not guess packages, directory indexes
+or JavaScript substitutions. It follows static aliases and re-exports, including
+calls qualified by a namespace import. A direct call needs a unique implementation
+and a compiler signature whose identifier byte range matches an indexed declaration.
+The host supplies no standard library. The worker checks annotations on the
+overloads, implementation and argument declarations before using the compiler’s
+types: `string[]` can otherwise collapse to `{}` and accept a number. It follows
+non-generic aliases to keyword, literal and union types, but abstains on shapes
+it cannot verify. An identifier argument must have one declaration and no
+detected writes, including `var` redeclarations through destructuring.
+For overloads, exactly one fixed-arity signature must accept the checked arguments.
+The edge points to that signature, not to a declaration with a matching spelling.
+Indirect calls, runtime receivers and unsupported argument forms stay unresolved.
+Unresolved calls retain the source span and reason, not a proposed destination.
+
+#### C# call binding
+
+The [server adapter](../../src/server/slices/repository-information/csharp-resolution.ts)
+starts one [self-contained Roslyn helper](../../tools/csharp/Program.cs) when
+an indexing job has new C# calls to bind. It reuses bindings only while the
+approved scope, inputs and compiler environment still agree. Declaration-only
+work, ordinary issue drafting and reading a snapshot do not start the helper.
+
+Only approved C# folders containing invocation syntax go to the helper.
+Each gets a separate in-memory compilation including its declaration-only files.
+This is not project discovery: even a matching namespace cannot join folders.
+The only metadata comes from the bundled core and dynamic-attribute assemblies.
+Roslyn resolves ordinary methods, aliases, shadowing and overloads. The server
+maps UTF-16 positions to original UTF-8 byte ranges and requires exactly one
+approved method declaration at the returned location. Delegates, late binding,
+virtual dispatch, incomplete groups, partial types, directives, global imports
+and compiler errors cannot prove a target. The compiler reports call locations
+in inactive conditional text as unsupported, without choosing project symbols.
+The compile-time `nameof` operator is not a call; an ordinary method with that
+name can still bind. An excluded or rejected `.cs` file
+makes its folder incomplete; the compiler never gets that file's name or text.
+A folder boundary can lose valid cross-folder calls; these links describe the
+approved inputs, not a project build.
+
+The [release](../../scripts/build-csharp.mjs) includes the app host, runtime,
+compiler assemblies and notices under `dist/server/csharp`. It runs an offline
+[binding check](../../scripts/smoke-csharp.mjs) on the build target and again
+after packaging. The server never searches `PATH` for an installed compiler.
+See [ADR 0045](../adr/0045-bind-csharp-calls-with-a-bundled-compiler.md).
 
 ## Deployment
 

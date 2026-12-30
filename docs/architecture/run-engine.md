@@ -54,6 +54,17 @@ Both JSON blocks are limited to 32 KiB. The
 shared; each runtime decides how to deliver instructions, obtain the files and check the changed paths.
 Examples and limits live with the validators, not in this guide.
 
+If a reviewer changes other files and exhausts the review attempts, the piece needs attention and
+the owner can retry its review. A discarded review is not an approval.
+
+On GitHub-managed runs, a native review request and the resulting review have different GitHub
+identifiers. The factory uses a unique Copilot review on the requested pull request and head, submitted
+at or after the request, when the identifiers do not match. This correlation cannot prove who requested
+the review. Multiple candidates or an unknown submission time remain unresolved until the bounded
+wait ends. If a request's response was lost and no such review exists, the request is made again.
+An approved review's body alone is informational; active inline or pull-request comments
+still enter remediation.
+
 ## Owner commands
 
 [Routes](../../src/server/slices/runs/routes.ts) validate requests against the

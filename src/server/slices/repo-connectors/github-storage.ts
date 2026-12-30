@@ -4,7 +4,9 @@ import { basename, dirname, join } from 'node:path';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { bareText, gitText, LocalGitFailure } from './local-git/git.js';
 
-const config = '[core]\n\trepositoryformatversion = 0\n\tbare = true\n';
+// A local upload-pack started by clone does not inherit the caller's -c core.longpaths.
+const config = '[core]\n\trepositoryformatversion = 0\n\tbare = true\n' +
+  (process.platform === 'win32' ? '\tlongpaths = true\n' : '');
 const gib = 1024 ** 3;
 const owned = /^[a-f0-9]{64}\.git(?:\.init)?$/u;
 const marker = 'factory-cache';

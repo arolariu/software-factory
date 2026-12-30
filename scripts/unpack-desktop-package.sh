@@ -12,6 +12,8 @@ fail() {
 mkdir -- "$2"
 packages=$(cd -- "$1" && pwd)
 unpacked=$(cd -- "$2" && pwd)
+scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+node_executable=bin/node
 
 find_package() {
   local package
@@ -35,6 +37,7 @@ case "$(uname -s)" in
     hdiutil detach -quiet "$volume" || hdiutil detach -quiet -force "$volume"
     ;;
   MINGW* | MSYS*)
+    node_executable=node.exe
     # This installs the app for real, in place of the owner's own.
     [[ ${CI:-} == true ]] || fail 'On Windows, only the workflow may do this'
     package=$(find_package exe)
@@ -52,6 +55,13 @@ esac
 runtime=$(find "$unpacked" -type f -name runtime.json -print -quit)
 [[ -s $runtime ]] || fail 'The package has no server'
 runtime=$(dirname -- "$runtime")
+# Exercise the installed runtime, not the pre-bundle stage. Stdout is the
+# single path consumed by the supervisor checks.
+"$runtime/$node_executable" "$scripts/smoke-csharp.mjs" "$runtime/dist/server/csharp" >&2 ||
+  fail 'The unpacked C# compiler could not bind an approved call'
+"$runtime/$node_executable" "$scripts/smoke-embedding.mjs" \
+  "$runtime/dist/server/core/composition/embeddings.js" "$runtime" >&2 ||
+  fail 'The unpacked offline encoder failed'
 if command -v cygpath >/dev/null; then
   runtime=$(cygpath -m "$runtime")
 fi

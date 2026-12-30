@@ -18,7 +18,6 @@ import {
 } from '../../slices/artifacts/module.js';
 import { createMetadataStore } from '../../slices/artifacts/metadata-store.js';
 import { draftWorkItemWithClient } from '../../slices/issues/drafting/drafter.js';
-import * as embeddings from '../../slices/repository-information/embeddings.js';
 import type {
   FieldDraftContext,
   OfflineDraftClient,
@@ -29,6 +28,7 @@ import { openIdentityPortal } from './portal.test-helper.js';
 import { openManagementRuntime } from './management-runtime.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
+import { localEmbedding } from '../../slices/repository-information/module.js';
 import { createFactoryInstanceStore } from '../../slices/settings/module.js';
 import type { TeamRunSettings } from '../../slices/settings/types.js';
 import { createRunEffects } from '../../slices/runs/store/run-effects.js';
@@ -302,6 +302,7 @@ it('withholds a standalone PR review when repository access expires during the f
 });
 
 it('sends selected ADR context to the offline turn and falls back when documentation is missing or unavailable', async () => {
+  using open = vi.spyOn(localEmbedding, 'open').mockRejectedValue(new Error('MODEL_UNAVAILABLE'));
   const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(async () => ({
     data: { content: '{"title":"Add webhook","body":"Details","labels":[]}' },
   }));
@@ -376,6 +377,7 @@ it('sends selected ADR context to the offline turn and falls back when documenta
       expect((await send()).statusCode).toBe(200);
       expect(draft.mock.calls[2]![1].repositoryDocuments).toEqual([]);
       expect(sendAndWait.mock.calls[2]![0].prompt).toBe(ideaOnlyPrompt);
+      expect(open).not.toHaveBeenCalled();
       const docLogs = docLogExporter.getFinishedLogRecords().filter((r) => r.body === 'REPOSITORY_DOCUMENTATION_RETRIEVED');
       expect(docLogs.at(-1)).toMatchObject({
         severityText: 'INFO',
@@ -1132,9 +1134,11 @@ it('verifies multi-provider connections, enforces host guards on issue creation,
     transport.mockResolvedValueOnce(Response.json({ id: 91, permissions: { push: true } }))
       .mockResolvedValueOnce(Response.json({ id: 42, login: 'fixture', name: 'Fixture' }))
       .mockResolvedValueOnce(Response.json({ id: 91, default_branch: 'stable' }))
-      .mockResolvedValueOnce(Response.json({ sha: 'a'.repeat(40) }))
+      .mockResolvedValueOnce(Response.json({ ref: 'refs/heads/stable', object: { type: 'commit', sha: 'a'.repeat(40) } }))
       .mockResolvedValueOnce(Response.json({}, { status: 404 }));
-    expect((await indexStatus()).json()).toMatchObject({ state: 'not_indexed', source: { ref: 'refs/heads/stable' } });
+    expect((await indexStatus()).json()).toMatchObject({
+      state: 'not_indexed', source: { ref: 'refs/heads/stable', commit: 'a'.repeat(40) },
+    });
     transport.mockResolvedValueOnce(Response.json({ id: 91, permissions: { push: true } }))
       .mockResolvedValueOnce(Response.json({ id: 99, login: 'other' }));
     expect((await indexStatus()).statusCode).toBe(403);
@@ -1218,13 +1222,11 @@ it('verifies multi-provider connections, enforces host guards on issue creation,
     transport.mockResolvedValueOnce(Response.json([
       { name: ' bug ' }, { name: '   ' }, { name: 'x'.repeat(51) }, { name: 123 }, {},
     ]));
-    using unavailableModel = vi.spyOn(embeddings, 'openLocalModel').mockRejectedValue(new Error('offline'));
     const d1 = await server.inject({
       method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft`, headers, payload: { prompt: 'fix crash' },
     });
     expect(d1.statusCode).toBe(200);
     expect(d1.json()).toEqual({ title: 'Draft for me/repo', body: 'Issues:|Labels:bug', labels: [] });
-    expect(unavailableModel).not.toHaveBeenCalled();
 
     data.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,0)').run(ghConn.id, 'work_items', 1, 'r1', Date.now());
     data.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)').run(

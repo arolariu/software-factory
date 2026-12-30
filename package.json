@@ -12,8 +12,10 @@
   },
   "packageManager": "npm@12.2.3",
   "scripts": {
+    "build": "node scripts/build-artifacts.mjs --clean-server && node scripts/prepare-model.mjs --build && npm run build:csharp && npm run build:app",
+    "build:csharp": "node scripts/build-csharp.mjs",
     "model:prepare": "node scripts/prepare-model.mjs",
-    "build": "node scripts/build-artifacts.mjs --clean-server && node scripts/prepare-model.mjs && node scripts/run-parallel.mjs \"web=vite build\" \"server=tsc -p tsconfig.build.json\" && node scripts/build-artifacts.mjs",
+    "build:app": "node scripts/run-parallel.mjs \"web=vite build\" \"server=tsc -p tsconfig.build.json\" && node scripts/build-artifacts.mjs && node scripts/stage-model.mjs && node scripts/smoke-csharp.mjs dist/server/csharp && node scripts/smoke-embedding.mjs dist/server/slices/repository-information/embeddings.js .",
     "check": "svelte-kit sync && node scripts/run-parallel.mjs \"tsc:server=tsc -p tsconfig.server.json\" \"tsc:test=tsc -p tsconfig.test.json\" \"svelte=node scripts/run-svelte-check.mjs --tsconfig ./tsconfig.json --tsgo --incremental\" && npm run lint",
     "lint": "svelte-kit sync && node scripts/run-parallel.mjs \"lint:server=oxlint --tsconfig tsconfig.server.json src/server src/shared\" \"lint:web=oxlint --tsconfig tsconfig.json src/web\"",
     "desktop:dev": "bash scripts/package-desktop-sidecar.sh --dev",
@@ -70,6 +72,7 @@
     "remark-parse": "11.0.0",
     "sharp": "0.35.5",
     "typebox": "1.4.7",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
     "unified": "11.0.5",
     "unist-util-visit": "5.0.0",
     "yaml": "2.9.1"
@@ -97,7 +100,6 @@
     "svelte": "5.58.0",
     "svelte-check": "4.7.9",
     "type-fest": "4.41.0",
-    "typescript": "npm:@typescript/typescript6@6.0.2",
     "vite": "8.3.8",
     "vitest": "5.1.1"
   }

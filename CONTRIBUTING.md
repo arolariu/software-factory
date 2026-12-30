@@ -18,20 +18,69 @@ change focused and follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 Use the Node.js and npm versions in [package.json](package.json), Git 2.38 or later and Bash. On
 Windows, put Git Bash ahead of the WSL `bash.exe`. Keep personal registry settings outside the
-checkout.
+checkout. Install `curl` and [.NET SDK 10.0.405](tools/csharp/global.json) on the
+build machine for the self-contained repository indexer.
+On Windows x64, the embedding tests and offline build check also require the
+[Microsoft Visual C++ v14 Redistributable (x64)](docs/operations.md#index-a-repository).
+Developer tools may have installed it already; the desktop package does not include it.
 
 ```bash
 npm ci --ignore-scripts --strict-peer-deps
-npm run model:prepare
+npm run build:csharp
+npm run model:prepare -- --fetch
 npm run check
 npm test
 ```
 
-`model:prepare` downloads the pinned BGE tokenizer and INT8 graph (about 35 MB) from
-Hugging Face into `dist/models/bge` and verifies the [SHA-256 pins](src/server/slices/repository-information/model-assets.ts).
-Run it before the server tests and again if you remove `dist/`. `npm run build` includes
-this step. An intact local copy needs no network; replace corrupt files explicitly.
-Do not commit the weights or include them on the information branch.
+`npm run build:csharp` stages and smoke-tests the native compiler on Windows x64,
+Linux x64 or macOS ARM64. Run it again after a change under `tools/csharp/`.
+The [builder](scripts/build-csharp.mjs) checks the [locked hashes](tools/csharp/packages.json)
+on every build. The first run fetches Microsoft packages from the public
+`dotnet-public` feed and the Roslyn license at the packaged commit. With those
+files in `.csharp/downloads/`, the build works offline. It uses an isolated
+local feed, not the user's NuGet sources or global package cache. `npm run build`
+includes this step; the container instead stages the helper in its pinned SDK
+layer before running `build:app`. Keep the compiler identity, assembly digests,
+runtime and smoke fixture in sync on an upgrade.
+
+Source builds and [embedding tests](src/server/slices/repository-information/embeddings.test.ts)
+need one [pinned model](src/server/slices/repository-information/model-assets.ts).
+`--fetch` explicitly authorizes the [provisioner](scripts/prepare-model.mjs) to
+read public IBM revision metadata and five files (about 124 MB) from Hugging Face
+over HTTPS. It sends no credentials. For offline setup instead, run
+`npm run model:prepare -- --from PATH` with a previously prepared
+`.models/granite` directory. For the five original files, pass their directory
+and a second argument naming a JSON record with `model`, `revision` and `license`.
+The provisioner checks the pins and Apache-2.0 text before publishing the directory.
+Run `npm run model:prepare` without arguments to verify it offline. If verification
+fails, move the damaged directory aside before provisioning again. Never commit it.
+`npm run build` verifies the local inputs without fetching the model. For a
+[first web upgrade](docs/operations.md#update-the-app), set `SF_BUILD_MODEL_DIR`
+to an absolute path to a prepared `granite` directory for that build only.
+The build verifies it and imports it when the cache is absent. Plain
+`npm run model:prepare` and the running server ignore this variable. The
+[staging step](scripts/stage-model.mjs) checks both copies, puts the seven
+verified files in `dist/server/models/granite` and writes attribution and
+the ONNX Runtime license to `dist/server/models/NOTICE.txt`. Keep these together.
+Type checks, discovery and ordinary issue drafting need no model. Tests
+and the runtime never download it.
+
+The [offline check](scripts/smoke-embedding.mjs) imports the compiled adapter
+without loading native dependencies, then opens the model,
+runs a passage and query through its own worker, then closes the session.
+It rejects dependencies outside the product and network attempts in either
+thread. The container repeats it without network access in the production
+image. Desktop CI and release builds pass `--fetch-model` to the packager
+to provision clean checkouts, then check both staged and unpacked resources
+with the shipped Node executable. Local desktop builds use the prepared files.
+When updating the pins, verify the upstream license, asset inventory, CPU
+recipe, quality controls and native checks on all three targets.
+Refresh the [native inventory](src/server/slices/repository-information/native-runtime.ts)
+from `onnxruntime-node/bin/napi-v6` in the locked, script-free npm install.
+Record byte counts and SHA-256 for each CPU file, including the additional
+Linux and Windows ARM64 targets. For macOS, recheck the Mach-O offsets and
+payload hashes against the original files and run the re-signing test on
+Apple silicon. Never accept a replacement library from the system search path.
 
 For browser work, install Chromium once with `npm exec -- playwright install chromium`.
 To use the portal, run `npm run build` and then `npm start`. It serves the compiled application and
@@ -40,6 +89,8 @@ does not watch for changes, so build again after an edit. In Copilot,
 [`/launch-desktop-app`](.github/skills/launch-desktop-app/SKILL.md) build and start the apps for you.
 They ask before they stop an older copy, and they record telemetry at full detail.
 [`/investigate-factory-telemetry`](.github/skills/investigate-factory-telemetry/SKILL.md) finds the cause of a problem in it.
+[`/publish-factory-version`](.github/skills/publish-factory-version/SKILL.md) takes a version from `set-version.sh` to a published
+release, and asks the owner before each step that can't be undone.
 [First-time setup](README.md#quick-start) is needed only to sign in.
 
 ## Find the right code
@@ -224,8 +275,9 @@ both full suites before you submit, because that selection can miss files read a
   line is right as it is, say why above it: `// oxlint-disable-next-line <rule> -- <reason>`. A comment
   that no longer hides anything fails too. In Svelte files the linter skips every rule that needs types,
   so it misses a forgotten `await` or a missing `switch` case.
-- **Server tests.** `npm test` uses [its own TypeScript project](tsconfig.test.json) and needs neither a build
-  nor generated SvelteKit types. The [timer setup](src/server/core/test-timers.test-helper.ts) replaces
+- **Server tests.** `npm test` uses [its own TypeScript project](tsconfig.test.json) and needs neither an app build
+  nor generated SvelteKit types. The C# binding and connector tests need the staged
+  compiler above. The [timer setup](src/server/core/test-timers.test-helper.ts) replaces
   promise-based delays with one event-loop turn. Use `vi.unmock('node:timers/promises')` in suites that
   need real deadlines.
 - **Time limits.** Don't give a single test its own limit: the shared limits catch a hang, they don't

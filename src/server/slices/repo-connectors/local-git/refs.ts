@@ -23,6 +23,7 @@ export async function branchHead(repo: GitRoot, branch: string): Promise<string 
   checkRepository(repo);
   const ref = branchRef(branch);
   const result = await gitText(repo.root, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', ref]);
+  checkRepository(repo);
   const row = result.split('\n').find((line) => line.startsWith(`${ref}\0`));
   if (!row) return null;
   const [, sha, symbolic] = row.split('\0');

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { ApiFailure } from '../../../core/http/problems.js';
 
@@ -28,8 +28,8 @@ interface GitOptions {
   signal?: AbortSignal;
 }
 
-/** File-only unless the connector supplies per-process GitHub authorization. Never expose process errors. */
-export function gitBytes(cwd: string, args: readonly string[], options: GitOptions = {}): Promise<Buffer> {
+/** File-only unless the connector supplies per-process GitHub authorization. */
+function command(args: readonly string[], options: GitOptions) {
   const env: NodeJS.ProcessEnv = {
     GIT_ALLOW_PROTOCOL: options.githubToken ? 'https' : 'file',
     GIT_CONFIG_GLOBAL: nullFile,
@@ -53,15 +53,41 @@ export function gitBytes(cwd: string, args: readonly string[], options: GitOptio
   for (const key of ['PATH', 'PATHEXT', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP']) {
     if (process.env[key]) env[key] = process.env[key];
   }
+  return { env, argv: [
+    '--no-pager', ...(options.bare ? ['--git-dir=.'] : []),
+    ...(process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []),
+    '-c', `core.hooksPath=${nullFile}`, '-c', 'core.fsmonitor=false',
+    '-c', 'http.followRedirects=false', '-c', 'credential.helper=',
+    '-c', 'submodule.recurse=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args,
+  ] };
+}
+
+/** Stream tree metadata so callers can keep counting without buffering an oversized listing. */
+export function streamTree(cwd: string, oid: string, bare: boolean, signal: AbortSignal, consume: (chunk: Buffer) => void) {
+  signal.throwIfAborted();
+  const { argv, env } = command(['ls-tree', '-rlz', oid], { bare });
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn('git', argv, { cwd, env, signal, timeout: 60_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const failed = () => reject(signal.aborted ? signal.reason : new LocalGitFailure(undefined));
+    child.on('error', failed);
+    child.stdout.on('error', failed);
+    child.on('close', code => code === 0 ? resolve() : reject(new LocalGitFailure(code)));
+    child.stdout.on('data', (chunk: Buffer) => {
+      try { consume(chunk); } catch (error) {
+        child.kill();
+        reject(error);
+      }
+    });
+  });
+}
+
+/** Never expose process errors. */
+export function gitBytes(cwd: string, args: readonly string[], options: GitOptions = {}): Promise<Buffer> {
+  const { argv, env } = command(args, options);
   return new Promise((resolve, reject) => {
     const { verifyPrepared } = options;
     let refusal: unknown;
-    const child = execFile('git', [
-      '--no-pager', ...(options.bare ? ['--git-dir=.'] : []),
-      '-c', `core.hooksPath=${nullFile}`, '-c', 'core.fsmonitor=false',
-      '-c', 'http.followRedirects=false', '-c', 'credential.helper=',
-      '-c', 'submodule.recurse=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args,
-    ], {
+    const child = execFile('git', argv, {
       cwd, env, encoding: 'buffer', windowsHide: true, timeout: options.githubToken ? 120_000 : 60_000,
       maxBuffer: options.limit ?? 4 * 1024 * 1024,
       ...(options.signal && { signal: options.signal }),
