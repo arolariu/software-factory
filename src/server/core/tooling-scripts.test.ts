@@ -1,11 +1,12 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { lockDataDirectory } from './persistence/instance-lock.js';
 
 // Process lifecycle tests need real deadlines.
 vi.unmock('node:timers/promises');
@@ -14,6 +15,14 @@ const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const runParallelPath = resolve(repoRoot, 'scripts/run-parallel.mjs');
 const tsLoaderUrl = pathToFileURL(resolve(repoRoot, 'scripts/ts-loader.mjs')).href;
 const runTsEntryPath = resolve(repoRoot, 'scripts/run-ts-entry.mjs');
+const parser = 'node_modules/@vscode/tree-sitter-wasm';
+
+function parserFixture(folder: string) {
+  mkdirSync(join(folder, 'wasm'), { recursive: true });
+  for (const file of ['LICENSE', 'package.json', 'wasm/tree-sitter.js', 'wasm/tree-sitter.wasm']) {
+    copyFileSync(join(repoRoot, parser, file), join(folder, file));
+  }
+}
 
 async function parallelRunner() {
   const { runParallelTasks } = await import(pathToFileURL(runParallelPath).href) as {
@@ -52,10 +61,13 @@ describe('tooling scripts', () => {
     // The workflow can put TMPDIR on a noexec mount. This synthetic extractor needs to run.
     const root = mkdtempSync(join(repoRoot, '.factory-desktop-package.test '));
     tempDirs.push(root);
+    parserFixture(join(root, 'parser'));
     writeFileSync(join(root, 'fixture.AppImage'), `#!/usr/bin/env bash
 set -eu
 [[ $1 == --appimage-extract ]]
 mkdir -p runtime/bin runtime/dist/server
+mkdir -p runtime/dist/node_modules/@vscode
+cp -R "$(dirname "$0")/parser" "runtime/dist/${parser}"
 printf '{}' > runtime/runtime.json
 if [[ -n $TEST_NODE ]]; then
   printf '%s\\n' '#!/usr/bin/env bash' 'exec "$TEST_NODE" "$@"' > runtime/bin/node
@@ -71,6 +83,8 @@ fi
     });
     expect(unpack('complete', process.execPath).trim()).toBe(join(root, 'complete/runtime').replaceAll('\\', '/'));
     expect(() => unpack('incomplete', '')).toThrow();
+    writeFileSync(join(root, 'parser/wasm/tree-sitter-extra.wasm'), 'unexpected');
+    expect(() => unpack('grammar', process.execPath)).toThrow();
   });
 
   it('runs multiple tasks concurrently without interleaving output and exits 0 when all pass', async () => {
@@ -482,6 +496,27 @@ setTimeout(() => process.exit(1), 10000);
     expect(() => execFileSync(process.execPath, [script, '--clean-server'])).not.toThrow();
   });
 
+  it('seeds only exact offline language inputs into an idle instance and never echoes the paths', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sf-seed-'));
+    tempDirs.push(root);
+    const data = join(root, 'data'), source = join(root, 'private');
+    mkdirSync(data);
+    mkdirSync(source);
+    const seed = (id = 'typescript') => execFileSync(process.execPath,
+      [join(repoRoot, 'scripts/seed-language-packs.mjs'), data, source, id], { encoding: 'utf8', stdio: 'pipe' });
+    const release = lockDataDirectory(data);
+    try { expect(seed).toThrow(/Stop the factory/); } finally { release(); }
+    expect(() => seed('unknown')).toThrow(/catalog/);
+    copyFileSync(join(repoRoot, 'catalog/languages/typescript.json'), join(source, 'typescript.json'));
+    expect(seed).toThrow(/Check the selected/);
+    const name = 'tree-sitter-typescript.wasm';
+    copyFileSync(join(repoRoot, 'node_modules/@vscode/tree-sitter-wasm/wasm', name), join(source, name));
+    expect(seed()).toBe('Verified 1 language pack(s).\n');
+    expect(seed()).toBe('Verified 1 language pack(s).\n');
+    writeFileSync(join(source, name), 'bad');
+    expect(seed).toThrow(/Check the selected/);
+  });
+
   it('copies the SQL schema and migrations, replaces stale dist/agents, normalizes timestamps, and rejects invalid stamps in buildArtifacts', async () => {
     const { readdirSync, readFileSync } = await import('node:fs');
     const buildArtifactsScript = resolve(repoRoot, 'scripts/build-artifacts.mjs');
@@ -494,6 +529,11 @@ setTimeout(() => process.exit(1), 10000);
 
     const fakeRoot = mkdtempSync(join(tmpdir(), 'sf-build-artifacts-'));
     tempDirs.push(fakeRoot);
+    parserFixture(join(fakeRoot, parser));
+    const grammar = 'wasm/tree-sitter-typescript.wasm';
+    copyFileSync(join(repoRoot, parser, grammar), join(fakeRoot, parser, grammar));
+    mkdirSync(join(fakeRoot, 'dist', parser, 'wasm'), { recursive: true });
+    writeFileSync(join(fakeRoot, 'dist', parser, 'wasm/tree-sitter-stale.wasm'), 'old');
     writeFileSync(join(fakeRoot, 'package.json'), '{"name":"software-factory","version":"0.4.0"}\n');
     mkdirSync(join(fakeRoot, 'src/server/core/persistence/schema'), { recursive: true });
     writeFileSync(join(fakeRoot, 'src/server/core/persistence/schema/runs.sql'), 'CREATE TABLE t (x INT) STRICT;\n');
@@ -527,6 +567,15 @@ setTimeout(() => process.exit(1), 10000);
     expect(readdirSync(join(fakeRoot, 'dist/server/core/persistence/migrations'))).toEqual([]);
     expect(existsSync(join(fakeRoot, 'dist/agents/factory-planner/SKILL.md'))).toBe(true);
     expect(existsSync(join(fakeRoot, 'dist/agents/stale-dir/old.txt'))).toBe(false);
+    expect(readdirSync(join(fakeRoot, 'dist', parser, 'wasm')).sort()).toEqual(['tree-sitter.js', 'tree-sitter.wasm']);
+    // macOS build and unpack roots may have symlinked ancestors.
+    symlinkSync(join(fakeRoot, 'dist'), join(fakeRoot, 'mounted'), 'junction');
+    const check = () => execFileSync(process.execPath, [join(repoRoot, 'scripts/verify-parser-runtime.mjs'),
+      join(fakeRoot, 'mounted'), '--fixture'], { encoding: 'utf8', stdio: 'pipe' });
+    expect(check()).toContain('FixtureDeclaration');
+    expect(existsSync(join(fakeRoot, parser, 'wasm/tree-sitter-typescript.wasm'))).toBe(true);
+    rmSync(join(fakeRoot, 'dist', parser, 'wasm/tree-sitter.wasm'));
+    expect(check).toThrow();
 
     expect(() =>
       buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: 'not-a-sha' } }),
@@ -689,6 +738,16 @@ describe('desktop server bundle', () => {
     await bundleDesktopServer({ input: join(root, 'desktop-sidecar.js'), outDir, sql });
     expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('desktop\n');
     for (const folder of ['schema', 'migrations']) expect(readdirSync(join(outDir, folder))).toEqual(['invented.sql']);
+  });
+
+  it('resolves the desktop parser from the isolated runtime even without a production grammar dependency', async () => {
+    const loaded = await bundle(`
+      import TreeSitter from '@vscode/tree-sitter-wasm';
+      await TreeSitter.Parser.init();
+    `);
+    expect(loaded).toEqual(['@vscode/tree-sitter-wasm']);
+    parserFixture(join(outDir, parser));
+    expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('');
   });
 
   it('runs with only the packages that it still loads', async () => {

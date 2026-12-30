@@ -377,6 +377,24 @@ the local [scope revision](data-model.md#repository-information). Confirmation
 records the exact choices with the receipt before staging. Only those groups
 start checked on a later review of the same binding, ref and policy.
 
+`POST /api/connections/:id/repository-information/plan` takes the discovery
+fingerprint, action and selected positions. It checks language files locally. Each
+review keeps one current pack plan, bound to the session, selection and action.
+The browser sends the plan's `digest` as `planDigest` on the operation, never
+a file, URL or version. A missing digest cannot authorize a transfer. Changed
+requirements need a new decision. The server rechecks authority and both tips
+before requesting each file and after installation. A verified file can
+serve another repository, but its download approval cannot.
+
+The [build](../../scripts/build-artifacts.mjs) copies just the generic parser
+JavaScript, WASM, package metadata and license to `dist/node_modules`. The
+grammar package is a development input only. The production npm install omits
+it, and the web updater prunes build dependencies before swapping directories.
+Desktop packaging copies the same isolated runtime. The
+[runtime check](../../scripts/verify-parser-runtime.mjs) rejects extra grammars;
+`--fixture` exercises real structural captures using pinned inputs from the
+development tree, not from the shipped runtime.
+
 The slice builds a structural snapshot from selected Markdown and declarations,
 checks the resulting shards and verifies both revisions before publication.
 GitHub pins the exact default branch through the Git ref endpoint, checking

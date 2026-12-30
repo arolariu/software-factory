@@ -678,6 +678,8 @@ describe('scanArchitectureViolations', () => {
       '.oxlintrc.json',
       'scripts/bundle-desktop-server.mjs',
       'scripts/verify-language-packs.mjs',
+      'scripts/verify-parser-runtime.mjs',
+      'scripts/seed-language-packs.mjs',
       'catalog/languages/typescript.json',
       'scripts/desktop-targets.json',
       'scripts/licenses/MIT.txt',

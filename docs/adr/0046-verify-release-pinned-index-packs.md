@@ -3,7 +3,7 @@ status: proposed
 date: 2026-12-30
 supersedes: []
 superseded_by: []
-amends: []
+amends: ["0023"]
 amended_by: []
 ---
 
@@ -75,6 +75,7 @@ The [server store](../../src/server/slices/repository-information/packs.ts)
 can now verify, install and lease files under the
 [storage and transfer limits](../architecture/threat-model.md#repository-information).
 The [indexer](../architecture/README.md#structural-index-capabilities) uses
-only verified leases for syntax extraction. Owner confirmation for installing
-missing packs and runtime-only distribution remain open in
-[#210](https://github.com/arolariu/software-factory/pull/210).
+only verified leases for syntax extraction. [Review and confirmation](../operations.md#index-a-repository)
+apply to both connectors, including read-only adoption. The server, container,
+desktop and web updater ship the generic parser, not the language collection.
+A stopped instance can also be [seeded offline](../operations.md#provision-language-packs-offline).

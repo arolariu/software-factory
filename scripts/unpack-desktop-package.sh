@@ -57,6 +57,8 @@ runtime=$(dirname -- "$runtime")
 # Exercise the installed runtime, not the pre-bundle stage. Stdout is the
 # single path consumed by the supervisor checks.
 "$runtime/$node_executable" --version >/dev/null || fail 'The unpacked Node runtime could not start'
+"$runtime/$node_executable" "$(dirname -- "${BASH_SOURCE[0]}")/verify-parser-runtime.mjs" "$runtime/dist" ||
+  fail 'The unpacked parser runtime is missing or includes development assets'
 if command -v cygpath >/dev/null; then
   runtime=$(cygpath -m "$runtime")
 fi

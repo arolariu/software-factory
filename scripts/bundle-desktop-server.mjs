@@ -134,11 +134,16 @@ if (import.meta.main) {
   const stage = resolve(process.argv[2]);
   const server = resolve(import.meta.dirname, '../dist/server');
   const nodeModules = join(stage, 'node_modules');
-  const names = await bundleDesktopServer({
+  const outside = await bundleDesktopServer({
     input: join(server, 'core/composition/desktop-sidecar.js'),
     outDir: join(stage, 'dist/server/core/composition'),
     sql: ['schema', 'migrations'].map((folder) => join(server, 'core/persistence', folder)),
   });
+  // The isolated runtime lives beside dist/server, never in the production npm install.
+  const parser = '@vscode/tree-sitter-wasm';
+  if (!outside.includes(parser)) throw new Error('Missing external Tree-sitter runtime');
+  cpSync(join(server, '../node_modules', parser), join(stage, 'dist/node_modules', parser), { recursive: true });
+  const names = outside.filter(name => name !== parser);
   // The code of what goes may be in the server's bundle or the portal's, so its license stays.
   mkdirSync(join(stage, 'licenses'), { recursive: true });
   writeFileSync(join(stage, 'licenses/THIRD-PARTY.txt'), thirdPartyLicenses(nodeModules, names));

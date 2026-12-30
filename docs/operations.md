@@ -391,7 +391,8 @@ comes back even after **Later**. An open page asks the server again every hour.
   [script](../scripts/update.sh) refuses local changes, a tag that isn't on `origin` and a tag
   that isn't ahead of the checkout. It fast-forwards a branch to the tag, so `git pull` still works,
   and detaches at the tag on a detached checkout. It installs and builds the release in a folder
-  next to the checkout, and only when that works swaps `node_modules` and `dist` and moves the
+  next to the checkout, prunes development dependencies offline, and only
+  when that works swaps `node_modules` and `dist` and moves the
   branch. If anything fails, it puts the old ones back and says which step failed. If the
   checkout already is at the tag, it says so and changes nothing. It never touches `data/`. The server
   [upgrades its data](#upgrade-or-roll-back) at the next start, after a backup. Installations that
@@ -524,8 +525,29 @@ with the checked groups on visited pages. **Cancel review** discards unsaved
 changes. If either revision, the saved selection or the connection changes,
 or the review expires, recheck and review again.
 
-With nothing selected, there is no publication. Otherwise choose **Index
-repository** and check the source, destination and counts before confirming.
+With nothing selected, there is no publication. For GitHub and Classic Git,
+review checks selected language files locally. Opening Settings, selecting
+groups and retrying a review never download them. Check the pack versions,
+delivery hosts, license status, bytes to reuse and download, and extra disk
+space. Allow another 64 MiB free. A first install can take a few minutes.
+To publish, choose **Download and index** and confirm before the factory
+fetches missing files. With everything installed, choose **Index repository**
+or **Re-index repository**. Check the source, destination and counts before
+confirming. For an existing, untrusted index choose **Download, verify and
+adopt** or **Verify and adopt**; neither publishes anything. Verification
+requires the exact original groups, including ones with only skipped files.
+
+Review expires after five minutes. If the selection, revisions, access or
+local files change, recheck and review again. **Cancel indexing** can stop
+a pending transfer; verified files stay available. **Retry review** checks
+again without repeating the operation. If a download fails, check outbound
+HTTPS to the hosts below or [provision offline](#provision-language-packs-offline).
+For a busy store, wait for active transfers. For a full store, check the
+64 MiB payload limit and free space. For verification or storage failures,
+stop the factory and check access to `packs/` in its data directory. Restore
+a known-good copy or move the damaged store aside and provision again.
+Do not edit files in place. Confirmed folder choices persist even on failure.
+
 If none of the selected files yields usable evidence, the index is empty.
 The first publication creates an independent `software-factory-information`
 branch. Everyone who can read the repository can read the terms, links and
@@ -553,7 +575,7 @@ Unsupported and excluded entries contribute to the
 skipped count, not to the choices. Text and secret checks run after selection.
 A skipped file is not evidence. The parser does not execute
 the project. Code requires [verified language packs](adr/0046-verify-release-pinned-index-packs.md)
-in this factory's store. The portal cannot install missing packs yet. Markdown
+in this factory's store. Markdown
 needs no pack download, and structural indexing needs no model.
 Markdown sections longer than 4,096
 UTF-8 bytes are split into exact byte ranges and counted as one section.
@@ -631,6 +653,37 @@ object store and an isolated index, never the checkout or an upstream.
   first. For a newer format, update the factory instead of downgrading the branch.
 - If the verified branch disappears, restore the verified head and recheck.
   Removing content from the latest index does not erase prior commits.
+
+### Provision language packs offline
+
+The parser runtime ships with the factory. Code grammars come from the MIT
+package `@vscode/tree-sitter-wasm` 0.3.1 on `cdn.jsdelivr.net`. Capture rules
+come from this repository at a pinned commit on `raw.githubusercontent.com`.
+`UNLICENSED` means Factory declares no distribution license for the rules;
+the grammar package's MIT grant does not cover them. The hosts can see the
+factory's address and requested files, not repository content or credentials.
+
+1. Use a trusted checkout of **the same release** with its development
+   dependencies available. `node scripts/verify-language-packs.mjs --offline`
+   lists the pinned names, hashes and sources without network access.
+   From `node_modules/@vscode/tree-sitter-wasm/wasm/` and `catalog/languages/`,
+   copy only the required files into one flat directory. For `typescript`,
+   use `tree-sitter-typescript.wasm` and `typescript.json`. `tsx` shares that
+   JSON and needs `tree-sitter-tsx.wasm`. Other IDs are `javascript`, `csharp`,
+   `python`, `go`, `rust` and `java`. Use the names in the review, not links.
+2. Stop the factory. On the host, as the account owning the data, run the
+   [seed command](../scripts/seed-language-packs.mjs) from the matching
+   checkout. Supply absolute paths to the existing instance data directory
+   (not `packs/`) and the flat source directory, followed by the selected IDs:
+
+   ```sh
+   node scripts/seed-language-packs.mjs /srv/factory/data /media/offline/languages typescript
+   ```
+
+3. The command takes the instance lock and checks the exact file set, sizes
+   and digests before installing. It never contacts the hosts. Restart and
+   review the groups. Verified files need no download. Seeding does not
+   approve any folders, adopt an index or publish.
 
 ## Brainstorm a work item
 

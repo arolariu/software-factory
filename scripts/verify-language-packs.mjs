@@ -16,7 +16,8 @@ const wasm = JSON.parse(readFileSync(join(wasmDirectory, 'package.json'), 'utf8'
 const project = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 assert.equal(wasm.name, '@vscode/tree-sitter-wasm');
 assert.equal(wasm.version, '0.3.1');
-assert.equal(project.dependencies[wasm.name], wasm.version);
+assert.equal(project.devDependencies[wasm.name], wasm.version);
+assert.equal(project.dependencies[wasm.name], undefined);
 assert.equal(wasm.license, 'MIT');
 const license = readFileSync(join(wasmDirectory, 'LICENSE'));
 assert.equal(hash('sha256', license), 'c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383');

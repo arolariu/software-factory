@@ -18,6 +18,8 @@ catalog/languages/**
 !scripts/
 scripts/**
 !scripts/verify-language-packs.mjs
+!scripts/verify-parser-runtime.mjs
+!scripts/seed-language-packs.mjs
 !scripts/build-artifacts.mjs
 !scripts/bundle-desktop-server.mjs
 !scripts/desktop-targets.json
