@@ -95,8 +95,10 @@ function pool() {
     };
   }
   return {
-    clear(id?: string) {
-      for (const [key, entry] of available) if (!id || entry.id === id) retire(key, entry);
+    clear(id?: string, cacheKey?: string) {
+      for (const [key, entry] of available) {
+        if ((!id || entry.id === id) && (!cacheKey || key === cacheKey)) retire(key, entry);
+      }
     },
     get(key: string) {
       const entry = available.get(key);

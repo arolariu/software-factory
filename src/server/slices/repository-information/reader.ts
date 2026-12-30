@@ -9,6 +9,7 @@ import type { InformationDeps } from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>>;
 type Store = ReturnType<typeof informationStore>;
+type ActiveRead = { id: string; controller: AbortController; cacheKey?: string };
 
 function admission(deps: InformationDeps, store: Store, ctx: Context) {
   requireBinding(deps, ctx);
@@ -51,15 +52,18 @@ async function checked(deps: InformationDeps, store: Store, owner: Requester, id
 
 export function evidenceReader(deps: InformationDeps, store: Store) {
   const cache = snapshotCache();
-  const active = new Set<{ id: string; controller: AbortController }>();
-  function clear(id?: string) {
-    cache.clear(id);
+  const active = new Set<ActiveRead>();
+  function invalidate(id: string | undefined, cacheKey: string | undefined, reason: unknown) {
+    cache.clear(id, cacheKey);
     for (const request of active) {
-      if (!id || request.id === id) request.controller.abort(id ? new ApiFailure('ACCESS_DENIED') : undefined);
+      if ((!id || request.id === id) && (!cacheKey || request.cacheKey === cacheKey)) request.controller.abort(reason);
     }
   }
+  function clear(id?: string) {
+    invalidate(id, undefined, id ? new ApiFailure('ACCESS_DENIED') : undefined);
+  }
   async function current(owner: Requester, id: string, signal: AbortSignal) {
-    const request = { id, controller: new AbortController() };
+    const request: ActiveRead = { id, controller: new AbortController() };
     active.add(request);
     signal = AbortSignal.any([signal, request.controller.signal]);
     let borrowed: Disposable | undefined;
@@ -71,13 +75,15 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
     function failed(error: unknown): never {
       if (!signal.aborted) {
         request.controller.abort(error);
-        if (error instanceof ApiFailure || failure(error) === 'ACCESS_DENIED') clear(id);
-        else cache.clear(id);
+        const reason = failure(error);
+        if (error instanceof ApiFailure || reason === 'ACCESS_DENIED') clear(id);
+        else if (reason !== 'CACHE_UNAVAILABLE') invalidate(id, request.cacheKey, error);
       }
       throw error;
     }
     try {
       const ctx = await checked(deps, store, owner, id, signal);
+      request.cacheKey = ctx.cacheKey;
       const data = await cache.get(ctx, ctx.head, ctx.adopted, signal);
       borrowed = data;
       ctx.check();

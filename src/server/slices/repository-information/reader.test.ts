@@ -280,14 +280,49 @@ it('never reauthorizes a failed lease when the observed binding later returns', 
   const { current, index, state, access, deps } = await fixture();
   await index();
   using lease = await current();
+  using sibling = await current();
   const source = state.source;
   state.source = 'd'.repeat(40);
   await expect(lease.verify()).rejects.toThrow('STALE');
   state.source = source;
   await expect(lease.verify()).rejects.toThrow();
+  await expect(sibling.verify()).rejects.toThrow('STALE');
+  expect(sibling.signal.aborted).toBe(true);
   using fresh = await current();
   deps.access = async () => ({ ...access, author: 'Changed' });
   await expect(fresh.verify()).rejects.toThrow('ACCESS_DENIED');
+});
+
+it('retires only the obsolete snapshot when a new one is already on loan', async () => {
+  const { current, index, state } = await fixture();
+  await index();
+  using old = await current();
+  using sibling = await current();
+  state.source = 'd'.repeat(40);
+  await index();
+  using latest = await current();
+  await expect(old.verify()).rejects.toThrow('UNVERIFIED');
+  expect(sibling.signal.aborted).toBe(true);
+  await latest.verify();
+  using warm = await current();
+  expect(warm.snapshot).toBe(latest.snapshot);
+});
+
+it('keeps sibling leases reusable on caller cancellation and temporary capacity pressure', async () => {
+  const { current, index, access } = await fixture();
+  await index();
+  const controller = new AbortController();
+  using lease = await current(controller.signal);
+  using sibling = await current();
+  controller.abort();
+  await expect(lease.verify()).rejects.toMatchObject({ name: 'AbortError' });
+  using other = await current();
+  expect(other.snapshot).toBe(sibling.snapshot);
+  vi.spyOn(access.git, 'head').mockRejectedValueOnce(new Error('CACHE_UNAVAILABLE'));
+  await expect(other.verify()).rejects.toThrow('CACHE_UNAVAILABLE');
+  await sibling.verify();
+  using warm = await current();
+  expect(warm.snapshot).toBe(sibling.snapshot);
 });
 
 it('lets an independent waiter hydrate after the first cold caller cancels', async () => {
