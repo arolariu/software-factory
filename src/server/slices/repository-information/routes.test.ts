@@ -68,8 +68,12 @@ it('does not download on listing, settings, or unconfirmed review', async () => 
   deps.access = async (...args) => ({ ...await access(...args), author: 'Changed' });
   expect((await post('/operations', approved)).statusCode).toBe(409);
   deps.access = access;
-  expect((await post('/operations', approved)).json()).toMatchObject({ state: 'current', counts: { symbols: 1 } });
-  expect((await post('/operations', approved)).json().state).toBe('current');
+  expect((await post('/operations', approved)).statusCode).toBe(409);
+  expect(downloads).toBe(0);
+  const renewed = { ...selection, discovery: (await discover()).json().fingerprint };
+  const confirmed = { ...command, ...renewed, planDigest: (await post('/plan', renewed)).json().digest };
+  expect((await post('/operations', confirmed)).json()).toMatchObject({ state: 'current', counts: { symbols: 1 } });
+  expect((await post('/operations', confirmed)).json().state).toBe('current');
   const refresh = { action: 'reindex', discovery: (await discover()).json().fingerprint, selected: [0] };
   const offline = (await post('/plan', refresh)).json();
   expect(offline).toMatchObject({ missingBytes: 0, files: [{ installed: true }, { installed: true }] });
@@ -85,12 +89,15 @@ it('never revives a superseded plan or an earlier session after the pack inspect
   deps.sessionOwner = () => owner;
   const plan = (payload: object) => app.inject({ url: url + '/plan', method: 'POST', headers, payload });
   const first = (await discover()).json();
-  const selection = { discovery: first.fingerprint, selected: [1], action: 'index' };
-  const prior = (await plan(selection)).json();
-  const command = { ...selection, planDigest: prior.digest, requestId: 'stale', generation: state.generation,
+  const initial = { discovery: first.fingerprint, selected: [1], action: 'index' };
+  const prior = (await plan(initial)).json();
+  const command = { ...initial, planDigest: prior.digest, requestId: 'stale', generation: state.generation,
     expectedHead: null, expectedSource: first.source };
   expect((await app.inject({ url: url + '/operations', method: 'POST',
     headers: { ...headers, cookie: 'factory_session=other' }, payload: command })).statusCode).toBe(409);
+  expect((await plan(initial)).statusCode).toBe(409);
+  const selection = { ...initial, discovery: (await discover()).json().fingerprint };
+  const approved = { ...command, ...selection, planDigest: (await plan(selection)).json().digest };
   const store = deps.packs!;
   const release = Promise.withResolvers<void>(), inspecting = Promise.withResolvers<void>();
   deps.packs = { ...store, async plan(input) {
@@ -104,13 +111,48 @@ it('never revives a superseded plan or an earlier session after the pack inspect
   await plan({ ...selection, selected: [0, 1] });
   release.resolve();
   expect(await delayed).toBe(409);
-  expect((await app.inject({ url: url + '/operations', method: 'POST', headers, payload: command })).statusCode).toBe(409);
+  expect((await app.inject({ url: url + '/operations', method: 'POST', headers, payload: approved })).statusCode).toBe(409);
   deps.packs = { ...store, async plan(input) {
     state.source = 'e'.repeat(40);
     return store.plan(input);
   } };
   expect((await plan(selection)).statusCode).toBe(409);
+  deps.packs = store;
+  state.source = first.source.commit;
+  expect((await plan(selection)).statusCode).toBe(409);
   expect(state.writes).toBe(0);
+});
+
+it('retires reviews only for the owner and connection with observed drift', async () => {
+  const { service, owner, connectionId, state, deps } = await evaluationFixture();
+  let live = true;
+  deps.sessionOwner = session => live || session === 'two' ? owner : null;
+  const signal = new AbortController().signal;
+  const discover = () => service.discover(owner, connectionId, signal, undefined, 'one');
+  const selection = { action: 'index' as const, discovery: (await discover()).fingerprint, selected: [1] };
+  const plan = () => service.plan(owner, connectionId, selection, 'one');
+  await service.status(owner, connectionId);
+  state.head = 'a'.repeat(40);
+  await service.status(owner, 'unrelated');
+  await service.status({ id: 'another' }, connectionId);
+  state.head = null;
+  expect(await plan()).toMatchObject({ missingBytes: 0 });
+  state.head = 'a'.repeat(40);
+  await service.status(owner, connectionId);
+  state.head = null;
+  await expect(plan()).rejects.toThrow('ACTION_UNAVAILABLE');
+  selection.discovery = (await discover()).fingerprint;
+  const other = await service.discover(owner, connectionId, signal, undefined, 'two');
+  live = false;
+  await expect(plan()).rejects.toThrow('ACCESS_DENIED');
+  expect(await service.plan(owner, connectionId, { ...selection, discovery: other.fingerprint }, 'two')).toMatchObject({ missingBytes: 0 });
+  live = true;
+  await expect(plan()).rejects.toThrow('ACTION_UNAVAILABLE');
+  selection.discovery = (await discover()).fingerprint;
+  state.allowed = false;
+  await expect(service.status(owner, connectionId)).rejects.toThrow('ACCESS_DENIED');
+  state.allowed = true;
+  await expect(plan()).rejects.toThrow('ACTION_UNAVAILABLE');
 });
 
 it('does not reserve scope or download when a newer inspection supersedes operation preflight', async () => {

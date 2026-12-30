@@ -15,11 +15,15 @@ interface Binding {
   pin: SourcePin;
   head: string | null;
   author?: string;
+  writable?: boolean;
   session?: string | undefined;
 }
 
 interface Review {
+  ownerId: string;
+  connectionId: string;
   binding: string;
+  session: string;
   fingerprint: string;
   retryDigest: string;
   scopeDigest: string;
@@ -30,15 +34,18 @@ interface Review {
   approval?: { selection: string; digest: string; view: PackPlanDto };
 }
 
-function identity({ owner, id, key, generation, pin, head, author, session }: Binding) {
-  return sha256Hex(canonicalJson([owner.id, id, key, generation, pin, head, author ?? '', session ?? '', policyVersion]));
+function identity({ owner, id, key, generation, pin, head, author, writable }: Binding) {
+  return sha256Hex(canonicalJson([owner.id, id, key, generation, pin, head, author ?? '', writable ?? false, policyVersion]));
 }
 
 export function discoveryCache(readScope: (ctx: Binding) => { digest: string; groups: readonly string[] }) {
   const reviews = new Map<string, Review>();
   function current(ctx: Binding, fingerprint: string) {
     const review = reviews.get(fingerprint);
-    if (!review || review.expires <= Date.now() || review.binding !== identity(ctx) || review.scopeDigest !== readScope(ctx).digest) {
+    if (!review || review.ownerId !== ctx.owner.id || review.connectionId !== ctx.id) throw new ApiFailure('ACTION_UNAVAILABLE');
+    if (review.expires <= Date.now() || review.binding !== identity(ctx) || review.session !== sha256Hex(ctx.session ?? '') ||
+      review.scopeDigest !== readScope(ctx).digest) {
+      reviews.delete(fingerprint);
       throw new ApiFailure('ACTION_UNAVAILABLE');
     }
     return review;
@@ -52,11 +59,13 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
     if (scopeDigest !== readScope(ctx).digest) throw new ApiFailure('ACTION_UNAVAILABLE');
     const approved = new Set(groups);
     for (const group of inventory.groups) group.approved = approved.has(groupId(group));
-    const retryDigest = sha256Hex(canonicalJson([binding, inventory.digest, inventory.skipped]));
+    const session = sha256Hex(ctx.session ?? '');
+    const retryDigest = sha256Hex(canonicalJson([binding, session, inventory.digest, inventory.skipped]));
     // Equal inputs may reuse refused staging, never another review's lifetime or page cursor.
     const fingerprint = sha256Hex(canonicalJson([retryDigest, scopeDigest, randomUUID()]));
     const now = Date.now();
-    const review = { binding, inventory, fingerprint, retryDigest, scopeDigest, expires: now + 300_000, shown: 0 };
+    const review = { ownerId: ctx.owner.id, connectionId: ctx.id, binding, session, inventory, fingerprint, retryDigest,
+      scopeDigest, expires: now + 300_000, shown: 0 };
     let files = inventory.files.length;
     for (const other of [...reviews.values()].reverse()) {
       if (other.expires <= now || files + other.inventory.files.length > 100_000) reviews.delete(other.fingerprint);
@@ -69,6 +78,16 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
 
   return {
     clear: () => reviews.clear(),
+    retire(owner: Requester, id: string, { fresh, session }: { fresh?: Binding; session?: string } = {}) {
+      // Status and recovery observe revisions too, but are not tied to a review's session.
+      const binding = fresh && identity(fresh);
+      for (const review of reviews.values()) {
+        if (session && review.session !== sha256Hex(session)) continue;
+        if (review.ownerId === owner.id && review.connectionId === id && review.binding !== binding) {
+          reviews.delete(review.fingerprint);
+        }
+      }
+    },
     async discover(ctx: Binding & { reader: SourceReader }, signal: AbortSignal, page?: InformationPageDto): Promise<InformationDiscoveryDto> {
       const review = page ? current(ctx, page.fingerprint) : await create(ctx, signal);
       const { groups, skipped, oversized } = review.inventory;

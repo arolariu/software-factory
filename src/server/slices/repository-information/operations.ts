@@ -15,7 +15,8 @@ import { buildSnapshot, validateSnapshot } from './snapshot.js';
 import { type informationStore, receiptFingerprint } from './store.js';
 import type { InformationDeps, SnapshotTree } from './types.js';
 
-type Context = Awaited<ReturnType<typeof observe>>;
+type Observer = ReturnType<typeof createObserver>;
+type Context = Awaited<ReturnType<Observer>>;
 type Store = ReturnType<typeof informationStore>;
 type Reviewed = ReturnType<ReturnType<typeof discoveryCache>['reviewed']>;
 type Progress = Pick<InformationStatusDto, 'phase' | 'done' | 'total' | 'operationId'>;
@@ -35,18 +36,26 @@ function advance(job: Job, phase: Progress['phase']) {
   job.phase = phase;
 }
 
-async function observe(deps: InformationDeps, retry: { clear(id: string): void }, owner: Requester, id: string,
-  signal = AbortSignal.timeout(30_000), session?: string) {
-  signal.throwIfAborted();
-  const access = await deps.access(owner, id);
-  if (!access.writable) retry.clear(id);
-  const git = publication(access.git);
-  const pin = await access.reader.pin(signal);
-  signal.throwIfAborted();
-  const head = await git.head();
-  const key = sha256Hex(canonicalJson([access.host ?? 'local', pin.repositoryId]));
-  const source = { ref: pin.ref, commit: pin.commit };
-  return { ...access, git, pin, head, key, source, id, owner, packs: deps.packs, session: deps.sessionOwner && session };
+function createObserver(deps: InformationDeps, retry: { clear(id: string): void }, reviews: ReturnType<typeof discoveryCache>) {
+  return async (owner: Requester, id: string, signal = AbortSignal.timeout(30_000), session?: string) => {
+    try {
+      signal.throwIfAborted();
+      const access = await deps.access(owner, id);
+      if (!access.writable) retry.clear(id);
+      const git = publication(access.git);
+      const pin = await access.reader.pin(signal);
+      signal.throwIfAborted();
+      const head = await git.head();
+      const key = sha256Hex(canonicalJson([access.host ?? 'local', pin.repositoryId]));
+      const source = { ref: pin.ref, commit: pin.commit };
+      const ctx = { ...access, git, pin, head, key, source, id, owner, reviews, packs: deps.packs, session: deps.sessionOwner && session };
+      reviews.retire(owner, id, { fresh: ctx });
+      return ctx;
+    } catch (error) {
+      if (failure(error) === 'ACCESS_DENIED') reviews.retire(owner, id);
+      throw error;
+    }
+  };
 }
 
 const packReasons = ['PACK_MISSING', 'PACK_REVIEW_CHANGED', 'PACK_BUSY', 'PACK_FULL', 'INVALID_PACK',
@@ -88,8 +97,15 @@ function scopeOf(store: Store, ctx: Pick<Context, 'id' | 'generation' | 'key' | 
 }
 
 function bindingCurrent(deps: InformationDeps, ctx: Context) {
-  return (!ctx.session || deps.sessionOwner?.(ctx.session)?.id === ctx.owner.id) &&
-    (!deps.localGeneration || deps.localGeneration(ctx.owner, ctx.id) === ctx.generation);
+  if (deps.localGeneration && deps.localGeneration(ctx.owner, ctx.id) !== ctx.generation) {
+    ctx.reviews.retire(ctx.owner, ctx.id);
+    return false;
+  }
+  if (ctx.session && deps.sessionOwner?.(ctx.session)?.id !== ctx.owner.id) {
+    ctx.reviews.retire(ctx.owner, ctx.id, { session: ctx.session });
+    return false;
+  }
+  return true;
 }
 
 function requireBinding(deps: InformationDeps, ctx: Context) {
@@ -258,7 +274,7 @@ async function checkPacks(job: Job, command: InformationCommandDto, reviewed: Re
   return approved.missingBytes ? revalidate() : job.context;
 }
 
-async function execute(deps: InformationDeps, store: Store, ctx: Context, job: Job, retry: ReturnType<typeof retryBuffer>,
+async function execute(deps: InformationDeps, store: Store, observe: Observer, ctx: Context, job: Job, retry: ReturnType<typeof retryBuffer>,
   row: ReturnType<typeof reserve>, command: InformationCommandDto, reviewed: Reviewed, approved?: PackPlanDto) {
   function check() {
     job.controller.signal.throwIfAborted();
@@ -268,7 +284,7 @@ async function execute(deps: InformationDeps, store: Store, ctx: Context, job: J
     }
   }
   async function revalidate() {
-    const fresh = await observe(deps, retry, ctx.owner, ctx.id);
+    const fresh = await observe(ctx.owner, ctx.id);
     if (ctx.key !== fresh.key || ctx.generation !== fresh.generation || fresh.author !== ctx.author) throw new Error('ACCESS_DENIED');
     if (ctx.head !== fresh.head) throw new Error('HEAD_CHANGED');
     if (canonicalJson(ctx.pin) !== canonicalJson(fresh.pin)) throw new Error('SOURCE_CHANGED');
@@ -354,6 +370,7 @@ export function operations(deps: InformationDeps, store: Store) {
   const active = new Map<string, Job>();
   const retry = retryBuffer();
   const reviews = discoveryCache(ctx => scopeOf(store, ctx));
+  const observe = createObserver(deps, retry, reviews);
   let reviewing = new AbortController();
   let epoch = 0;
   let inspection = 0;
@@ -370,7 +387,7 @@ export function operations(deps: InformationDeps, store: Store) {
   async function discover(owner: Requester, id: string, signal: AbortSignal, page?: InformationPageDto,
     session?: string): Promise<InformationDiscoveryDto> {
     const combined = AbortSignal.any([signal, reviewing.signal, AbortSignal.timeout(30_000)]);
-    const ctx = await observe(deps, retry, owner, id, combined, session);
+    const ctx = await observe(owner, id, combined, session);
     combined.throwIfAborted();
     if (!ctx.writable && (await describe(deps, store, retry, ctx)).reason !== 'ADOPTION_REQUIRED') throw new ApiFailure('ACCESS_DENIED');
     const result = await reviews.discover(ctx, combined, page);
@@ -381,13 +398,13 @@ export function operations(deps: InformationDeps, store: Store) {
   async function plan(owner: Requester, id: string, selection: InformationSelectionDto,
     session?: string): Promise<PackPlanDto | InformationDiscoveryProblemDto> {
     const ticket = ++inspection;
-    const ctx = await observe(deps, retry, owner, id, undefined, session);
+    const ctx = await observe(owner, id, undefined, session);
     requireBinding(deps, ctx);
     const reviewed = reviews.reviewed(ctx, selection);
     requireAction(store, ctx, selection.action, reviewed);
     const issue = reviewed.inspect(ticket);
     const view = await localPlan(ctx, reviewed, selection);
-    const fresh = await observe(deps, retry, owner, id, undefined, session);
+    const fresh = await observe(owner, id, undefined, session);
     requireBinding(deps, fresh);
     requireAction(store, fresh, selection.action, reviewed);
     return 'reason' in view ? view : issue(fresh, view);
@@ -396,16 +413,16 @@ export function operations(deps: InformationDeps, store: Store) {
     if (deps.localGeneration) {
       for (const job of active.values()) {
         if (job.context.id !== id || job.context.owner.id !== owner.id) continue;
-        if (deps.localGeneration(owner, id) !== job.context.generation) throw new ApiFailure('ACCESS_DENIED');
+        requireBinding(deps, job.context);
         return describe(deps, store, retry, job.context, job);
       }
     }
-    const ctx = await observe(deps, retry, owner, id);
+    const ctx = await observe(owner, id);
     const job = active.get(ctx.key);
     return describe(deps, store, retry, ctx, job?.context.id === id && job.context.generation === ctx.generation ? job : undefined);
   };
   async function recheck(owner: Requester, id: string) {
-    const ctx = await observe(deps, retry, owner, id);
+    const ctx = await observe(owner, id);
     const pending = store.pending(ctx.key);
     // Reconcile by repository, but confirm only the original binding's receipt.
     if (pending && !active.has(ctx.key)) {
@@ -415,7 +432,7 @@ export function operations(deps: InformationDeps, store: Store) {
     return status(owner, id);
   }
   async function cancel(owner: Requester, id: string, operationId: string) {
-    const ctx = await observe(deps, retry, owner, id);
+    const ctx = await observe(owner, id);
     const job = active.get(ctx.key);
     if (!job || job.operationId !== operationId || job.context.owner.id !== owner.id || job.context.id !== id ||
       job.context.generation !== ctx.generation || !store.previous(id, ctx.generation, operationId)) {
@@ -444,7 +461,7 @@ export function operations(deps: InformationDeps, store: Store) {
   }
   async function start(owner: Requester, id: string, command: InformationCommandDto, session?: string): Promise<InformationStatusDto> {
     const startedIn = epoch;
-    let ctx = await observe(deps, retry, owner, id, undefined, session);
+    let ctx = await observe(owner, id, undefined, session);
     if (startedIn !== epoch) return { ...baseStatus(ctx), reason: 'CANCELLED' };
     requireBinding(deps, ctx);
     const fingerprint = sha256Hex(canonicalJson([owner.id, ctx.key, command]));
@@ -455,7 +472,7 @@ export function operations(deps: InformationDeps, store: Store) {
     requireMatch(ctx, command);
     const reviewed = reviews.reviewed(ctx, command);
     const approved = await preflight(ctx, reviewed, command);
-    if (command.planDigest) ctx = await observe(deps, retry, owner, id, undefined, session);
+    if (command.planDigest) ctx = await observe(owner, id, undefined, session);
     requireBinding(deps, ctx);
     requireMatch(ctx, command);
     reviewed.confirm(ctx);
@@ -468,7 +485,7 @@ export function operations(deps: InformationDeps, store: Store) {
     const started = Date.now();
     let failed: ReturnType<typeof operationFailure> | undefined;
     try {
-      await execute(deps, store, ctx, job, retry, row, command, reviewed, approved);
+      await execute(deps, store, observe, ctx, job, retry, row, command, reviewed, approved);
     } catch (error) {
       if (failure(error) === 'ACCESS_DENIED') retry.clear(id);
       if (!job.sent) store.finish(job.sequence, null);
