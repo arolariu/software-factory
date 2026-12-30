@@ -130,6 +130,30 @@ it('rebuilds an adopted selection with the injected encoder only on cold verific
   expect(state.writes).toBe(1);
 });
 
+it('drops cold adoption preloads before lending the source reader', async () => {
+  const { index, connect, adopt, deps, access, reader, owner, state } = await fixture();
+  await index();
+  connect('adopter');
+  await adopt('adopter', 'approve');
+  const files = await access.reader.list(await access.reader.pin(signal), signal);
+  const batches: number[] = [];
+  deps.access = async () => ({
+    ...access, writable: false,
+    reader: githubSource('42', async path => path === '' ? { id: 42, default_branch: 'trunk' }
+      : { ref: 'refs/heads/trunk', object: { type: 'commit', sha: state.source } }, {
+      list: async () => files,
+      async batch(batch) {
+        batches.push(batch.length);
+        return batch.map(file => Buffer.from(texts.get(file.path)!));
+      },
+    }),
+  });
+  using lease = await reader.current(owner, 'adopter', signal);
+  expect(batches).toEqual([3]);
+  await lease.ctx.reader.read(lease.ctx.pin, files[0]!, signal);
+  expect(batches).toEqual([3, 1]);
+});
+
 it('distinguishes empty, missing, stale, changed and deleted heads without writes', async () => {
   const { state, current, index, reader, access, deps } = await fixture(new Map([['vide.md', ' ']]));
   await expect(current()).rejects.toThrow('NOT_INDEXED');
@@ -300,12 +324,11 @@ it('invalidates leases as soon as narrowing is reserved, even when publication f
   await expect(current()).rejects.toThrow('UNVERIFIED');
 });
 
-it('accounts for serialized data and live retirees, never bypassing the 80 MiB limit', async () => {
-  const { current, reader, index, id, state } = await fixture();
+it('accounts for retained data and live retirees, never bypassing the 80 MiB limit', async () => {
+  const { current, reader, index, id } = await fixture();
   await index();
   const prepare = retrieval.prepareCorpus;
-  const serialized = [...state.tree.values()].reduce((bytes, text) => bytes + Buffer.byteLength(text), 0);
-  let charge = 80 * 1024 ** 2 - serialized + 1;
+  let charge = 80 * 1024 ** 2 + 1;
   const closed = vi.fn();
   using _prepares = vi.spyOn(retrieval, 'prepareCorpus').mockImplementation((...args) => {
     const corpus = prepare(...args);
@@ -320,6 +343,37 @@ it('accounts for serialized data and live retirees, never bypassing the 80 MiB l
   live[Symbol.dispose]();
   using next = await current();
   expect(next.corpus.entries).toHaveLength(3);
+});
+
+it('admits 19,020 decoded vectors with room for search indexes instead of retaining their wire charge', async () => {
+  const files = new Map<string, string>([['README.md', '# First'], ['empty.md', ' ']]);
+  for (let i = 0; i < 1001; i++) files.set(`docs/${i}.md`, `# Guide ${i} edition 1\n${'# Section\n'.repeat(18)}`);
+  const { index, current, state } = await fixture(files);
+  await index();
+  const wire = [...state.tree.values()].reduce((bytes, text) => bytes + Buffer.byteLength(text), 0);
+  expect(wire).toBeGreaterThan(50_000_000);
+  using lease = await current();
+  expect(lease.corpus.entries).toHaveLength(19_020);
+  expect(lease.corpus.bytes).toBeGreaterThan(29_214_720);
+  expect(lease.corpus.bytes).toBeLessThan(64 * 1024 ** 2);
+}, 120_000);
+
+it('charges shared file metadata once and accounts for retained record text and term storage', async () => {
+  const { index, state } = await fixture(new Map([['a.md', '# One\n# Two']]));
+  await index();
+  const [shard] = validateSnapshot(state.tree).files;
+  const { file, records } = shard!;
+  function charge(path: string, extra: string) {
+    const corpus = retrieval.prepareCorpus([{ ...shard!, file: { ...file, path },
+      records: records.map(record => ({ ...record, title: record.title + extra,
+        terms: [...record.terms, extra], frequencies: [...record.frequencies, 1] })) }], 384);
+    corpus.close();
+    return corpus.bytes;
+  }
+  const base = charge(file.path, 'a');
+  const text = '海'.repeat(60);
+  expect(charge(file.path + text, 'a') - base).toBe(120);
+  expect(charge(file.path, 'a' + text) - base).toBeGreaterThanOrEqual(480);
 });
 
 it('evicts the least recently used idle snapshot without closing an active borrower', async () => {

@@ -43,17 +43,13 @@ async function hydrate(ctx: Context, head: string, adopted: boolean, signal: Abo
   if (source.ref !== ctx.pin.ref || source.commit !== ctx.pin.commit) throw new Error('STALE');
   if (adopted) await verifyAdoption(ctx, prior, signal);
   ctx.check();
-  let serialized = 0;
-  for (const text of tree.values()) serialized += Buffer.byteLength(text);
-  const corpus = prepareCorpus(prior.files, indexMetadata.embedding.dimensions);
-  return { corpus, bytes: serialized + corpus.bytes };
+  return prepareCorpus(prior.files, indexMetadata.embedding.dimensions);
 }
 
 interface Entry {
   id: string;
   snapshot: string;
   corpus: Corpus;
-  bytes: number;
   borrowers: number;
   retired: boolean;
 }
@@ -66,7 +62,7 @@ function pool() {
   function dispose(entry: Entry) {
     if (entry.borrowers || !entry.retired) return;
     count--;
-    used -= entry.bytes;
+    used -= entry.corpus.bytes;
     entry.corpus.close();
   }
   function retire(key: string, entry: Entry) {
@@ -107,14 +103,14 @@ function pool() {
       return entry && borrow(key, entry);
     },
     makeRoom,
-    put(ctx: Context, data: Awaited<ReturnType<typeof hydrate>>) {
+    put(ctx: Context, corpus: Corpus) {
       ctx.check();
-      makeRoom(data.bytes);
+      makeRoom(corpus.bytes);
       // A cleared handle must not spring back to life if the same grant is restored.
       const snapshot = randomUUID();
       count++;
-      used += data.bytes;
-      return borrow(ctx.cacheKey, { ...data, id: ctx.id, snapshot, borrowers: 0, retired: false });
+      used += corpus.bytes;
+      return borrow(ctx.cacheKey, { corpus, id: ctx.id, snapshot, borrowers: 0, retired: false });
     },
   };
 }
@@ -139,12 +135,12 @@ export function snapshotCache() {
       const existing = cache.get(ctx.cacheKey);
       if (existing) return existing;
       cache.makeRoom(0);
-      const data = await hydrate(ctx, head, adopted, signal);
+      const corpus = await hydrate(ctx, head, adopted, signal);
       try {
         await ctx.verify();
-        return cache.put(ctx, data);
+        return cache.put(ctx, corpus);
       } catch (error) {
-        data.corpus.close();
+        corpus.close();
         throw error;
       }
     });

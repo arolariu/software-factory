@@ -26,8 +26,9 @@ function admission(deps: InformationDeps, store: Store, ctx: Context) {
 }
 
 async function checked(deps: InformationDeps, store: Store, owner: Requester, id: string, signal: AbortSignal) {
-  const ctx = await observe(deps, undefined, owner, id, signal);
-  const trust = admission(deps, store, ctx);
+  const observed = await observe(deps, undefined, owner, id, signal);
+  const trust = admission(deps, store, observed);
+  const ctx = { ...observed, ...trust, store, check, verify };
   const descriptor = canonicalJson(ctx.embedding.descriptor);
   function check() {
     signal.throwIfAborted();
@@ -41,8 +42,11 @@ async function checked(deps: InformationDeps, store: Store, owner: Requester, id
     if (change === 'ACCESS_DENIED') throw new ApiFailure('ACCESS_DENIED');
     if (change) throw new Error('STALE');
     check();
+    // Cold adoption preloads source blobs. Lend only the clean reader from
+    // the final observation, not the one that rebuilt the index.
+    ctx.reader = fresh.reader;
   }
-  return { ...ctx, ...trust, store, check, verify };
+  return ctx;
 }
 
 export function evidenceReader(deps: InformationDeps, store: Store) {
