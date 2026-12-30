@@ -244,7 +244,7 @@ async function localPlan(ctx: { packs?: InformationDeps['packs'] }, reviewed: Pi
   }
 }
 
-async function install(job: Job, approved: PackPlanDto, reviewed: Reviewed, revalidate: () => Promise<Context>) {
+async function install(job: Job, approved: PackPlanDto, revalidate: () => Promise<Context>, checkOwner: () => void) {
   const { packs } = job.context;
   if (!packs) throw new Error('PACK_MISSING');
   advance(job, 'downloading');
@@ -253,8 +253,7 @@ async function install(job: Job, approved: PackPlanDto, reviewed: Reviewed, reva
     await packs.install(approved, job.controller.signal, async completed => {
       job.done = completed;
       await revalidate();
-      reviewed.check();
-    });
+    }, checkOwner);
     job.done = job.total;
   } catch (error) {
     if (error instanceof ApiFailure || !['TIMEOUT', 'FAILED'].includes(failure(error)!)) throw error;
@@ -263,8 +262,11 @@ async function install(job: Job, approved: PackPlanDto, reviewed: Reviewed, reva
 }
 
 async function checkPacks(job: Job, command: InformationCommandDto, reviewed: Reviewed, approved: PackPlanDto,
-  revalidate: () => Promise<Context>) {
-  if (approved.missingBytes) await install(job, approved, reviewed, revalidate);
+  revalidate: () => Promise<Context>, check: () => void) {
+  if (approved.missingBytes) await install(job, approved, revalidate, () => {
+    check();
+    reviewed.check();
+  });
   const live = await localPlan(job.context, reviewed, command);
   if ('reason' in live) throw new Error(live.reason);
   const expected = { ...approved, digest: live.digest, files: approved.files.map(file => ({ ...file, installed: true })),
@@ -295,7 +297,7 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
   }
   const inventory = selectInventory(reviewed.inventory, command.selected);
   check();
-  const current = approved ? await checkPacks(job, command, reviewed, approved, revalidate) : ctx;
+  const current = approved ? await checkPacks(job, command, reviewed, approved, revalidate, check) : ctx;
   check();
   reviewed.check();
   const key = sha256Hex(canonicalJson([reviewed.retryDigest, row.scopeDigest, command.selected, ctx.author]));

@@ -164,6 +164,28 @@ it('does not download a removed or damaged file, or any other file in the same s
   expect(request).not.toHaveBeenCalled();
 });
 
+it.each(['authorization', 'transfer'])('stops a mixed install when a reusable file is damaged during %s', async when => {
+  const { root, installed, source } = fixture();
+  const third = file('third.json', 'xyz');
+  const mixed = { ...otherPack, files: [shared, second, third] };
+  const requests: string[] = [];
+  const store = packStore(root, async url => {
+    requests.push(String(url));
+    if (when === 'transfer') writeFileSync(path, 'bad');
+    return new Response(url === second.url ? 'defg' : 'xyz');
+  }, [firstPack, mixed]);
+  writeFileSync(join(source, shared.name), 'abc');
+  await store.seed([firstPack], source, signal);
+  const path = installed();
+  const plan = await store.plan([mixed]);
+  await expect(store.install(plan, signal, async () => {
+    if (when === 'authorization') writeFileSync(path, 'bad');
+  })).rejects.toThrow('INVALID_PACK');
+  expect(requests).toEqual(when === 'transfer' ? [second.url] : []);
+  expect(readdirSync(root)).toHaveLength(1);
+  await expect(store.lease(second)).rejects.toThrow('PACK_MISSING');
+});
+
 it('publishes a whole verified set once, reuses shared files offline and removes only idle files', async () => {
   const { store, open, request } = fixture();
   await store.install(await store.plan(release), signal);

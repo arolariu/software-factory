@@ -211,7 +211,8 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
     return view;
   }
 
-  async function install(view: PackPlanDto, signal: AbortSignal, beforeFile?: (completed: number) => Promise<void>) {
+  async function install(view: PackPlanDto, signal: AbortSignal, beforeFile?: (completed: number) => Promise<void>,
+    checkOwner?: () => void) {
     const review = reviews.get(view);
     requireApproval(review, view);
     if (removing) throw new Error('PACK_BUSY');
@@ -225,8 +226,13 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
         let completed = 0;
         await publishBatch(root, { async acquire(file) {
           if (beforeFile) await beforeFile(completed);
+          for (const reused of checked.files) {
+            const path = current.paths.get(reused.sha256);
+            if (path) await verified(path, reused, bounded);
+          }
           bounded.throwIfAborted();
           requireApproval(review, view);
+          checkOwner?.();
           const bytes = await files.acquire(file);
           completed++;
           return bytes;

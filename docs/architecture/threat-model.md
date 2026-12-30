@@ -299,8 +299,9 @@ scope, policy, selected groups and action. Both reviews last at most five
 minutes. No browser field supplies a path or URL. The operation rechecks the
 live binding before requests, after download and before publication. Logout
 or a changed binding cannot authorize further requests or publication.
-The store rechecks
-each caller's review and current files when its turn starts. Overlapping plans
+The store rechecks each caller's review and current files when its turn
+starts. Before each transfer it verifies reused files again and then checks
+that the owner's session, scope, receipt and review remain valid. Overlapping plans
 can share a transfer by pinned digest, never another caller's approval. A caller's
 cancellation or timeout stops a download only when no other caller needs it.
 
