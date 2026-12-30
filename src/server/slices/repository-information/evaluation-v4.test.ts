@@ -2,8 +2,8 @@ import { hash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { answerRank, macro, metrics } from './evaluation.test-helper.js';
-import manifest from './evaluation.test-data/v4/inputs/manifest.json' with { type: 'json' };
-import comparison from './evaluation.test-data/v4/results.json' with { type: 'json' };
+import manifest from './evaluation.test-data/v4/inputs/manifest.test.json' with { type: 'json' };
+import comparison from './evaluation.test-data/v4/results.test.json' with { type: 'json' };
 
 it('weights each repository once and scores absent answers as zero', () => {
   expect(macro([[1, 1, 1], [0]])).toEqual({ mrr: 0.5, recall8: 0.5 });
@@ -26,7 +26,7 @@ it('requires the complete resolved declaration, not just the identifier', () => 
 
 // Keep the final inputs opaque until acceptance. Only development is for parameter selection.
 it('binds both original readers to the same frozen inputs and offline model', () => {
-  const digest = (name: string) => hash('sha256', readFileSync(new URL(`./evaluation.test-data/v4/${name}.json`, import.meta.url)));
+  const digest = (name: string) => hash('sha256', readFileSync(new URL(`./evaluation.test-data/v4/${name}.test.json`, import.meta.url)));
   expect(digest('results')).toBe('bbd57f0e7b7bf0d64a9f4e9875291563a27e4c765432ec408d733000b02597c3');
   expect(digest('inputs/manifest')).toBe('486161e4271f95516a9324818d828b8c29a194592652e556d83bc80b26fd059e');
   expect(comparison.inputDigest).toBe(digest('inputs/manifest'));

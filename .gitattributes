@@ -1,2 +1,4 @@
 *.sh text eol=lf
 Containerfile text eol=lf
+# The frozen comparison hashes the exact bytes of these synthetic inputs.
+src/server/slices/repository-information/evaluation.test-data/**/*.test.json text eol=lf

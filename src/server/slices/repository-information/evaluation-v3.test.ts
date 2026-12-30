@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { extractDeclarations } from './declarations.js';
 import { extractDocument } from './documents.js';
-import legacy from './evaluation.test-data/v3.json' with { type: 'json' };
+import legacy from './evaluation.test-data/v3.test.json' with { type: 'json' };
 
 // The factory cases from a28a7d436 are regressions, not independent scores or support policy.
 it('locates a unique extracted section or declaration for each original v3 answer anchor', async () => {
