@@ -607,6 +607,9 @@ If you reopen Settings, the factory can show a cancellation, a model failure
 or an indexing limit with its measured values for five minutes for the same
 connection, revisions and approval. A new attempt clears the notice.
 The factory keeps up to eight such notices in memory; restarting clears them.
+If the source or index head moves before a failed command finishes checking
+the repository, the command reports the change instead of showing details
+from the old revision. Review the new revisions before trying again.
 If the model fails during adoption, the command reports the failure.
 Recheck the index to review and verify the existing branch again.
 

@@ -87,6 +87,12 @@ function requireBinding(deps: InformationDeps, ctx: Context) {
   if (deps.localGeneration && deps.localGeneration(ctx.owner, ctx.id) !== ctx.generation) throw new ApiFailure('ACCESS_DENIED');
 }
 
+function contextChange(ctx: Context, fresh: Context): InformationStatusDto['reason'] {
+  if (ctx.key !== fresh.key || ctx.generation !== fresh.generation || fresh.author !== ctx.author) return 'ACCESS_DENIED';
+  if (ctx.head !== fresh.head) return 'HEAD_CHANGED';
+  return canonicalJson(ctx.pin) === canonicalJson(fresh.pin) ? null : 'SOURCE_CHANGED';
+}
+
 // A verified parent permits a guarded rebuild, not necessarily admission of its contents.
 function knownHead(store: Store, ctx: Context) {
   const latest = store.latest(ctx.id, ctx.generation);
@@ -241,9 +247,8 @@ async function execute(deps: InformationDeps, store: Store, ctx: Context, job: J
   const staged = cached ?? await stage(store, ctx, job, !!row.adopted, command.action, inventory, check);
   advance(job, 'verifying');
   const fresh = await observe(deps, retry, ctx.owner, ctx.id);
-  if (ctx.key !== fresh.key || ctx.generation !== fresh.generation || fresh.author !== ctx.author) throw new Error('ACCESS_DENIED');
-  if (ctx.head !== fresh.head) throw new Error('HEAD_CHANGED');
-  if (canonicalJson(ctx.pin) !== canonicalJson(fresh.pin)) throw new Error('SOURCE_CHANGED');
+  const changed = contextChange(ctx, fresh);
+  if (changed) throw new Error(changed);
   requireMatch(fresh, command);
   check();
   if ('verifiedDigest' in staged) return store.finish(job.sequence, ctx.head, staged.verifiedDigest);
@@ -335,7 +340,7 @@ export function operations(deps: InformationDeps, store: Store) {
     requireBinding(deps, ctx);
     return result;
   }
-  const status = async (owner: Requester, id: string, adoption?: FailureNotice) => {
+  const status = async (owner: Requester, id: string) => {
     if (deps.localGeneration) {
       for (const job of active.values()) {
         if (job.context.id !== id || job.context.owner.id !== owner.id) continue;
@@ -346,14 +351,25 @@ export function operations(deps: InformationDeps, store: Store) {
     const ctx = await observe(deps, retry, owner, id);
     const job = active.get(ctx.key);
     const result = await describe(deps, store, retry, ctx, job?.context.id === id && job.context.generation === ctx.generation ? job : undefined);
-    // Only the adoption POST reports its failure instead of offering another verification.
-    const reportingAdoption = adoption && result.reason === 'ADOPTION_REQUIRED';
-    if (job || (result.reason && !reportingAdoption)) return result;
-    const recent = retry.recentFailure(ctx, store, adoption);
+    if (job || result.reason) return result;
+    const recent = retry.recentFailure(ctx, store);
     if (!recent) return result;
     requireBinding(deps, ctx);
     return { ...result, ...recent };
   };
+  // A failed command needs a terminal outcome even if its notice no longer applies to polls.
+  async function failedStatus(ctx: Context, notice: FailureNotice, action: InformationCommandDto['action']): Promise<InformationStatusDto> {
+    const fresh = await observe(deps, retry, ctx.owner, ctx.id);
+    const result = await describe(deps, store, retry, fresh);
+    if (result.reason && result.reason !== 'ADOPTION_REQUIRED') return result;
+    requireBinding(deps, fresh);
+    const changed = contextChange(ctx, fresh);
+    if (changed === 'ACCESS_DENIED') retry.clear(ctx.id);
+    if (changed) return { ...result, reason: changed };
+    if (result.reason && action !== 'adopt') return result;
+    const recent = retry.recentFailure(fresh, store, notice);
+    return recent ? { ...result, ...recent } : { ...result, reason: 'FAILED' };
+  }
   async function recheck(owner: Requester, id: string) {
     const ctx = await observe(deps, retry, owner, id);
     const pending = store.pending(ctx.key);
@@ -409,8 +425,9 @@ export function operations(deps: InformationDeps, store: Store) {
       }
       logEvent('info', 'INFORMATION_OPERATION', { duration_ms: Date.now() - started, 'operation.outcome': failed?.reason ?? 'success' });
     }
-    const result = await status(owner, id, command.action === 'adopt' ? notice : undefined);
-    return failed && !notice ? { ...result, ...failed } : result;
+    if (notice) return failedStatus(ctx, notice, command.action);
+    const result = await status(owner, id);
+    return failed ? { ...result, ...failed } : result;
   }
   function clearRetry() {
     retry.clear();
@@ -423,6 +440,6 @@ export function operations(deps: InformationDeps, store: Store) {
     clearRetry();
     for (const job of active.values()) if (!job.sent) job.controller.abort();
   }
-  return { status: guarded((owner, id) => status(owner, id)), discover: guarded(discover), start: guarded(start),
+  return { status: guarded(status), discover: guarded(discover), start: guarded(start),
     cancel: guarded(cancel), recheck: guarded(recheck), stop, clearRetry };
 }

@@ -10,6 +10,7 @@ import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-hel
 import { createRepositoryInformationModule } from './module.js';
 import { corpusV1, evaluationFixture, reviewAll } from './evaluation.test-helper.js';
 import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
+import { IndexLimit } from './inventory.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { validateSnapshot } from './snapshot.js';
@@ -41,6 +42,39 @@ it('limits a recent model failure to the reviewed owner, binding and source for 
   expect((await service.status(owner, id)).reason).toBe('MODEL_UNAVAILABLE');
   clock.mockReturnValue(now + 300_000);
   expect((await service.status(owner, id)).reason).toBeNull();
+});
+
+it.each(['SOURCE_CHANGED', 'ACCESS_DENIED'])('reports %s to the failed command without leaking the old limit', async reason => {
+  const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture();
+  vi.spyOn(deps.embedding, 'open').mockImplementationOnce(async () => {
+    if (reason === 'SOURCE_CHANGED') state.source = 'd'.repeat(40);
+    else state.generation++;
+    throw new IndexLimit({ resource: 'Declaration signature', unit: 'tokens', actual: 513, maximum: 512 });
+  });
+  const result = await index();
+  expect(result).toMatchObject({ reason, generation: state.generation, source: { commit: state.source } });
+  expect(result.limit).toBeUndefined();
+  const poll = await service.status(owner, id);
+  expect(poll.reason).toBeNull();
+  expect(poll.limit).toBeUndefined();
+  expect(state.writes).toBe(0);
+});
+
+it('reports a moved head to failed adoption even when the new head is already trusted', async () => {
+  const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture();
+  const trusted = await index();
+  state.head = 'a'.repeat(40);
+  vi.spyOn(deps.embedding, 'open').mockImplementationOnce(async () => {
+    state.head = trusted.head;
+    throw new Error('MODEL_UNAVAILABLE');
+  });
+  const result = await service.start(owner, id, {
+    ...await reviewAll(service, owner, id), action: 'adopt', requestId: 'return-to-trusted',
+    generation: state.generation, expectedHead: state.head, expectedSource: trusted.source!,
+  });
+  expect(result).toMatchObject({ reason: 'HEAD_CHANGED', head: trusted.head });
+  expect(await service.status(owner, id)).toMatchObject({ reason: null, head: trusted.head });
+  expect(state.writes).toBe(1);
 });
 
 it('never masks inspection, adoption or access errors and clears a model failure on denial', async () => {
