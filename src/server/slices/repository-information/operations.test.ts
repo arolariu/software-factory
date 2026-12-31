@@ -68,6 +68,20 @@ it('requires reviewed model bytes even for Markdown and releases the lease on a 
     expect(state.writes).toBe(1);
     expect(request).toHaveBeenCalledTimes(3);
     expect(release).toHaveBeenCalledTimes(3);
+    for (const file of recipe.files) await deps.packs.remove(file);
+    const refresh = { ...await reviewAll(service, owner, id), action: 'reindex' as const };
+    const unchanged = await service.plan(owner, id, refresh);
+    if ('reason' in unchanged) throw new Error(unchanged.reason);
+    expect(unchanged).toMatchObject({ files: [], missingBytes: 0 });
+    const read = vi.spyOn((await deps.access(owner, id)).reader, 'read');
+    expect(await service.start(owner, id, { ...refresh, requestId: 'offline', expectedHead: state.head,
+      expectedSource: page.source, generation: page.generation, planDigest: unchanged.digest })).toMatchObject({ state: 'current' });
+    expect(read).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(state.writes).toBe(1);
+    state.source = 'd'.repeat(40);
+    expect((await index()).reason).toBe('PACK_MISSING');
+    expect(request).toHaveBeenCalledTimes(3);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -367,6 +381,26 @@ it('withholds a model failure if the connection is revoked while polling an abse
   expect((await service.status(owner, id)).reason).toBeNull();
 });
 
+it('never mixes vectors from a restored index with different CPU results for the same recipe', async () => {
+  const files = new Map([['first.md', 'One'], ['second.md', 'Two']]);
+  const { index, deps, owner, connectionId: id, state } = await evaluationFixture(files);
+  await index();
+  const encoder = syntheticEncoder();
+  encoder.encode = async inputs => inputs.map(() => Float32Array.of(-1, ...Array<number>(383).fill(0)));
+  const restored = createRepositoryInformationModule({ ...deps, embedding: syntheticEmbedding(encoder) });
+  async function refresh(requestId: string) {
+    const command = { ...await reviewAll(restored, owner, id), requestId, action: 'reindex' as const,
+      expectedSource: (await restored.status(owner, id)).source!, generation: state.generation, expectedHead: state.head };
+    expect((await restored.start(owner, id, command)).state).toBe('current');
+  }
+  await refresh('unchanged');
+  files.set('second.md', 'Edited');
+  state.source = 'c'.repeat(40);
+  await refresh('edited');
+  const vectors = validateSnapshot(state.tree).files.flatMap(file => file.vectors);
+  expect(vectors.map(vector => Buffer.from(vector.data, 'base64').readFloatLE())).toEqual([-1, -1]);
+});
+
 it('rechecks access without reopening an unchanged batch and recomputes foreign vectors from approved files', async () => {
   const encoder = syntheticEncoder();
   const encode = vi.spyOn(encoder, 'encode');
@@ -407,6 +441,24 @@ it('rechecks access without reopening an unchanged batch and recomputes foreign 
   expect((await adopt('verified')).state).toBe('current');
   expect(encode).toHaveBeenCalledTimes(8);
   expect(state.writes).toBe(1);
+});
+
+it('does not preload or read sources when approval expires during grammar acquisition', async () => {
+  const { deps, owner, connectionId, index, state } = await evaluationFixture(new Map([['guide.ts', 'class Guide {}']]));
+  const { reader } = await deps.access(owner, connectionId);
+  const read = vi.spyOn(reader, 'read');
+  reader.preload = vi.fn(async () => undefined);
+  const lease = deps.packs!.lease;
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  vi.spyOn(deps.packs!, 'lease').mockImplementationOnce(async (...args) => {
+    const grammar = await lease(...args);
+    clock.mockReturnValue(Date.now() + 300_001);
+    return grammar;
+  });
+  expect((await index()).reason).toBe('PACK_REVIEW_CHANGED');
+  expect(reader.preload).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+  expect(state.writes).toBe(0);
 });
 
 it('narrowing survives restart even on failed publication', async () => {

@@ -91,6 +91,12 @@ it('returns the exact source ref through authenticated status without trimming U
   const status = await app.inject({ url, headers });
   expect(status.statusCode).toBe(200);
   expect(status.json().source.ref).toBe(ref);
+  const page = (await app.inject({ url: `${url}/discover`, method: 'POST', headers, payload: {} })).json();
+  const result = await app.inject({ url: `${url}/operations`, method: 'POST', headers, payload: {
+    requestId: 'exact-ref', discovery: page.fingerprint, action: 'index', generation: page.generation,
+    expectedHead: null, expectedSource: page.source, selected: [0],
+  } });
+  expect(result.json()).toMatchObject({ state: 'current', audit: { source: { ref } } });
 });
 
 it('does not download on listing, settings, or unconfirmed review', async () => {

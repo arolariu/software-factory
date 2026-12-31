@@ -116,6 +116,7 @@ function transfers(root: string, fetcher: typeof fetch) {
       claims.set(sha256, item);
     }
     return {
+      staged: (file: PackFile) => !!claims.get(file.sha256)?.result,
       async acquire(file: PackFile, revalidate: () => Promise<void>, check: () => void) {
         signal.throwIfAborted();
         const item = claims.get(file.sha256)!;
@@ -292,7 +293,7 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
           requireApproval(review, view);
           checkOwner?.('request');
         }
-        await publishBatch(root, { check: () => checkOwner?.('publish'), async acquire(file) {
+        await publishBatch(root, { staged: files.staged, check: () => checkOwner?.('publish'), async acquire(file) {
           const bytes = await files.acquire(file, revalidate, check);
           completed++;
           return bytes;

@@ -637,7 +637,7 @@ it('cleans staging when the last overlapping waiter cancels a shared stream', as
 
 it('shares verified staged bytes without publishing them if an unshared download fails', async () => {
   const started = Promise.withResolvers<void>(), response = Promise.withResolvers<Response>();
-  const { store, request } = fixture(async url => {
+  const { store, request, root } = fixture(async url => {
     if (url === shared.url) return new Response('abc');
     started.resolve();
     return response.promise;
@@ -647,6 +647,9 @@ it('shares verified staged bytes without publishing them if an unshared download
   await started.promise;
   const other = store.install(small, signal);
   await expect(store.lease(shared)).rejects.toThrow('PACK_MISSING');
+  const remaining = await statfs(root);
+  remaining.bavail = 64 * 1024 ** 2 / remaining.bsize;
+  vi.mocked(statfs).mockResolvedValueOnce(remaining);
   response.resolve(new Response('bad!'));
   await expect(first).rejects.toThrow('INVALID_PACK');
   await other;
