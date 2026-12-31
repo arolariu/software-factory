@@ -5,7 +5,7 @@ import { at, strictObject } from '../../core/schemas.js';
 export const INFORMATION_BRANCH = 'software-factory-information';
 export const informationOid = Type.String({ pattern: '^[a-f0-9]{40}(?:[a-f0-9]{24})?$' });
 export const informationSource = strictObject({
-  ref: Type.String({ pattern: '^refs/heads/[^\\s\\x00-\\x1f\\x7f]+$', maxLength: 512 }),
+  ref: Type.String({ pattern: '^refs/heads/[^\\x00-\\x20\\x7f]+$', maxLength: 512 }),
   commit: informationOid,
 });
 const label = Type.String({ minLength: 1, maxLength: 256, pattern: '^[^\\x00-\\x1f\\x7f]+$' });
