@@ -93,6 +93,7 @@
   const approval = createDeviceFlow(lifetime.signal, perform, async () => { await refreshSettings(); }, async (ctx) => {
     if (!me) { setup = await fetchSetupStatus(lifetime.signal, ctx); paired = setup.paired; }
   });
+  const repositoryApproval = $derived(approval.flow?.target.purpose === 'repository');
 
   const runDefaultsDirty = $derived(savedRunDefaults !== null && (
     (runWorkMode || null) !== (savedRunDefaults.workMode ?? null)
@@ -192,7 +193,7 @@
       setup = next.setup;
       paired = setup.paired;
     }
-    approval.resume(next.flow);
+    approval.resume(next.owner || next.flow?.target.purpose === 'portal' ? next.flow : undefined);
     // A failed lookup is not evidence of sign-out. Keep the current editors.
     if (next.owner === undefined) return;
     const sameOwner = next.owner !== null && me?.user.id === next.owner.user.id;
@@ -308,10 +309,12 @@
     {/if}
 
     {#if approval.flow || !(me && settings)}
-      <SetupClaimPanel flow={approval.flow} flowState={approval.state} bind:code {setup} {paired} {busy}
+      <SetupClaimPanel flow={approval.flow} flowState={approval.state} resumeOnly={repositoryApproval} accounts={copilotAccounts}
+        bind:code {setup} {paired} {busy}
         onPair={pair} onStartSignIn={() => approval.start({ intent: 'sign_in', hostId: 'github.com' })}
         onCheckFlow={approval.check} onCancelFlow={approval.cancel} />
-    {:else}
+    {/if}
+    {#if me && settings && (!approval.flow || repositoryApproval)}
       {@const currentSettings = settings}
       <div class="folder-tabs" bind:clientWidth={width} role="tablist" aria-label="Settings sections" use:tabKeys={(index) => selectTab(tabItems[index]!.id)}>
         {#each tabItems as tab (tab.id)}
@@ -331,7 +334,7 @@
         <ConnectionsSettingsTab active={activeTab === 'connections'} {me} settings={currentSettings} {copilotAccounts}
           {defaultCopilotAccount} {catalog} runDefaultsReady={runDefaultsStatus === 'ready'} {busy}
           onToggleRepositoryAuth={() => toggle(currentSettings)} onSignOut={() => void perform(onSignOut)}
-          onStartFlow={approval.start}
+          onStartFlow={repositoryApproval ? undefined : approval.start}
           onCheckCatalog={checkCatalog} onSetDefaultCopilotAccount={setDefaultCopilotAccount}
           onAssignCatalogModelToPhases={assignCatalogModelToPhases} />
         <AgenticSettingsTab active={activeTab === 'agentic'} {width} settings={currentSettings} {busy} {runDefaultsStatus}

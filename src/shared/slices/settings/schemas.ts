@@ -45,6 +45,15 @@ export type FlowPath = Static<typeof FlowPath>;
 /** Response schema for `POST /api/authorization/flows` and active-flow instructions. */
 export const FlowStart = strictObject({
   flowId,
+  target: Type.Union([
+    strictObject({ purpose: Type.Literal('portal') }),
+    strictObject({ purpose: Type.Literal('copilot'), accountId: Type.Optional(id) }),
+    strictObject({
+      purpose: Type.Literal('repository'),
+      repository: Type.String({ minLength: 1 }),
+      reconnect: Type.Optional(strictObject({ id, generation: Type.Integer({ minimum: 1 }) })),
+    }),
+  ]),
   expiresAt: Type.Integer({ minimum: 0 }),
   browserInstructions: strictObject({
     url: Type.Literal(GITHUB_DEVICE_VERIFICATION_URL),

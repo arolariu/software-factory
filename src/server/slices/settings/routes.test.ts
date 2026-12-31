@@ -275,7 +275,7 @@ describe('registerSettingsRoutes', () => {
     const loginFlowId = startLogin.json().flowId as string;
 
     expect((await app.inject({ url: '/api/authorization/flows', headers: { cookie: preCookie } })).json()).toMatchObject({
-      flow: { flowId: loginFlowId, browserInstructions: { userCode: 'ABCD-1234' } },
+      flow: { flowId: loginFlowId, target: { purpose: 'portal' }, browserInstructions: { userCode: 'ABCD-1234' } },
     });
     expect((await app.inject({ url: `/api/authorization/flows/${loginFlowId}`, headers: { cookie: preCookie } })).json()).toEqual({
       state: 'pending',
@@ -342,6 +342,7 @@ describe('registerSettingsRoutes', () => {
       payload: { intent: 'connect', repositoryUrl: 'https://github.com/org/repo' },
     });
     const repoFlowId = startRepo.json().flowId as string;
+    expect(startRepo.json().target).toEqual({ purpose: 'repository', repository: 'org/repo' });
     db.prepare('UPDATE management_flows SET next_poll=0 WHERE id=?').run(repoFlowId);
     await authorization!.pollNext();
 
@@ -373,6 +374,8 @@ describe('registerSettingsRoutes', () => {
       payload: { intent: 'reconnect', connectionId },
     });
     const reconnectFlowId = reconnectFlow.json().flowId as string;
+    const resumed = await app.inject({ url: '/api/authorization/flows', headers: { cookie: ownerCookie } });
+    expect(resumed.json().flow.target).toEqual({ purpose: 'repository', repository: 'org/repo', reconnect: { id: connectionId, generation: 1 } });
     expect(
       (
         await app.inject({

@@ -246,6 +246,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
     const linked = await start(signed, { intent: 'link_copilot', hostId: 'github.com' });
     expect(linked.statusCode).toBe(200);
     const linkedId = linked.json().flowId as string;
+    expect((await app.inject({ url: '/api/authorization/flows', headers: signed })).json().flow.target).toEqual({ purpose: 'copilot' });
     await due(linkedId);
     expect((await app.inject({ method: 'POST', url: `/api/authorization/flows/${linkedId}/complete`, headers: signed })).statusCode).toBe(204);
     const account = (await app.inject({ url: '/api/copilot/accounts', headers: signed })).json().items[0];

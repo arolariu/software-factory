@@ -25,6 +25,7 @@ describe('settings slice TypeBox schemas', () => {
     expect(Value.Check(FlowPath, { id: '11111111-1111-4111-8111-111111111111' })).toBe(true);
     const startedFlow = {
       flowId: '11111111-1111-4111-8111-111111111111',
+      target: { purpose: 'portal' },
       expiresAt: 1_700_000_000_000,
       browserInstructions: {
         url: 'https://github.com/login/device',
@@ -33,6 +34,7 @@ describe('settings slice TypeBox schemas', () => {
     };
     expect(Value.Check(FlowStart, startedFlow)).toBe(true);
     expect(Value.Check(ActiveFlow, { flow: startedFlow })).toBe(true);
+    expect(Value.Check(ActiveFlow, { flow: { ...startedFlow, target: { purpose: 'repository' } } })).toBe(false);
     expect(Value.Check(ActiveFlow, { flow: null })).toBe(true);
     expect(Value.Check(FlowStatus, { state: 'pending' })).toBe(true);
 

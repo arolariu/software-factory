@@ -1,6 +1,6 @@
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type { AuthorizationIntent } from '../../../shared/slices/identity/schemas.js';
-import type { FlowStatus, TeamRunsMode } from '../../../shared/slices/settings/schemas.js';
+import type { FlowStart, FlowStatus, TeamRunsMode } from '../../../shared/slices/settings/schemas.js';
 import type { HttpSessionGuards } from '../../core/http/guards.js';
 import type {
   Intent,
@@ -99,16 +99,8 @@ export interface SettingsRoutesOptions {
   /** Optional GitHub device-flow service; when omitted, only `/api/setup/*` routes are mounted. */
   readonly authorization?:
     | {
-        start(sessionId: string, intent: AuthorizationIntent): MaybePromise<{
-          flowId: string;
-          expiresAt: number;
-          browserInstructions: { url: 'https://github.com/login/device'; userCode: string };
-        }>;
-        active(sessionId: string): {
-          flowId: string;
-          expiresAt: number;
-          browserInstructions: { url: 'https://github.com/login/device'; userCode: string };
-        } | null;
+        start(sessionId: string, intent: AuthorizationIntent): MaybePromise<FlowStart>;
+        active(sessionId: string): FlowStart | null;
         status(sessionId: string, id: string): FlowStatus;
         cancel(sessionId: string, id: string): void;
         complete(

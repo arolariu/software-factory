@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { AuthorizationIntent } from '../../../shared/slices/identity/schemas.js';
 import { GITHUB_DEVICE_VERIFICATION_URL } from '../../../shared/slices/settings/constants.js';
-import type { FlowStatus } from '../../../shared/slices/settings/schemas.js';
+import type { FlowStart, FlowStatus } from '../../../shared/slices/settings/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import {
@@ -138,9 +138,22 @@ export function createAuthorizationService({
       clock() - DEVICE_FLOW_TTL_MS,
     );
   }
-  function instructions(row: { id: string; expires_at: number }, userCode: string) {
+  function approvalTarget(purpose: Row['purpose'], pending: Intent): FlowStart['target'] {
+    const { intent, target, connection } = pending;
+    if (purpose === 'repository') {
+      if (!target) throw new ApiFailure('AUTH_FLOW_NOT_READY');
+      return {
+        purpose, repository: `${target.scope}/${target.name}`,
+        ...(intent.intent === 'reconnect' && connection && { reconnect: connection }),
+      };
+    }
+    if (purpose === 'copilot' && intent.intent === 'reconnect_copilot') return { purpose, accountId: intent.copilotAccountId };
+    return { purpose };
+  }
+  function instructions(row: Pick<Row, 'id' | 'expires_at' | 'purpose'>, pending: Intent, userCode: string): FlowStart {
     return {
       flowId: row.id,
+      target: approvalTarget(row.purpose, pending),
       expiresAt: row.expires_at,
       browserInstructions: { url: GITHUB_DEVICE_VERIFICATION_URL, userCode },
     };
@@ -224,7 +237,7 @@ export function createAuthorizationService({
           vault.delete(ref);
           throw new ApiFailure('AUTH_FLOW_NOT_READY');
         }
-        return instructions({ id, expires_at: grant.expiresAt }, grant.userCode);
+        return instructions({ id, expires_at: grant.expiresAt, purpose }, pending, grant.userCode);
       } catch (error) {
         const row = find.get(id, sessionHash(sessionId));
         if (row) finish(row, 'failed');
@@ -234,8 +247,9 @@ export function createAuthorizationService({
     active(sessionId: string) {
       const row = currentFlow.get(sessionHash(sessionId), clock());
       if (!row?.credential_ref) return null;
+      if (row.requester_id && !identity.isRequesterSession(row.session_hash, { id: row.requester_id })) return null;
       const secret = vault.get<PendingSecret | ReadySecret>(row.credential_ref, binding(row.id));
-      return secret ? instructions(row, secret.userCode) : null;
+      return secret ? instructions(row, intentOf(row), secret.userCode) : null;
     },
     status(sessionId: string, id: string): FlowStatus {
       return { state: stateOf(read(sessionId, id)) };

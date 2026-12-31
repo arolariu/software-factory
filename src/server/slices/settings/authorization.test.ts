@@ -186,7 +186,9 @@ it('finishes a sign-in that was started before the upgrade', async () => {
       return db;
     },
   });
-  expect(f.service.active('s1')).toMatchObject({ flowId: 'old-flow', browserInstructions: { userCode: 'WXYZ-9876' } });
+  expect(f.service.active('s1')).toMatchObject({
+    flowId: 'old-flow', target: { purpose: 'repository', repository: 'org/repo' }, browserInstructions: { userCode: 'WXYZ-9876' },
+  });
   await f.service.pollNext();
   expect(f.device.poll).toHaveBeenCalledWith('client-1', 'old-device-code');
   expect(f.transport.verifyIdentity).toHaveBeenCalledWith(expect.objectContaining({ binding }), expect.anything(), intent.target);
@@ -203,6 +205,8 @@ it('uses default repositoryAllowed and blocks disabled copilot or non-device reg
   // Default repositoryAllowed allows repository flow start
   const repoFlow = await f.service.start('s1', { intent: 'connect', repositoryUrl: 'https://github.com/org/repo' });
   expect(repoFlow.browserInstructions.userCode).toBe('ABCD-1234');
+  f.identity.isRequesterSession.mockReturnValueOnce(false);
+  expect(f.service.active('s1')).toBeNull();
   f.service.cancel('s1', repoFlow.flowId);
 
   // Disabled copilot fails with CAPABILITY_UNAVAILABLE

@@ -6,6 +6,8 @@ import {
   MIN_FACTORY_MANAGED_CONCURRENT,
 } from '../../../shared/slices/settings/constants.js';
 import type {
+  ActiveFlow,
+  FlowStart,
   FlowStatus,
   InstanceSettings,
   RepositoryFlowResult,
@@ -19,7 +21,7 @@ import type { SessionReads } from '../../shell/session.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { MANAGEMENT_TELEMETRY_COMPONENT } from './constants.js';
-import type { DeviceApprovalFlow, SettingsSnapshot } from './types.js';
+import type { SettingsSnapshot } from './types.js';
 
 export async function readSettings(session: SessionReads, signal: AbortSignal, surface: 'settings' | 'repositories' = 'settings'): Promise<SettingsSnapshot> {
   signal.throwIfAborted();
@@ -125,7 +127,7 @@ const submitSetupPairCode = (code: string, signal: AbortSignal, traceContext?: C
 
 /** Reads any active GitHub device flow for the current session (`GET /api/authorization/flows`). */
 const fetchActiveDeviceFlow = (signal: AbortSignal, traceContext?: Context) =>
-  readSettingsJson<{ flow: DeviceApprovalFlow | null }>(
+  readSettingsJson<ActiveFlow>(
     '/api/authorization/flows',
     signal,
     undefined,
@@ -138,7 +140,7 @@ const startDeviceAuthorizationFlow = (
   signal: AbortSignal,
   traceContext?: Context,
 ) =>
-  mutateSettingsJson<DeviceApprovalFlow>(
+  mutateSettingsJson<FlowStart>(
     '/api/authorization/flows',
     'POST',
     signal,

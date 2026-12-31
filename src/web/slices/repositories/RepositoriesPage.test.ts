@@ -81,7 +81,7 @@ it('guards a draft URL, preserves it on cancelled approval and restores focus', 
   await page.viewport(1080, 720);
   show('/repositories', (url, init) => {
     if (url === '/api/authorization/flows' && init?.method === 'POST') {
-      return Response.json({ flowId: 'approval', browserInstructions: { userCode: 'TEST-CODE' } });
+      return Response.json({ flowId: 'approval', target: { purpose: 'repository', repository: 'atlas/maps' }, browserInstructions: { userCode: 'TEST-CODE' } });
     }
     if (url === '/api/authorization/flows/approval' && init?.method === 'DELETE') return new Response(null, { status: 204 });
     return undefined;
@@ -94,11 +94,55 @@ it('guards a draft URL, preserves it on cancelled approval and restores focus', 
   await rail('Settings').click();
   await page.getByRole('button', { name: 'Keep editing' }).click();
   await page.getByRole('button', { name: 'Connect GitHub' }).click();
+  await expect.element(page.getByText('Connect atlas/maps', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel authorization' }).click();
   await expect.element(url).toHaveValue('https://github.com/atlas/maps');
   await expect.element(url).toHaveFocus();
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect.element(connect).toHaveFocus();
+});
+
+it.each([
+  { target: { purpose: 'copilot' }, label: 'Link GitHub Copilot', href: '/settings#connections' },
+  { target: { purpose: 'repository', repository: 'atlas/charts' }, label: 'Connect atlas/charts', href: '/repositories#connect' },
+  { target: { purpose: 'repository', repository: 'atlas/navigator', reconnect: { id: 'one', generation: 1 } },
+    label: 'Reconnect atlas/navigator', href: '/repositories?connection=one' },
+])('only resumes $label at its own destination', async ({ target, label, href }) => {
+  const wire = show('/settings/repository?connection=two', url => url === '/api/authorization/flows'
+    ? Response.json({ flow: { flowId: 'pending', target, browserInstructions: { userCode: 'TEST-CODE' } } }) : undefined);
+  await expect.element(picker).toHaveValue('two');
+  const resume = page.getByRole('link', { name: label, exact: true });
+  await expect.element(resume).toHaveAttribute('href', href);
+  expect(root.textContent).not.toContain('TEST-CODE');
+  expect(page.getByRole('button', { name: 'Check approval' }).query()).toBeNull();
+  expect(page.getByRole('button', { name: 'Cancel authorization' }).query()).toBeNull();
+  await resume.click();
+  await expect.element(page.getByText('TEST-CODE')).toBeVisible();
+  await expect.element(page.getByText(label, { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Check approval' })).toBeEnabled();
+  expect(wire.mock.calls.some(([url, init]) => url.startsWith('/api/authorization/flows') && init?.method)).toBe(false);
+});
+
+it('only offers cancellation when a resumed reconnect has lost its reviewed generation', async () => {
+  show('/repositories?connection=one', url => url === '/api/authorization/flows' ? Response.json({ flow: {
+    flowId: 'old', target: { purpose: 'repository', repository: 'atlas/navigator', reconnect: { id: 'one', generation: 2 } },
+    browserInstructions: { userCode: 'TEST-CODE' },
+  } }) : undefined);
+  await expect.element(page.getByText(/connection changed/i)).toBeVisible();
+  expect(root.textContent).not.toContain('TEST-CODE');
+  expect(page.getByRole('button', { name: 'Check approval' }).query()).toBeNull();
+  await page.getByRole('button', { name: 'Cancel authorization' }).click();
+  await expect.element(picker).toHaveValue('one');
+});
+
+it('redirects a pending repository approval from Settings without showing its code', async () => {
+  show('/settings', url => url === '/api/authorization/flows' ? Response.json({ flow: {
+    flowId: 'pending', target: { purpose: 'repository', repository: 'atlas/navigator', reconnect: { id: 'one', generation: 1 } },
+    browserInstructions: { userCode: 'TEST-CODE' },
+  } }) : undefined);
+  await expect.element(page.getByRole('link', { name: 'Reconnect atlas/navigator' })).toHaveAttribute('href', '/repositories?connection=one');
+  expect(root.textContent).not.toContain('TEST-CODE');
+  expect(page.getByRole('button', { name: 'Cancel authorization' }).query()).toBeNull();
 });
 
 it.each([true, false])('never guesses the repository when a URL reuses a non-first ID (confirmed: %s)', async confirmed => {
@@ -109,7 +153,7 @@ it.each([true, false])('never guesses the repository when a URL reuses a non-fir
       return Response.json({ items: completed ? [hosted, { ...existing, generation: 2 }, local] : [hosted, existing] });
     }
     if (url === '/api/authorization/flows' && init?.method === 'POST') {
-      return Response.json({ flowId: 'approval', browserInstructions: { userCode: 'TEST-CODE' } });
+      return Response.json({ flowId: 'approval', target: { purpose: 'repository', repository: 'atlas/charts' }, browserInstructions: { userCode: 'TEST-CODE' } });
     }
     if (url === '/api/authorization/flows/approval') return Response.json({ state: 'ready' });
     if (url === '/api/authorization/flows/approval/complete') {

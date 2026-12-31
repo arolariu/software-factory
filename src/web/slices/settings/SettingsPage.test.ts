@@ -449,7 +449,7 @@ it('links Copilot separately and shows models and account quota in their reporte
     if (path === '/api/authorization/flows') {
       if (init?.method !== 'POST') return json({ flow: null });
       expect(init.body).toBe(JSON.stringify({ intent: 'link_copilot', hostId: 'github.com' }));
-      return json({ flowId: 'flow', browserInstructions: { userCode: 'ABCD-EFGH' } });
+      return json({ flowId: 'flow', target: { purpose: 'copilot' }, browserInstructions: { userCode: 'ABCD-EFGH' } });
     }
     if (path === '/api/authorization/flows/flow') return json({ state: 'ready' });
     if (path === '/api/authorization/flows/flow/complete') { linked = true; return noContent(); }
@@ -826,7 +826,9 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
     if (path === '/api/authorization/flows' && method === 'GET') return json({ flow: null });
     if (path === '/api/authorization/flows') {
       flowNumber++;
-      return json({ flowId: `flow-${flowNumber}`, browserInstructions: { userCode: 'ABCD-EFGH' } });
+      const target = !signed ? { purpose: 'portal' } : { purpose: 'repository', repository: 'org/repo',
+        ...(String(init?.body).includes('"intent":"reconnect"') && { reconnect: { id: 'connection', generation: 1 } }) };
+      return json({ flowId: `flow-${flowNumber}`, target, browserInstructions: { userCode: 'ABCD-EFGH' } });
     }
     if (path.startsWith('/api/authorization/flows/')) {
       if (path.endsWith('/complete')) { signed = true; claimed = true; return noContent(); }
@@ -840,7 +842,7 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
         visualEvidenceEnabled: false, instanceId: '11111111-1111-4111-8111-111111111111', deviceLabel: 'Test-Workstation',
       });
     }
-    if (path === '/api/connections') return json({ items: [{ ...hosted, id: 'connection', name: 'Sample',
+    if (path === '/api/connections') return json({ items: [{ ...hosted, id: 'connection', generation: 1, name: 'Sample',
       state: connection, access: connection === 'connected' ? 'checked' : 'denied' }] });
     if (path === '/api/connections/connection/authorization') { connection = 'needs_auth'; return noContent(); }
     if (path === '/api/auth/logout') { signed = false; return noContent(); }
@@ -944,7 +946,7 @@ it.each(['/api/authorization/flows', '/api/me'])('keeps setup usable and retries
     if (path === failed && unavailable) return new Response(null, { status: 503 });
     if (path === '/api/setup/status') return json({ state: 'claimed', paired: true, signInAvailable: true });
     if (path === '/api/authorization/flows') return json({ flow: {
-      flowId: 'existing', browserInstructions: { userCode: 'TEST-CODE' },
+      flowId: 'existing', target: { purpose: 'portal' }, browserInstructions: { userCode: 'TEST-CODE' },
     } });
     return new Response(null, { status: 401 });
   });
@@ -1001,13 +1003,15 @@ it('offers a useful recovery path after repository device approval fails', async
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     if (path === '/api/setup/status') return json({ state: 'claimed', pairingAvailable: false, signInAvailable: true });
     if (path === '/api/authorization/flows') return json({ flow: {
-      flowId: 'recovered', browserInstructions: { userCode: 'ABCD-EFGH' },
+      flowId: 'recovered', target: { purpose: 'repository', repository: 'org/repo' }, browserInstructions: { userCode: 'ABCD-EFGH' },
     } });
     if (path === '/api/authorization/flows/recovered') return json({ state: 'failed' });
-    if (path === '/api/me') return new Response(null, { status: 401 });
+    if (path === '/api/me') return ownerResponse();
+    if (path === '/api/settings/instance') return json({ repositoryEnabled: true });
+    if (path === '/api/connections') return json({ items: [] });
     return json({ revision: null, builtAt: null, runUrl: null });
   }));
-  const root = mountSetup();
+  const root = mountSetup('/repositories#connect');
   await click(root, 'Check approval');
   await vi.waitFor(() => expect(root.textContent).toContain('Check the GitHub App installation'));
   expect(root.textContent).not.toContain('ABCD-EFGH');
@@ -1017,7 +1021,7 @@ it('offers a useful recovery path after repository device approval fails', async
 it('resumes the paired browser flow after reloading without showing the pairing input again', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path) => {
     if (path === '/api/setup/status') return json({ state: 'unclaimed', pairingAvailable: true, paired: true, signInAvailable: true });
-    if (path === '/api/authorization/flows') return json({ flow: { flowId: 'recovered', browserInstructions: { userCode: 'ABCD-EFGH' } } });
+    if (path === '/api/authorization/flows') return json({ flow: { flowId: 'recovered', target: { purpose: 'portal' }, browserInstructions: { userCode: 'ABCD-EFGH' } } });
     if (path === '/api/me') return new Response(null, { status: 401 });
     return json({ revision: null, builtAt: null, runUrl: null });
   }));
@@ -1028,7 +1032,7 @@ it('resumes the paired browser flow after reloading without showing the pairing 
 
 it('allows entering a fresh host code after cancelling an expired pairing', async () => {
   let paired = true;
-  const active = { flowId: 'original', browserInstructions: { userCode: 'ABCD-EFGH' } };
+  const active = { flowId: 'original', target: { purpose: 'portal' }, browserInstructions: { userCode: 'ABCD-EFGH' } };
   vi.stubGlobal('fetch', vi.fn(async (path, init?: RequestInit) => {
     if (path === '/api/setup/status') return json({ state: 'unclaimed', pairingAvailable: true, paired, signInAvailable: true });
     if (path === '/api/me') return new Response(null, { status: 401 });
@@ -1037,7 +1041,7 @@ it('allows entering a fresh host code after cancelling an expired pairing', asyn
     if (path === '/api/setup/pair') { paired = true; return noContent(); }
     if (path === '/api/authorization/flows') {
       return init?.method === 'POST'
-        ? json({ flowId: 'new', browserInstructions: { userCode: 'WXYZ-ABCD' } })
+        ? json({ flowId: 'new', target: { purpose: 'portal' }, browserInstructions: { userCode: 'WXYZ-ABCD' } })
         : json({ flow: paired ? active : null });
     }
     return json({ revision: null, builtAt: null, runUrl: null });
@@ -1493,7 +1497,7 @@ it('signs out, reconnects a Copilot account needing auth, and renders unmeasured
     if (path === '/api/me' && signedOut) return new Response(null, { status: 401 });
     if (path === '/api/auth/logout' && init?.method === 'POST') { signedOut = true; return noContent(); }
     if (path === '/api/authorization/flows' && init?.method === 'POST') {
-      return json({ flowId: 'reauth-1', browserInstructions: { userCode: 'REAU-1234' } });
+      return json({ flowId: 'reauth-1', target: { purpose: 'copilot', accountId: 'old' }, browserInstructions: { userCode: 'REAU-1234' } });
     }
     return base(url, init);
   });
@@ -1503,6 +1507,7 @@ it('signs out, reconnects a Copilot account needing auth, and renders unmeasured
   await expect.element(page.getByText('Claude Sonnet 4')).toBeVisible();
 
   await click(root, 'Reconnect Copilot for old');
+  await expect.element(page.getByText('Reconnect Copilot for old', { exact: true })).toBeVisible();
   await expect.element(page.getByText('REAU-1234')).toBeVisible();
   expect(wire.mock.calls.some(([url, init]) =>
     url === '/api/authorization/flows' && init?.method === 'POST'
@@ -1846,7 +1851,7 @@ it('polls post-connect null artifact branch rows until settled and skips polling
       });
     }
     if (path === '/api/authorization/flows' && init?.method === 'POST') {
-      return json({ flowId: 'flow-connect', browserInstructions: { userCode: 'ABCD-1234' } });
+      return json({ flowId: 'flow-connect', target: { purpose: 'repository', repository: 'arolariu/new-repo' }, browserInstructions: { userCode: 'ABCD-1234' } });
     }
     if (path === '/api/authorization/flows/flow-connect') return json({ state: 'ready' });
     if (path === '/api/authorization/flows/flow-connect/complete' && init?.method === 'POST') {
@@ -2076,7 +2081,9 @@ it('updates flowState to ready before complete rejects and preserves repo URL, p
   wire.mockImplementation(async (url, init) => {
     const path = String(url);
     if (path === '/api/authorization/flows' && init?.method === 'POST') {
-      return json({ flowId: 'flow-conflict', browserInstructions: { userCode: 'WXYZ-9876' } });
+      const target = String(init.body).includes('"intent":"connect"')
+        ? { purpose: 'repository', repository: 'arolariu/preserved-repo' } : { purpose: 'copilot' };
+      return json({ flowId: 'flow-conflict', target, browserInstructions: { userCode: 'WXYZ-9876' } });
     }
     if (path === '/api/authorization/flows/flow-conflict') {
       return json({ state: 'ready' });

@@ -54,6 +54,12 @@
   });
   const busy = $derived(acting || lifetime.pending);
   const approval = createDeviceFlow(lifetime.signal, perform, complete);
+  const target = $derived(approval.flow?.target);
+  const approving = $derived(target?.purpose === 'repository' && (target.reconnect
+    ? address.hash !== '#connect' && active === 'connection' && (selected?.id ?? requested) === target.reconnect.id
+    : connecting));
+  const changed = $derived(target?.purpose === 'repository' && !!target.reconnect &&
+    (selected?.provider !== 'github' || selected.generation !== target.reconnect.generation));
 
   function apply(next: SettingsSnapshot) {
     message = '';
@@ -133,7 +139,7 @@
 
   async function finishApproval(cancel: boolean) {
     const flow = approval.flow;
-    if (!flow) return;
+    if (!flow || !approving || (changed && !cancel)) return;
     if (cancel) await approval.cancel(flow);
     else await approval.check(flow);
     await tick();
@@ -175,7 +181,7 @@
   }
 
   $effect(() => {
-    if (busy || approval.flow) return;
+    if (busy || approving) return;
     const poll = connections?.some(c => c.provider === 'github' && c.state === 'connected' && c.access !== 'denied' &&
       (c.artifactBranch?.state === 'provisioning' || (postConnectPoll && (!c.artifactBranch || c.artifactBranch.state === 'pending'))));
     if (!poll) { postConnectPoll = false; attempts = 0; return; }
@@ -196,7 +202,7 @@
     const { id } = target;
     const drafts = shell.drafts, store = drafts.forConnection(id), user = owner;
     const reviewed = binding, access = shell.accessVersion, trigger = document.activeElement;
-    const current = () => active === 'connection' && !connecting && !approval.flow && owner === user &&
+    const current = () => active === 'connection' && !connecting && !approving && owner === user &&
       shell.drafts === drafts && drafts.forConnection(id) === store && shell.accessVersion === access && binding === reviewed;
     disconnectReview = current;
     const confirmed = await shell.confirm?.(disconnectRequest(target));
@@ -240,7 +246,7 @@
 
 <PageHeader title={pageTitles.repositories}>
   {#snippet actions()}
-    {#if owner && !approval.flow && connections?.length}
+    {#if owner && !approving && connections?.length}
       <button type="button" bind:this={connectButton} disabled={busy} aria-expanded={connecting}
         onclick={() => toggleConnect(!connecting)}>{connecting ? 'Close' : 'Connect repository'}</button>
     {/if}
@@ -255,9 +261,10 @@
 {#if owner === null}
   <SignedOutPanel heading="Sign in to manage repositories" detail="Finish setup or sign in with GitHub in Settings." />
 {:else if approval.flow}
-  <SetupClaimPanel flow={approval.flow} flowState={approval.state} {busy}
+  <SetupClaimPanel flow={approval.flow} flowState={approval.state} {busy} {changed} resumeOnly={!approving}
     onCheckFlow={() => finishApproval(false)} onCancelFlow={() => finishApproval(true)} />
-{:else if owner && (connections || connecting)}
+{/if}
+{#if owner && !approving && (connections || connecting)}
   <section class="sheet repositories" aria-label="Repository management">
     {#if connecting}
       <div class="content">
@@ -272,7 +279,7 @@
           <label class="field">GitHub repository URL
             <input type="url" bind:this={input} bind:value={repo} disabled={busy} placeholder="https://github.com/org/repo" required />
           </label>
-          <button class="primary" type="submit" disabled={busy || !enabled || !repo}>Connect GitHub</button>
+          <button class="primary" type="submit" disabled={busy || !!approval.flow || !enabled || !repo}>Connect GitHub</button>
         </form>
         <LocalGitConnect disabled={busy} onConnected={localConnected} />
       </div>
@@ -331,7 +338,7 @@
                     {#if connection.provider === 'local_git'}
                       <LocalGitConnect disabled={busy} onConnected={localConnected} reconnect={connection} bind:trigger={reconnect} />
                     {:else}
-                      <button type="button" bind:this={reconnect} disabled={busy || !enabled}
+                      <button type="button" bind:this={reconnect} disabled={busy || !!approval.flow || !enabled}
                         onclick={() => approval.start({ intent: 'reconnect', connectionId: connection.id })}>{`Reconnect ${connection.name}`}</button>
                     {/if}
                     <button class="danger-action" type="button" aria-haspopup="dialog"
@@ -354,7 +361,7 @@
       {/if}
     {/if}
   </section>
-{:else if busy}
+{:else if busy && !approval.flow}
   <p role="status">Loading repositories…</p>
 {/if}
 

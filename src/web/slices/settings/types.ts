@@ -1,12 +1,12 @@
 import type { CopilotAccountsDto, CopilotCatalogDto, MeDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import type { RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
-import type { InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
+import type { FlowStart, InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
 import type { Outcome } from '../../shell/http/pending.js';
 
 export type SettingsSnapshot = {
   setup: SetupStatus | undefined;
-  flow: DeviceApprovalFlow | undefined;
+  flow: FlowStart | undefined;
   unavailable: readonly string[];
 } & ({ owner: undefined; refreshSession?: true } | { owner: null; expired?: true } | {
   owner: MeDto;
@@ -27,14 +27,6 @@ export type StatusFamily = 'ready' | 'working' | 'action' | 'waiting' | 'failed'
 export interface StatusBadge {
   readonly text: string;
   readonly family: StatusFamily;
-}
-
-/** Active GitHub device authorization instructions displayed in the approval panel. */
-export interface DeviceApprovalFlow {
-  readonly flowId: string;
-  readonly browserInstructions: {
-    readonly userCode: string;
-  };
 }
 
 /** Loading/availability lifecycle state for the run-defaults model catalog dropdowns. */

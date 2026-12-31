@@ -2229,7 +2229,8 @@ it('refreshes the top bar avatar and repository scope immediately when signing i
     if (url === '/api/setup/status') return Response.json({ state: 'claimed', pairingAvailable: false, paired: false, signInAvailable: true });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url === '/api/authorization/flows' && init?.method === 'POST') {
-      return Response.json({ flowId: 'f1', expiresAt: Date.now() + 60_000, browserInstructions: { url: 'https://github.com/login/device', userCode: 'ABCD-1234' } });
+      return Response.json({ flowId: 'f1', target: { purpose: 'portal' }, expiresAt: Date.now() + 60_000,
+        browserInstructions: { url: 'https://github.com/login/device', userCode: 'ABCD-1234' } });
     }
     if (url === '/api/authorization/flows') return Response.json({ flow: null });
     if (url === '/api/authorization/flows/f1') return Response.json({ state: 'ready' });

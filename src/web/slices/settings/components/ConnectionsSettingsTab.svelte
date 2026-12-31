@@ -36,7 +36,7 @@
     busy: boolean;
     onToggleRepositoryAuth: () => void;
     onSignOut: () => void;
-    onStartFlow: (intent: AuthorizationIntent) => void;
+    onStartFlow: ((intent: AuthorizationIntent) => void) | undefined;
     onCheckCatalog: (accountId: string) => void;
     onSetDefaultCopilotAccount: (accountId: string | null) => void;
     onAssignCatalogModelToPhases: (model: CatalogModelDto) => void;
@@ -90,7 +90,7 @@
         {/if}
       </div>
       {#if settings.copilotEnabled}
-        <button type="button" disabled={busy} onclick={() => onStartFlow({ intent: 'link_copilot', hostId: 'github.com' })}>Link GitHub Copilot</button>
+        <button type="button" disabled={busy || !onStartFlow} onclick={() => onStartFlow?.({ intent: 'link_copilot', hostId: 'github.com' })}>Link GitHub Copilot</button>
       {/if}
     </div>
     {#if settings.copilotEnabled}
@@ -112,8 +112,8 @@
                 </span>
                 <div class="controls">
                   {#if account.state === 'needs_auth'}
-                    <button type="button" disabled={busy}
-                      onclick={() => onStartFlow({ intent: 'reconnect_copilot', copilotAccountId: account.id })}>{`Reconnect Copilot for ${account.accountLabel}`}</button>
+                    <button type="button" disabled={busy || !onStartFlow}
+                      onclick={() => onStartFlow?.({ intent: 'reconnect_copilot', copilotAccountId: account.id })}>{`Reconnect Copilot for ${account.accountLabel}`}</button>
                   {:else}
                     <button type="button" disabled={busy}
                       onclick={() => onCheckCatalog(account.id)}>{`Check Copilot catalog for ${account.accountLabel}`}</button>
