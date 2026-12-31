@@ -15,6 +15,246 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('pins the exact GitHub default even when trimming would select another valid branch', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
+  const { owner, id, module, pin, index } = pair.github;
+  await index();
+  pair.changeDefault('reviewed\u00a0');
+  const path = '/repos/fixture/catalog/git/ref/heads/reviewed%C2%A0';
+  pair.respondOnce(path, async () => Response.json({
+    ref: 'refs/heads/reviewed\u00a0', object: { type: 'commit', sha: pin.commit },
+  }));
+  const start = pair.paths.length;
+  const status = await module.status(owner, id);
+  expect(status.source).toEqual({ ref: 'refs/heads/reviewed\u00a0', commit: pin.commit });
+  expect(status.state).toBe('stale');
+  expect(pair.paths.slice(start, start + 3)).toEqual(['/repos/fixture/catalog', '/user', path]);
+});
+
+it('requires the bound GitHub repository ID and explicit boolean push permission', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
+  const { owner, id, module } = pair.github;
+  const repo = '/repos/fixture/catalog';
+  for (const permissions of [undefined, null, { push: 'true' }, { push: 1 }]) {
+    pair.respondOnce(repo, async () => Response.json({ id: 91, default_branch: 'reviewed', permissions }));
+    expect(await module.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'ACCESS_DENIED' });
+  }
+  const start = pair.paths.length;
+  pair.respondOnce(repo, async () => Response.json({ id: 92, default_branch: 'reviewed', permissions: { push: true } }));
+  await expect(module.status(owner, id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(pair.paths.slice(start)).toEqual([repo]);
+});
+
+it.each(['/user', '/repos/fixture/catalog/git/ref/heads/release/next'])(
+  'retires the old grant on GitHub default drift before a stalled %s fails', async path => {
+    const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
+    const { owner, id, module, index, costs } = pair.github;
+    await index();
+    const signal = new AbortController().signal;
+    const result = await module.candidates(owner, id, { text: 'Ballast' }, signal);
+    const selection = { snapshot: result.snapshot!, id: result.candidates[0]!.id };
+    const resolve = () => module.resolve(owner, id, selection, signal);
+    const before = costs().reads;
+    const entered = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    pair.changeDefault('release/next');
+    pair.respondOnce(path, () => {
+      entered.resolve();
+      return response.promise;
+    });
+    const status = module.status(owner, id);
+    await Promise.race([entered.promise, status.then(() => { throw new Error('Missing probe'); })]);
+    pair.changeDefault('reviewed');
+    try {
+      await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+    } finally {
+      response.resolve(Response.json({}));
+      await expect(status).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    }
+    await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+    expect(costs().reads).toEqual(before);
+  },
+);
+
+it('verifies GitHub metadata once per observation around warm search and resolution', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
+  const { owner, id, module, index } = pair.github;
+  const signal = new AbortController().signal;
+  const search = () => module.candidates(owner, id, { text: 'Ballast' }, signal);
+  const repo = '/repos/fixture/catalog';
+  const observation = [repo, '/user', `${repo}/git/ref/heads/reviewed`, `${repo}/git/ref/heads/software-factory-information`];
+  await index();
+  await search();
+  pair.forbidWrite();
+  const start = pair.paths.length;
+  const result = await search();
+  expect(result.reason).toBeNull();
+  expect.soft(pair.paths.slice(start)).toEqual([...observation, ...observation]);
+  const selection = { snapshot: result.snapshot!, id: result.candidates[0]!.id };
+  const resolve = () => module.resolve(owner, id, selection, signal);
+  const before = pair.paths.length;
+  await expect(resolve()).resolves.toMatchObject({ text: '# Ballast' });
+  expect.soft(pair.paths.slice(before)).toEqual([...observation, ...observation]);
+
+  pair.duringRead(async () => pair.changeDefault('release/next'));
+  await expect(resolve()).rejects.toMatchObject({ code: 'STALE' });
+  expect(pair.paths.at(-1)).toBe('/user');
+});
+
+it('does not retry GitHub metadata or probe a ref when the verified default is missing', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
+  const { owner, id, module } = pair.github;
+  pair.changeDefault(null);
+  const start = pair.paths.length;
+  await expect(module.discover(owner, id, new AbortController().signal)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(pair.paths.slice(start)).toEqual(['/repos/fixture/catalog', '/user']);
+});
+
+it('resolves every synthetic candidate from the same committed multilingual inputs on both providers', async () => {
+  const files = new Map([
+    ['README.md', '# Astros\nObserver les anneaux de Saturne avec un télescope.'],
+    ['eau.md', '用温度计测量海水的温度。'],
+    ['roue.md', '# Atelier\nGonfler les pneus du vélo. [pompe](pompe.js#Gonfler)'],
+    ['pompe.js', 'export function Gonfler(pression) { return pression; }'],
+  ]);
+  const encoder = syntheticEncoder(3);
+  function project(text: string) {
+    if (/海水|seawater/u.test(text)) return Float32Array.of(1, 0, 0);
+    if (/Saturne|土星/u.test(text)) return Float32Array.of(0, 1, 0);
+    return Float32Array.of(0, 0, 1);
+  }
+  encoder.encode = async inputs => inputs.map(project);
+  encoder.query = async text => project(text);
+  const pair = await pairedRepositories(files, syntheticEmbedding(encoder));
+  const signal = new AbortController().signal;
+  const reports = [];
+  for (const { module, owner, id, pin, index, costs, head } of [pair.classic, pair.github]) {
+    const { records } = await index();
+    const published = head();
+    const results = [];
+    const search = (text: string) => module.candidates(owner, id, { text }, signal);
+    for (const [text, target] of [['Measure the temperature of seawater', 'eau.md'],
+      ['用望远镜观察土星环', 'README.md'], ['Gonfler', 'pompe.js']] as const) {
+      const cold = await search(text);
+      const before = costs();
+      const { candidates, reason, snapshot } = await search(text);
+      expect(reason).toBeNull();
+      expect(candidates).toEqual(cold.candidates);
+      expect(costs()).toMatchObject({ reads: before.reads, individual: before.individual, blobGets: before.blobGets });
+      const answer = candidates.find(hit => hit.path === target)!;
+      const channel = text === 'Gonfler' ? 'exact' : 'semantic';
+      expect(answer.observations.find(item => item.channel === channel)?.rank).toBe(1);
+      if (channel === 'semantic') expect(answer.lexical.terms).toHaveLength(0);
+      const resolved = [];
+      for (const hit of candidates) {
+        const { snapshot: handle, ...item } = await module.resolve(owner, id, { snapshot: snapshot!, id: hit.id }, signal);
+        expect(handle).toBe(snapshot);
+        const { file, records: evidence } = records.find(entry => entry.file.path === hit.path)!;
+        const { start, end, kind } = evidence.find(record => record.id === hit.id)!;
+        expect(item).toEqual({ id: hit.id, path: file.path, kind, start, end, blob: file.blob, commit: pin.commit,
+          text: kind === 'section' ? Buffer.from(files.get(hit.path)!).subarray(start, end).toString() : 'Gonfler(pression)' });
+        resolved.push(item);
+      }
+      expect(resolved).toHaveLength(4);
+      expect(costs()).toMatchObject({ reads: [...before.reads, 1, 1, 1, 1], individual: before.individual,
+        blobGets: before.blobGets, pushes: before.pushes, mutations: before.mutations, updates: before.updates });
+      results.push({ candidates, resolved });
+    }
+    expect(head()).toBe(published);
+    reports.push(results);
+  }
+  expect(reports[0]).toEqual(reports[1]);
+});
+
+it('rejects moving committed refs during the single selected source read through both configured providers', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));
+  const signal = new AbortController().signal;
+  let revision = 0;
+  for (const { module, owner, id, index, costs } of [pair.classic, pair.github]) {
+    await index();
+    const result = await module.candidates(owner, id, { text: 'Ballast' }, signal);
+    const selection = { id: result.candidates[0]!.id, snapshot: result.snapshot! };
+    const before = costs();
+    pair.duringRead(async () => { pair.edit(new Map([['README.md', `# Ballast ${++revision}`]])); });
+    await expect(module.resolve(owner, id, selection, signal)).rejects.toMatchObject({ code: 'STALE' });
+    pair.duringRead();
+    expect(costs().reads).toEqual([...before.reads, 1]);
+  }
+});
+
+it('finds the same pinned answer spans through independent channels on both providers', async () => {
+  const files = new Map([
+    ['outil.js', 'export function Archiveur(valeur) {}'],
+    ['guide.md', 'marée guide'],
+    ['metric.md', '潮位測定'],
+    ['atelier.md', '# Atelier\nAccordage [repère](pont.js#Chevalet)'],
+    ['pont.js', 'export function Chevalet(corde) {}'],
+    ['kiln.md', '# 窑炉\n[资料](catalog.md#glaze)'],
+    ['catalog.md', '# Glaze\nSlip'],
+  ]);
+  for (let i = 0; i < 70; i++) files.set(`docs/${i}.md`, `note ${i}`);
+  const encoder = syntheticEncoder(4);
+  encoder.encode = async inputs => inputs.map(text => {
+    if (text.includes('潮位')) return Float32Array.of(1, 0, 0, 0);
+    if (text.includes('窑炉')) return Float32Array.of(0, 0, 0, 1);
+    return text.includes('note') ? Float32Array.of(0.5, 0.5, 0, Math.SQRT1_2) : Float32Array.of(0, 0, 1, 0);
+  });
+  encoder.query = async text => {
+    if (text === 'kiln settings') return Float32Array.of(0, 0, 0, 1);
+    return text === 'tidal level' ? Float32Array.of(1, 0, 0, 0) : Float32Array.of(0, 1, 0, 0);
+  };
+  const pair = await pairedRepositories(files, syntheticEmbedding(encoder));
+  const signal = new AbortController().signal;
+  const paired = [];
+  for (const { owner, module, id, index, costs } of [pair.classic, pair.github]) {
+    await index();
+    await module.candidates(owner, id, { text: 'note' }, signal);
+    const before = costs();
+    const observed = [];
+    for (const [text, path, start, end, expected, guide] of [
+      ['Archiveur', 'outil.js', 16, 25, ['exact', 'lexical'], null],
+      ['marée', 'guide.md', 0, 12, ['lexical'], null],
+      ['tidal level', 'metric.md', 0, 12, ['semantic'], null],
+      ['accordage', 'pont.js', 16, 24, ['graph'], 'atelier.md'],
+      ['kiln settings', 'catalog.md', 0, 12, ['graph'], 'kiln.md'],
+    ] as const) {
+      const result = await module.candidates(owner, id, { text }, signal);
+      expect(result.reason).toBeNull();
+      const target = result.candidates.find(item => item.path === path && item.start === start && item.end === end);
+      expect(target?.observations.map(item => item.channel).sort()).toEqual(expected);
+      const policy = { exact: text === 'Archiveur', lexical: text === 'marée' || text === 'accordage',
+        semantic: text === 'tidal level' || text === 'kiln settings', graph: !!guide, perChannel: 1, graphSeeds: 1, graphFanOut: 1 };
+      const ablation = await module.candidates(owner, id, { text }, signal, policy);
+      const match = ablation.candidates.find(hit => hit.id === target!.id);
+      const kept = policy.graph ? 'graph' : policy.exact ? 'exact' : policy.lexical ? 'lexical' : 'semantic';
+      expect(match?.observations).toEqual(target!.observations.filter(item => item.channel === kept));
+      expect(ablation.candidates.flatMap(hit => hit.observations)).toHaveLength(guide ? 2 : 1);
+      if (guide) {
+        const direct = await module.candidates(owner, id, { text }, signal, { ...policy, graph: false });
+        expect(direct.candidates.map(hit => hit.path)).toEqual([guide]);
+      }
+      expect(costs()).toMatchObject({ reads: [...before.reads, ...observed.map(() => 1)],
+        pushes: before.pushes, mutations: before.mutations, updates: before.updates });
+      const selection = { snapshot: result.snapshot!, id: target!.id };
+      if (guide) {
+        const origin = result.candidates.find(item => item.path === guide)!;
+        expect(target!.observations[0]!.originId).toBe(origin.id);
+        await expect(module.resolve(owner, id, { ...selection, excluded: [origin.sourceId] }, signal))
+          .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+        const filtered = await module.candidates(owner, id, { text, excluded: [origin.sourceId] }, signal);
+        expect(filtered.reason).toBeNull();
+        expect(filtered.candidates.some(item => item.path === path)).toBe(false);
+      }
+      const { text: resolved } = await module.resolve(owner, id, selection, signal);
+      expect(resolved).toBe(target!.signature ?? Buffer.from(files.get(path)!).subarray(start, end).toString());
+      observed.push({ candidates: result.candidates, resolved });
+    }
+    expect(costs()).toMatchObject({ reads: [...before.reads, 1, 1, 1, 1, 1], blobGets: before.blobGets, individual: before.individual });
+    paired.push(observed);
+  }
+  expect(paired[0]).toEqual(paired[1]);
+});
+
 it.each(['classic', 'github'] as const)('reports the failed adoption command before offering verification again on %s', async connector => {
   const embedding = syntheticEmbedding();
   const pair = await pairedRepositories(new Map([['README.md', '# Reviewed']]), embedding);

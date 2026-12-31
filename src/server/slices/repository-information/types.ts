@@ -1,4 +1,5 @@
 import type { InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
+import type { InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import type SQLite from 'better-sqlite3';
 import type { githubPublication } from './github-publication.js';
@@ -39,7 +40,8 @@ export interface InformationDeps {
     descriptor: PassageEncoder['descriptor'];
     pack?: EmbeddingRecipe;
     forConnection?(id: string): InformationDeps['embedding'];
-    open(signal: AbortSignal): Promise<PassageEncoder & { release?(): Promise<void> }>;
+    // An indexing-only adapter can supply passages, never semantic observations.
+    open(signal: AbortSignal): Promise<PassageEncoder & Partial<EmbeddingLease>>;
     close?(): Promise<void>;
   };
   packs?: ReturnType<typeof packStore>;
@@ -115,7 +117,105 @@ export interface SourceReader {
   preload?(files: readonly SourceFile[], signal: AbortSignal): Promise<void>;
 }
 
-type EvidenceRecord = IndexedFile['records'][number];
+export type EvidenceRecord = IndexedFile['records'][number];
+
+export interface EvidenceQuery {
+  text: string;
+  expanded?: readonly string[];
+  excluded?: readonly string[];
+  limit?: number;
+}
+
+export interface RetrievalPolicy {
+  readonly exact: boolean;
+  readonly lexical: boolean;
+  readonly semantic: boolean;
+  readonly graph: boolean;
+  readonly perChannel: number;
+  readonly graphSeeds: number;
+  readonly graphFanOut: number;
+}
+
+type NameMatch = 'literal' | 'folded' | 'suffix' | null;
+
+export interface EvidenceCandidate extends Pick<EvidenceRecord, 'id' | 'sourceId' | 'start' | 'end' | 'kind' | 'title'> {
+  path: string;
+  duplicateKey: string;
+  signature?: string;
+  nameMatch: NameMatch;
+  expandedNameMatch: NameMatch;
+  lexical: {
+    documents: number;
+    length: number;
+    terms: readonly { term: string; frequency: number; documents: number; original: boolean; expanded: boolean }[];
+  };
+  observations: readonly {
+    channel: 'exact' | 'lexical' | 'semantic' | 'graph';
+    rank: number;
+    score: number;
+    originId?: string;
+  }[];
+}
+
+export interface CandidateResult {
+  snapshot: string | null;
+  reason: InformationStatusDto['reason'] | 'NOT_INDEXED' | 'BUILDING' | 'STALE' | 'EMPTY' | 'NO_MATCH';
+  candidates: readonly EvidenceCandidate[];
+}
+
+export interface EvidenceSelection {
+  snapshot: string;
+  id: string;
+  excluded?: readonly string[];
+}
+
+export interface ResolvedEvidence extends Pick<EvidenceCandidate, 'id' | 'path' | 'start' | 'end' | 'kind'> {
+  snapshot: string;
+  commit: string;
+  blob: string;
+  text: string;
+}
+
+export class SourceFailure extends Error {
+  readonly code: 'STALE' | 'UNVERIFIED';
+  constructor(code: 'STALE' | 'UNVERIFIED', message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+// One identity per live binding, including its cold and queued readers.
+export interface SnapshotKey {
+  id: string;
+  owner: string;
+  digest: string;
+  model: string;
+  binding: {
+    principal: string;
+    generation: number;
+    key: string;
+    refDigest: string;
+    pinDigest: string;
+    head: string | null;
+  };
+}
+
+export interface Corpus {
+  readonly entries: readonly {
+    readonly file: Readonly<SourceFile>;
+    readonly record: Readonly<EvidenceRecord>;
+    readonly duplicateKey: string;
+    readonly exclusionKey: number;
+  }[];
+  readonly bytes: number;
+  lookup(id: string): Corpus['entries'][number] | undefined;
+  targets(entry: Corpus['entries'][number]): readonly Corpus['entries'][number][];
+  named(leaf: string): Iterable<readonly { idx: number }[]>;
+  documents(term: string): number;
+  lexical(terms: readonly string[]): Iterable<readonly { idx: number; score: number }[]>;
+  score(index: number, query: Float32Array, similarity: EmbeddingLease['similarity'] | { queryNorm: number }): number;
+  close(): void;
+}
 
 export interface ExtractedFile {
   file: SourceFile;

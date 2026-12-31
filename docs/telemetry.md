@@ -81,6 +81,11 @@ input text, token IDs, vectors or worker diagnostics.
 `INFORMATION_OPERATION` reports elapsed milliseconds and the outcome.
 Look for `INFORMATION_OPERATION_FAILED` and `INFORMATION_INSPECTION_FAILED`
 when a check fails. Do not attach paths, Git authors or excerpts to logs.
+The server-only `INFORMATION_CANDIDATES` and `INFORMATION_RESOLUTION`
+debug events report only `count`: the number of candidates returned or
+whether one selection was released (zero or one). A zero does not distinguish
+an empty result from a failure. Never include queries, exclusions, handles,
+evidence IDs, observations, links, source bytes or provider errors.
 The [synthetic evaluation](../src/server/slices/repository-information/evaluation.test.ts)
 checks which shards change on refresh and what remains after deletion.
 The [paired connector tests](../src/server/core/composition/repository-information.test.ts)

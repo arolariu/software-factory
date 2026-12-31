@@ -78,7 +78,7 @@ export function createConfiguredPortal(
   const workerContext = createPortalWorkerContext(fetcher);
   const { request } = workerContext;
   const transport = createOAuthTransport(request);
-  const identity = createIdentity({ db, vault, ...setup, ...transport, fetcher: request });
+  const identity = createIdentity({ db, vault, ...setup, ...transport, fetcher: request, onRepositoryDenied });
   const localGit = setup.localSelections && createLocalGitConnector(db, setup.localSelections);
   const resolveRepository = (id: string, requester: Requester) =>
     localGit?.resolve(id, requester) ?? identity.repositoryContext(id, requester);
@@ -129,9 +129,13 @@ export function createConfiguredPortal(
     return { connection, token, subject: connection.subject };
   }
   const coordinator = createGitHubAccessCoordinator({ resolve: resolveGitHub, fetcher: request, now: Date.now });
+  function onRepositoryDenied(id: string) {
+    repositoryInformation.clearRetry(id);
+    cleanCaches();
+  }
   function deny(id: string, owner: Requester, generation: number) {
     const denied = identity.markConnectionDenied(id, owner, generation);
-    if (denied) { repositoryInformation.clearRetry(id); cleanCaches(); }
+    if (denied) onRepositoryDenied(id);
     return denied;
   }
   const githubCache = setup.repositoriesRoot ? createGitHubCache(setup.repositoriesRoot, (owner, id) => {
@@ -611,6 +615,8 @@ export function createConfiguredPortal(
     artifactBranches,
     artifactGitHub,
     syncConnectionReadOnly(requester: Requester, connectionId: string) {
+      // Classic Git connects through management rather than the OAuth callback.
+      if (localGit?.resolve(connectionId, requester)) repositoryInformation.clearRetry(connectionId);
       return repositoriesModule.sync(requester, connectionId, { provisionArtifactBranch: false });
     },
     start() {

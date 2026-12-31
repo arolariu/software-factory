@@ -105,6 +105,8 @@ To connect a GitHub.com repository, the owner enters its URL and approves a devi
 grant to its app registration and account. [Connecting](diagrams/s2-connect-a-repository-and-sync.md)
 queues a read-only [Sync](../../src/server/slices/repositories/sync.ts). On a writable repository it
 also starts a **write** in the background: it creates the owner's artifact branch.
+If GitHub denies a token refresh, Identity notifies the portal for every connection
+sharing the grant after the revocation commits. The portal retires their cached evidence.
 
 Each portal tab shares four slots across Issues and Pull Requests snapshot reads.
 One repository holds a slot through its page chain, including cursor recovery.
@@ -407,8 +409,9 @@ development tree, not from the shipped runtime.
 The slice extracts selected Markdown and declarations and enriches that
 evidence with local vectors in a single version 5 snapshot. It checks the
 resulting shards and verifies both revisions before publication.
-GitHub pins the exact default branch through the Git ref endpoint, checking
-the ref name and commit object ID without requesting commit patches.
+Each GitHub observation checks the repository ID and push permission and
+uses the exact, untrimmed default branch from that same response. The Git ref
+endpoint confirms the ref name and commit object ID without returning commit patches.
 Selection precedes blob batching, record reuse and link resolution. During
 extraction, the server yields between files after 16 ms of work so progress
 and cancellation requests can run even when all reads resolve from memory.
@@ -446,6 +449,78 @@ discards the refused stage. A new scope immediately makes the previous snapshot
 ineligible for reuse, even if publication fails.
 Neither the issue composer nor its drafting sessions depend on this index.
 
+#### Candidate discovery and resolution
+
+The server-only [reader](../../src/server/slices/repository-information/reader.ts)
+offers `candidates` and `resolve`, not a raw corpus, HTTP endpoint or final
+ranking. Neither operation publishes or refreshes an index. They check the
+owner, connection generation, repository, live source and information refs,
+private approval revision, publication receipt, pending work and processing
+versions. They recheck before returning, including after inference or a blob
+read. Confirmed drift, loss of read access or narrower approval retires the
+affected snapshot, including queued loads, active readers and query handles.
+Readers, status polls and indexing commands retire the snapshot as soon as
+they confirm a change, even if the next check stalls or fails. A changed
+GitHub default branch retires it before the principal and ref probes.
+A malformed shard found during status inspection also retires warm evidence.
+A transient Git failure, timeout or caller cancellation alone does not invalidate other reads.
+Restoring the same binding does not revive old queries. Losing write access
+alone does not revoke trusted reads.
+Classic Git uses the approved root and committed target, never working files.
+
+Up to four verified snapshots share an 80 MiB in-memory budget for retained
+records, decoded vectors, SQLite pages, graph, query permissions and exclusion
+masks. At most 16 concurrent readers share the cache. Each mask reserves one
+byte per record, with copies sharing a slot. This is an accounting limit,
+not process RSS. Cold loads check the published tree;
+adopted snapshots also require a local rebuild and comparison. One hydration
+runs at a time with up to eight waiting readers. Warm discovery still verifies
+access and both tips but reads no source blobs.
+
+The [retriever](../../src/server/slices/repository-information/retrieval.ts)
+keeps independent ranks and scores for exact declaration names, lexical
+FTS5/BM25 matches, multilingual vector similarity and verified links. The
+server can pass a `RetrievalPolicy` to `candidates`. It is copied and
+validated before the first read. The default enables all four channels.
+At least one direct channel must be enabled. The per-channel limit is 1–64
+observations (default 64, at most 256 total), not a final result count.
+Only eligible direct hits seed one hop, with 1–8 distinct seeds and 1–8
+targets per seed (both default 8). Only an explicit link between verified
+records qualifies. The entire link must fit in the origin passage; a file
+link never identifies a declaration. Until an approved graph 6 refresh,
+graph 5 can prove a Markdown link's definition only in a whole-file passage.
+
+Changing the policy reuses the same verified corpus. Disabling semantic
+search skips query inference and opens no model on a warm read. A cold
+adopted version 5 snapshot still requires an exact local rebuild, including
+its vectors. Indexing, verification and search share one bounded encoder
+runtime. A failed channel fails the query rather than returning partial
+observations. If the query encoder is unavailable, the reader still checks
+the live binding. A full encoder queue alone does not retire the snapshot,
+other readers or existing grants.
+
+Query exclusions remove evidence IDs, entire source IDs and equivalent
+copies before channel limits and traversal. Approved corpus statistics stay
+fixed. Markdown copies share a grouping key derived from the verified
+[section digest](data-model.md#repository-information). Trailing whitespace,
+file names and encoding batches do not separate copies. Different word order,
+headings or internal line endings do. Direct observations keep their own
+evidence IDs and scores. A group supplies at most one graph seed, and a seed
+with no eligible targets does not count against the limit. Equal sanitized
+signatures alone do not group distinct overloads.
+
+A query handle identifies only its returned candidates and their admitted
+origins. Only the latest eight grants per snapshot are valid, for at most five
+minutes. Resolution must repeat the original exclusions and may add more
+(256 IDs total). The server verifies required ID digests, then reconstructs
+the union of blocked copies from that same immutable snapshot. A graph-only
+hit needs at least one still-permitted original seed; an independent direct
+observation survives loss of a link. Resolution reads one pinned blob through
+the authorized source reader and checks eligibility and object identity.
+It rechecks the digest of a selected Markdown span and returns its exact
+UTF-8 byte range. For a declaration it returns just the sanitized signature.
+Neither the handle nor an evidence ID grants access by itself.
+
 #### Offline embedding
 
 The [local encoder](../../src/server/slices/repository-information/embeddings.ts)
@@ -458,7 +533,7 @@ Version 5 uses graph 6 to keep Markdown reference definitions within the
 link's own passage. Graph 5 is reproduced exactly for adoption, but is not
 reused when rebuilding graph facts. A verified graph 6 refresh at the same pin and
 scope rechecks access and both revisions without opening the encoder or
-writing to Git. No search or ranking API is exposed.
+writing to Git. No search or ranking API is exposed to the portal.
 
 One lazy CPU session takes a single query or up to 64 passages from one
 file. Both use unprefixed text and at most 512 tokens including special tokens.

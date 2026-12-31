@@ -3,7 +3,7 @@ import { onTestFinished } from 'vitest';
 import { sha256Hex } from '../../core/security/digest.js';
 import { createEmbeddingRuntime } from './embeddings.js';
 import { fixtureBytes, fixtureModel } from './fixture-model.test-helper.js';
-import type { EmbeddingBatch, PassageEncoder } from './types.js';
+import type { EmbeddingBatch, EmbeddingLease } from './types.js';
 
 // The weight-free Concat graph requires the same token and mask lengths.
 export const invalidTokenBatch: EmbeddingBatch = { input_ids: [[3, 4]], attention_mask: [[1]] };
@@ -33,8 +33,14 @@ export async function cpuFixture() {
   return { descriptor: pack.descriptor, open: (signal: AbortSignal) => runtime.open(pack, signal), close: runtime.close };
 }
 
-export function syntheticEncoder(dimensions = 384): PassageEncoder {
+export function syntheticEncoder(dimensions = 384): EmbeddingLease {
+  function encode(text: string) {
+    const vector = new Float32Array(dimensions);
+    vector[Number.parseInt(sha256Hex(text).slice(0, 6), 16) % dimensions] = 1;
+    return vector;
+  }
   return {
+    async release() {},
     descriptor: {
       modelId: 'fixture', modelRevision: 'a'.repeat(40), tokenizerVersion: 'fixture@1', dimensions,
       inputRecipe: 'fixture:batch16', pooling: 'fixture', normalization: 'l2', quantization: 'fixture', assetDigest: 'b'.repeat(64),
@@ -42,11 +48,16 @@ export function syntheticEncoder(dimensions = 384): PassageEncoder {
     budget: { maxTokens: 512, countTokens: text => Math.ceil(text.length / 16) + 2 },
     async encode(inputs, signal) {
       signal.throwIfAborted();
-      return inputs.map(text => {
-        const vector = new Float32Array(dimensions);
-        vector[Number.parseInt(sha256Hex(text).slice(0, 6), 16) % dimensions] = 1;
-        return vector;
-      });
+      return inputs.map(encode);
+    },
+    async query(text, signal) {
+      signal.throwIfAborted();
+      return encode(text);
+    },
+    similarity(a, b) {
+      let sum = 0;
+      for (let i = 0, n = a.length; i < n; i++) sum += a[i]! * b[i]!;
+      return sum;
     },
   };
 }

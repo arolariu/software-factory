@@ -1,7 +1,7 @@
 import Type from 'typebox';
 import { ApiFailure } from '../../core/http/problems.js';
 import { payload } from '../../core/provider/github-rest.js';
-import type { SourceFile, SourceReader } from './types.js';
+import { SourceFailure, type SourceFile, type SourceReader } from './types.js';
 
 const sha = Type.String({ pattern: '^[0-9a-f]{40}$' });
 const repositorySchema = Type.Object({
@@ -17,17 +17,27 @@ const treeSchema = Type.Object({
   }), { maxItems: 100_000 }),
 });
 
+function defaultRef(name: unknown) {
+  if (typeof name !== 'string' || !name) return null;
+  const parts = name.split('/');
+  // Git excludes ASCII spaces and control bytes, not Unicode whitespace.
+  if (/[\x00-\x20\x7f\\~^:?*[]/u.test(name) || name.includes('..') || name.includes('@{') || name.endsWith('.') ||
+    parts.some(part => !part || part.startsWith('.') || part.endsWith('.lock'))) {
+    return false as const;
+  }
+  return { ref: `refs/heads/${name}`, path: `/git/ref/heads/${parts.map(encodeURIComponent).join('/')}` };
+}
+
 export function githubSourceMetadata(value: unknown) {
   const { id, default_branch, permissions } = payload(repositorySchema, value);
-  const push = permissions && typeof permissions === 'object' && 'push' in permissions ? permissions.push : undefined;
-  const name = typeof default_branch === 'string' ? default_branch : '';
-  const branch = name ? name.split('/') : null;
-  const valid = branch?.every(part => part && part !== '.' && part !== '..');
+  const push = permissions && typeof permissions === 'object' && !Array.isArray(permissions) &&
+    'push' in permissions ? permissions.push : undefined;
+  const source = defaultRef(default_branch);
   const observation = {
     ...(typeof push === 'boolean' && { writable: push }),
-    ...(valid && { ref: `refs/heads/${name}` }),
+    ...(source && { ref: source.ref }),
   };
-  return { repositoryId: String(id), observation, branch };
+  return { repositoryId: String(id), observation, source };
 }
 
 export function githubSource(repositoryId: string, get: (path: string, signal: AbortSignal) => Promise<unknown>, objects?: {
@@ -45,21 +55,23 @@ export function githubSource(repositoryId: string, get: (path: string, signal: A
       files.forEach((file, i) => blobs.set(file.blob, data[i]!));
     },
     async pin(signal, observed) {
+      signal.throwIfAborted();
       const repo = verified ?? githubSourceMetadata(await get('', signal));
-      if (repo.repositoryId !== repositoryId) throw new Error('Repository binding changed');
+      if (repo.repositoryId !== repositoryId) throw new SourceFailure('STALE', 'Repository binding changed');
       if (!verified) observed?.(repo.observation);
-      if (!repo.branch) throw new ApiFailure('PROVIDER_ERROR');
-      const { ref } = repo.observation;
-      if (!ref) throw new Error('Invalid source ref');
+      if (repo.source === false) throw new SourceFailure('STALE', 'Invalid source ref');
+      if (!repo.source) throw new ApiFailure('PROVIDER_ERROR');
+      const { ref, path } = repo.source;
+      signal.throwIfAborted();
       const target = payload(Type.Object({ ref: Type.String(), object: Type.Object({ type: Type.Literal('commit'), sha }) }),
-        await get(`/git/ref/heads/${repo.branch.map(encodeURIComponent).join('/')}`, signal));
-      if (target.ref !== ref) throw new Error('Source ref changed');
+        await get(path, signal));
+      if (target.ref !== ref) throw new SourceFailure('STALE', 'Source ref changed');
       return { repositoryId, ref, commit: target.object.sha };
     },
     async list(pin, signal) {
       if (objects) return objects.list(pin.commit, signal);
       const commit = payload(Type.Object({ sha, tree: Type.Object({ sha }) }), await get(`/git/commits/${pin.commit}`, signal));
-      if (commit.sha !== pin.commit) throw new Error('Source revision changed');
+      if (commit.sha !== pin.commit) throw new SourceFailure('STALE', 'Source revision changed');
       const { tree } = payload(treeSchema, await get(`/git/trees/${commit.tree.sha}?recursive=1`, signal));
       return tree.flatMap(entry => {
         if (entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode)) return [];
@@ -73,7 +85,7 @@ export function githubSource(repositoryId: string, get: (path: string, signal: A
       if (objects) return blobs.get(file.blob) ?? (await objects.batch([file], signal))[0]!;
       const blob = payload(Type.Object({ sha, encoding: Type.Literal('base64'), content: Type.String() }),
         await get(`/git/blobs/${file.blob}`, signal));
-      if (blob.sha !== file.blob) throw new Error('Source blob mismatch');
+      if (blob.sha !== file.blob) throw new SourceFailure('UNVERIFIED', 'Source blob mismatch');
       return Buffer.from(blob.content, 'base64');
     },
   };

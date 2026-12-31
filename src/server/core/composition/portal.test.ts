@@ -28,7 +28,7 @@ import { openIdentityPortal } from './portal.test-helper.js';
 import { openManagementRuntime } from './management-runtime.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
-import { createFactoryInstanceStore } from '../../slices/settings/module.js';
+import { createAuthorizationService, createFactoryInstanceStore, createSetupStore } from '../../slices/settings/module.js';
 import type { TeamRunSettings } from '../../slices/settings/types.js';
 import { createRunEffects } from '../../slices/runs/store/run-effects.js';
 import { createRunStore } from '../../slices/runs/store/store.js';
@@ -253,6 +253,79 @@ it('starts GitHub preparation independently and retires the local status on disc
   } finally { pending.resolve(); await world.close(); }
 });
 
+it.each(['OAuth', 'device'])('retires evidence only after a matching %s reconnect denial commits', async flow => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-reconnect-'));
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
+  const vault = openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32));
+  const app = (id: string) => ({ id, clientId: id, secret: 'fixture' });
+  const host = { hostname: 'github.com', label: 'GitHub' } as const;
+  const registry = createRegistry([flow === 'OAuth'
+    ? { ...host, registrations: { portal: app('portal'), repository: app('repo') } }
+    : { ...host, deviceClientId: 'device' }]);
+  const fetcher = vi.fn<typeof fetch>();
+  const auth = createConfiguredPortal(db, { origin, registry }, vault, randomBytes(32), fetcher);
+  const { identity, transport } = auth;
+  try {
+    const setup = createSetupStore(db);
+    const pre = identity.csrf(undefined).sessionId!;
+    const tokens = { accessToken: 'ghu_fixture', refreshToken: null, expiresAt: null };
+    const proof = { subject: '42', label: 'me', avatarUrl: null, tokens };
+    const login = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+    setup.grantNativeClaim(pre);
+    setup.claimOwner(pre, { provider: 'github', host: 'github.com', subject: '42', registrationId: login.registration.binding });
+    const session = identity.persistAuthorization(pre, login.pending, login.registration, proof).sessionId!;
+    const owner = identity.resolveRequester(session)!;
+    const repositoryUrl = 'https://github.com/me/repo';
+    const connect = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl }, session, owner);
+    const id = identity.persistAuthorization(session, connect.pending, connect.registration, {
+      ...proof, repo: { id: '91', scope: '42', name: 'repo', host: 'github.com', url: repositoryUrl },
+    }).connectionId!;
+    const information = auth.portal.slices.repositoryInformation!;
+    const clear = information.clearRetry;
+    const invalidations: unknown[] = [];
+    vi.spyOn(information, 'clearRetry').mockImplementation(connection => {
+      invalidations.push([connection, db.inTransaction, identity.readGrant(id, owner)]);
+      clear(connection);
+    });
+    const intent = { intent: 'reconnect', connectionId: id } as const;
+    const service = createAuthorizationService({ db, vault, setup, registry, identity, transport, device: {
+      start: async () => ({ deviceCode: 'device', userCode: 'ABCD-1234', expiresAt: Date.now() + 60_000, intervalMs: 0 }),
+      poll: async () => ({ kind: 'authorized', tokens }),
+    } });
+    if (flow === 'device') {
+      const { flowId } = await service.start(session, intent);
+      fetcher.mockResolvedValueOnce(Response.json({ id: 42, login: 'me' })).mockImplementationOnce(async () => {
+        service.cancel(session, flowId);
+        return new Response('', { status: 404 });
+      });
+      await service.pollNext();
+      expect(service.status(session, flowId).state).toBe('cancelled');
+      expect(identity.readGrant(id, owner)).toBe('valid');
+      expect(invalidations).toEqual([]);
+    }
+    for (const subject of [41, 42]) {
+      if (flow === 'OAuth') fetcher.mockResolvedValueOnce(Response.json({ access_token: tokens.accessToken, token_type: 'bearer' }));
+      fetcher.mockResolvedValueOnce(Response.json({ id: subject, login: 'me' })).mockResolvedValueOnce(new Response('', { status: 404 }));
+      if (flow === 'OAuth') {
+        const { authorizationUrl } = identity.beginAuthorization('github', intent, session, owner);
+        const state = new URL(authorizationUrl).searchParams.get('state')!;
+        await expect(identity.completeAuthorization('github', session, { state, code: 'fixture' })).rejects.toThrow('ACCESS_DENIED');
+      } else {
+        const { flowId } = await service.start(session, intent);
+        await service.pollNext();
+        expect(service.status(session, flowId).state).toBe('failed');
+      }
+      expect(identity.readGrant(id, owner)).toBe(subject === 42 ? 'denied' : 'valid');
+      expect(invalidations).toEqual(subject === 42 ? [[id, false, 'denied']] : []);
+    }
+  } finally {
+    await auth.close();
+    vault.close();
+    db.close();
+    rmSync(root, { recursive: true });
+  }
+});
+
 it('retires the exact generation on a definitive cache authorization denial', async () => {
   const world = await teamRunPortal(() => ({ mode: 'off' }), undefined, undefined, undefined, true);
   const { server, connection, headers, transport, data } = world;
@@ -318,6 +391,9 @@ it('sends selected ADR context to the offline turn and falls back when documenta
     draftWorkItemWithClient(client, context, signal));
   const info = vi.spyOn(console, 'info').mockImplementation(() => {});
   const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
+  const information = world.auth.portal.slices.repositoryInformation!;
+  using candidates = vi.spyOn(information, 'candidates');
+  using resolve = vi.spyOn(information, 'resolve');
   try {
     const text = '# Webhook\n\nUse the outbox for webhook delivery.';
     const bytes = Buffer.from(text);
@@ -379,6 +455,8 @@ it('sends selected ADR context to the offline turn and falls back when documenta
       expect(draft.mock.calls[2]![1].repositoryDocuments).toEqual([]);
       expect(sendAndWait.mock.calls[2]![0].prompt).toBe(ideaOnlyPrompt);
       expect(open).not.toHaveBeenCalled();
+      expect(candidates).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();
       const docLogs = docLogExporter.getFinishedLogRecords().filter((r) => r.body === 'REPOSITORY_DOCUMENTATION_RETRIEVED');
       expect(docLogs.at(-1)).toMatchObject({
         severityText: 'INFO',

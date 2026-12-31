@@ -218,12 +218,11 @@ export function createIdentityStore({ db, registry, now, keepSignedIn }: Identit
     );
   }
 
-  function recordRepositoryDenial(requester: Requester, intent: Intent, subject: string): void {
-    if (!intent.connection) return;
+  function recordRepositoryDenial(requester: Requester, intent: Intent, subject: string) {
+    if (!intent.connection) return undefined;
     const original = getConnection(intent.connection.id, requester.id);
-    if (original?.subject === subject) {
-      markConnectionDenied(original.id, requester, intent.connection.generation);
-    }
+    return original?.subject === subject && markConnectionDenied(original.id, requester, intent.connection.generation)
+      ? original.id : undefined;
   }
 
   function disconnectRepository(connectionId: string, requester: Requester): void {

@@ -180,6 +180,9 @@ it('verifies cold v4 bytes without an encoder or write, then upgrades only on se
   const { service, owner, connectionId: id, state, deps, index } = await evaluationFixture(texts);
   const open = vi.spyOn(deps.embedding, 'open');
   const { reader } = await deps.access(owner, id);
+  // Preserve the original v4 fixture blob IDs, before resolution tests required real Git object IDs.
+  reader.list = async () => [...texts].map(([path, text]) =>
+    ({ path, blob: sha256Hex(text).slice(0, 40), size: Buffer.byteLength(text) }));
   const signal = new AbortController().signal;
   const pin = await reader.pin(signal);
   const inventory = selectInventory(await collectInventory(reader, pin, signal), [0]);

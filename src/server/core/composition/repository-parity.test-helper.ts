@@ -94,6 +94,7 @@ function conditionalCommit(git: (...args: string[]) => string, body: string) {
 
 function scriptedGitHub(git: (...args: string[]) => string, source: () => string) {
   const paths: string[] = [];
+  let defaultBranch: string | null = 'reviewed';
   const overrides = new Map<string, () => Promise<Response>>();
   const request: typeof fetch = async (url, options) => {
     const path = new URL(String(url)).pathname;
@@ -108,7 +109,7 @@ function scriptedGitHub(git: (...args: string[]) => string, source: () => string
       return conditionalCommit(git, String(options?.body));
     }
     const repo = { id: 91, name: 'catalog', owner: { id: 42, login: 'fixture' },
-      permissions: { push: transport.writable }, default_branch: 'reviewed' };
+      permissions: { push: transport.writable }, default_branch: defaultBranch };
     if (path === '/user') return Response.json({ id: 42, login: 'fixture', name: 'Fixture' });
     if (path === '/user/installations') return Response.json({ installations: [
       { id: 13, account: { id: 42 }, permissions: { issues: 'read', pull_requests: 'read' } },
@@ -117,6 +118,9 @@ function scriptedGitHub(git: (...args: string[]) => string, source: () => string
     if (path === '/repos/fixture/catalog' || path === '/repositories/91') return Response.json(repo);
     if (path.endsWith('/git/ref/heads/reviewed')) {
       return Response.json({ ref: 'refs/heads/reviewed', object: { type: 'commit', sha: source() } });
+    }
+    if (path.endsWith('/git/ref/heads/release/next')) {
+      return Response.json({ ref: 'refs/heads/release/next', object: { type: 'commit', sha: source() } });
     }
     if (path.endsWith('/git/ref/heads/software-factory-information')) {
       const sha = git('--git-dir', transport.remote, 'branch', '--list', '--format=%(objectname)', 'software-factory-information');
@@ -129,7 +133,8 @@ function scriptedGitHub(git: (...args: string[]) => string, source: () => string
     }
     throw new Error('Unexpected GitHub operation');
   };
-  return { paths, request, respondOnce(path: string, response: () => Promise<Response>) { overrides.set(path, response); } };
+  return { paths, request, changeDefault(branch: string | null) { defaultBranch = branch; },
+    respondOnce(path: string, response: () => Promise<Response>) { overrides.set(path, response); } };
 }
 
 async function createPair(files: ReadonlyMap<string, string>, embedding: Parameters<typeof createConfiguredPortal>[1]['embedding']) {
@@ -155,7 +160,7 @@ async function createPair(files: ReadonlyMap<string, string>, embedding: Paramet
   writeFileSync(join(root, 'README.md'), '# Uncommitted\n');
   const localSelections = createLocalSelections(db, data);
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture' }]);
-  const { paths, request, respondOnce } = scriptedGitHub(git, () => commit);
+  const { paths, request, changeDefault, respondOnce } = scriptedGitHub(git, () => commit);
   const repositoriesRoot = join(data, 'repositories');
   const packsRoot = join(data, 'packs');
   const formats = new Set([...files.keys()].map(path => formatFor(path, languagePacks)));
@@ -268,7 +273,7 @@ async function createPair(files: ReadonlyMap<string, string>, embedding: Paramet
       transport.commands.length = 0;
       return { head, batches: () => transport.commands.filter(args => args.includes('--batch')).length };
     },
-    git, repositoriesRoot, paths, respondOnce, cacheStatus: () => githubCache!.status(owner, hosted.id),
+    git, repositoriesRoot, paths, changeDefault, respondOnce, cacheStatus: () => githubCache!.status(owner, hosted.id),
     deny: () => identity.markConnectionDenied(hosted.id, owner, hosted.generation!),
   };
 }
