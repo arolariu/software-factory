@@ -250,7 +250,7 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
   return result.kind === 'unchanged' ? { verifiedDigest: treeDigest(previous) } : { tree: result.tree, previous };
 }
 
-function retryBuffer() {
+function retryBuffer(reviews: ReturnType<typeof discoveryCache>) {
   type Staged = Extract<Awaited<ReturnType<typeof stage>>, { tree: SnapshotTree }>;
   let item: { id: string; key: string; value: Staged; timer: NodeJS.Timeout } | undefined;
   const failures = new Map<string, FailureNotice>();
@@ -277,6 +277,11 @@ function retryBuffer() {
       if (!notice || notice.expires <= Date.now() || notice.binding !== bindingDigest(ctx)) return;
       if (notice.scope !== scopeOf(store, ctx).digest) return;
       return notice.failure;
+    },
+    rejected(owner: Requester, id: string, error: unknown) {
+      if (failure(error) !== 'ACCESS_DENIED') return;
+      this.clear(id);
+      if (error instanceof ProviderFailure || error instanceof BeforeDispatchFailure) reviews.retire(owner, id);
     },
     save(id: string, key: string, value: Staged) {
       clearStage();
@@ -443,15 +448,15 @@ async function describe(deps: InformationDeps, store: Store, retry: ReturnType<t
     logEvent('warn', 'INFORMATION_INSPECTION_FAILED', {}, error);
     if (error instanceof IndexLimit) return { ...status, reason: 'LIMIT_EXCEEDED', limit: error.limit };
     const reason = failure(error);
-    if (reason === 'ACCESS_DENIED') retry.clear(ctx.id);
+    retry.rejected(ctx.owner, ctx.id, error);
     return { ...status, reason: reason === 'FAILED' ? 'FOREIGN_BRANCH' : reason };
   }
 }
 
 export function operations(deps: InformationDeps, store: Store) {
   const active = new Map<string, Job>();
-  const retry = retryBuffer();
   const reviews = discoveryCache(ctx => scopeOf(store, ctx));
+  const retry = retryBuffer(reviews);
   const observe = createObserver(deps, retry, reviews);
   const reviewing = new Map<AbortController, string>();
   let epoch = 0;
@@ -461,7 +466,7 @@ export function operations(deps: InformationDeps, store: Store) {
       try {
         return await operation(owner, id, ...args);
       } catch (error) {
-        if (failure(error) === 'ACCESS_DENIED') retry.clear(id);
+        retry.rejected(owner, id, error);
         throw error;
       }
     };
@@ -620,7 +625,7 @@ export function operations(deps: InformationDeps, store: Store) {
     try {
       await execute(deps, store, observe, ctx, job, retry, row, command, reviewed, approved);
     } catch (error) {
-      if (failure(error) === 'ACCESS_DENIED') retry.clear(id);
+      retry.rejected(owner, id, error);
       if (!job.sent) store.finish(job.sequence, null);
       failed = operationFailure(job, error);
       if (job.phase === 'downloading' && failed.reason === 'CANCELLED') {

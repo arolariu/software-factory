@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { ApiFailure } from '../../../core/http/problems.js';
@@ -8,6 +9,8 @@ export type GitRoot = Pick<LocalRepository, 'root' | 'gitDir' | 'identity'>;
 export interface RefChange { ref: string; expected: string | null; next?: string }
 const zero = '0'.repeat(40);
 export const objectId = /^[a-f0-9]{40}$/;
+export const blobId = (bytes: Uint8Array) =>
+  createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 
 export function branchRef(branch: string): string {
   if (!branch || /[\x00-\x20\\~^:?*[\x7f]/u.test(branch) || branch.includes('..') ||

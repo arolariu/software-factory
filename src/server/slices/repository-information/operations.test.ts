@@ -1231,7 +1231,7 @@ it.each(['read-only', 'denied', 'forbidden', 'revoked'])('drops a refused stage 
   expect(state.writes).toBe(0);
 });
 
-it.each(['commit', 'discovery'])('drops a refused reindex after late %s denial', async phase => {
+it.each(['commit', 'discovery', 'publication'])('drops a refused reindex after late %s denial', async phase => {
   const files = new Map([['home.md', '# Original']]);
   const { service, deps, owner, connectionId: id, index, state } = await evaluationFixture(files);
   await index();
@@ -1244,13 +1244,18 @@ it.each(['commit', 'discovery'])('drops a refused reindex after late %s denial',
     expectedSource: (await service.status(owner, id)).source! };
   expect((await service.start(owner, id, { ...command, ...await reviewAll(service, owner, id), requestId: 'edit' })).reason)
     .toBe('PUSH_REFUSED');
-  if (phase === 'commit') {
+  const pending = await reviewAll(service, owner, id);
+  if (phase === 'publication') {
+    vi.spyOn(git, 'write').mockRejectedValueOnce(new ProviderFailure(403));
+    expect((await service.start(owner, id, { ...command, ...pending, requestId: 'blocked' })).reason).toBe('ACCESS_DENIED');
+  } else if (phase === 'commit') {
     vi.spyOn(git, 'commit').mockRejectedValueOnce(new ProviderFailure(403));
     expect((await service.status(owner, id)).reason).toBe('ACCESS_DENIED');
   } else {
     vi.spyOn(reader, 'list').mockRejectedValueOnce(new ProviderFailure(403));
     await expect(reviewAll(service, owner, id)).rejects.toBeInstanceOf(ProviderFailure);
   }
+  await expect(service.plan(owner, id, { ...pending, action: 'reindex' })).rejects.toThrow('ACTION_UNAVAILABLE');
   read.mockClear();
   const retry = await service.start(owner, id, { ...command, ...await reviewAll(service, owner, id), requestId: 'retry' });
   expect(retry.state).toBe('current');

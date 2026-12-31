@@ -1,7 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import { bound, checkInformationSizes } from '../../../shared/slices/repository-information/limits.js';
 import { gitBytes, streamTree } from './local-git/git.js';
-import { objectId } from './local-git/refs.js';
+import { blobId, objectId } from './local-git/refs.js';
 import { parseTree } from './local-git/source.js';
 
 interface BlobInfo { blob: string; size: number }
@@ -18,6 +18,7 @@ export function decodeBatch(bytes: Buffer, files: readonly BlobInfo[]) {
     return data;
   });
   if (offset !== bytes.length) throw new Error('Unexpected Git data');
+  if (contents.some((data, i) => blobId(data) !== files[i]!.blob)) throw new Error('Invalid Git blob');
   return contents;
 }
 
