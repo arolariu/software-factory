@@ -215,9 +215,9 @@ export function createDownload(root: string, fetcher: typeof fetch, signal: Abor
   };
 }
 
-async function space(root: string, occupied: number, extra: number) {
+async function space(root: string, total: number, allocation: number) {
   const available = await statfs(root);
-  if (occupied + extra > maxPackStorageBytes || available.bavail * available.bsize < extra + reserve) throw new Error('PACK_FULL');
+  if (total > maxPackStorageBytes || available.bavail * available.bsize < allocation + reserve) throw new Error('PACK_FULL');
 }
 
 async function exact(folder: string, expected: string[]) {
@@ -233,7 +233,7 @@ async function seedInventory(source: string, files: readonly PackFile[], extras:
 }
 
 /** Only a complete verified batch becomes visible, via a single same-volume rename. */
-export async function publishBatch(root: string, input: { acquire(file: PackFile): Promise<string> } |
+export async function publishBatch(root: string, input: { acquire(file: PackFile): Promise<string>; staged(file: PackFile): boolean } |
   { source: string; extras: readonly string[] },
   files: readonly PackFile[], current: Awaited<ReturnType<typeof inventory>>, signal: AbortSignal) {
   const missing = files.filter(file => !current.paths.has(file.sha256));
@@ -248,7 +248,9 @@ export async function publishBatch(root: string, input: { acquire(file: PackFile
   if (current.language + missing.reduce((sum, file) => sum + (file.kind ? 0 : file.bytes), 0) > maxLanguageBytes) {
     throw new Error('PACK_FULL');
   }
-  await space(root, current.bytes, extra);
+  // A previous writer can leave verified files for this waiter to rename on the same volume.
+  const allocation = 'source' in input ? extra : missing.reduce((sum, file) => sum + (input.staged(file) ? 0 : file.bytes), 0);
+  await space(root, current.bytes + extra, allocation);
   const id = randomUUID(), stage = join(root, staging + id);
   await directory(root);
   await mkdir(stage, { mode: 0o700 });

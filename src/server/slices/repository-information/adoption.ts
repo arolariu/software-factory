@@ -18,7 +18,7 @@ const previousGranite = {
 
 function readHead(tree: SnapshotTree, trusted: boolean) {
   const schema = tree.get('schema.json');
-  if (schema === structuralSchemaText) {
+  if (structuralSchemaText.matches(schema)) {
     const structure = validateStructure(tree);
     return { manifest: structure.manifest, structure, prior: null };
   }

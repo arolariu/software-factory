@@ -18,6 +18,7 @@ interface BuildInput {
   encoder: PassageEncoder | null;
   rebuildStructure?: boolean;
   reader: SourceReader;
+  checkReview?: () => void;
   packs?: InformationDeps['packs'];
   inventory: ReturnType<typeof selectInventory>;
   pin: SourcePin;
@@ -99,7 +100,8 @@ function pack(input: BuildInput, approved: Entry[], malformed: number, prunedRef
   const skipped = input.inventory.skipped + input.inventory.files.length - approved.length;
   const graph = resolveGraph(approved);
   const files = approved.map((entry, i) => ({ ...entry, ...graph.entries[i]! }));
-  const tree = new Map([['schema.json', input.encoder ? schemaText : structuralSchemaText]]);
+  const schema = input.encoder ? schemaText : structuralSchemaText;
+  const tree = new Map([['schema.json', schema.forRef(input.pin.ref)]]);
   let total = 0;
   const shards = files.map((file, index) => {
     const path = `records/${String(index).padStart(4, '0')}.json`;
@@ -212,7 +214,11 @@ async function assemble(input: BuildInput, signal: AbortSignal, adapters: Extrac
   const { old, omitted } = reusePlan;
   const selectedPathIds = new Set(old.size ? inventory.files.map(file => sha256Hex(file.path)) : []);
   const pending = inventory.files.filter(file => !omitted.has(file.path) && old.get(file.path)?.file.blob !== file.blob);
-  if (pending.length) await reader.preload?.(pending, signal);
+  input.checkReview?.();
+  if (pending.length && reader.preload) {
+    await reader.preload(pending, signal);
+    input.checkReview?.();
+  }
   const entries: Entry[] = [];
   let malformed = reusePlan.malformed;
   let recordBytes = 0;
@@ -256,6 +262,7 @@ async function prepare(input: BuildInput, signal: AbortSignal) {
   signal.throwIfAborted();
   const adapters = await extractors(input.inventory.packs, input.packs, signal, input.encoder?.budget ?? null);
   try {
+    input.checkReview?.();
     return await assemble(input, signal, adapters);
   } finally {
     adapters.release();
