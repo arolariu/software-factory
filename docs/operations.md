@@ -565,10 +565,11 @@ select **Override** beside **Factory default** to pin the current value. **Use d
 removes just that override. **Reset all to Factory defaults** restores
 inheritance for this connection. Choose **Save settings** to apply the edits.
 If a save conflicts with another settings change, your edits stay visible.
-Check them before **Reload settings** replaces them. Adding another repository
-does not move the picker or discard the draft. Losing access or replacing the
-connection closes its old editor. The picker and section tabs ask before
-discarding unsaved edits. Changing repositories does not change the work scope.
+Check them before **Reload settings** replaces them. Adding another repository,
+verifying access or retrying an unavailable lookup keeps the draft. Losing access
+or replacing the connection closes its old editor. The picker, section tabs and
+browser history ask before discarding unsaved edits. Changing repositories does
+not change the work scope.
 
 - **Languages and documents** controls eligibility, never permission. Automatic
   detection considers every supported format. You can explicitly choose
@@ -719,8 +720,8 @@ Rechecking status alone does not retry a write. Ordinary issue drafting
 does not open this encoder.
 If you reopen Repositories → Information, the factory can show a cancellation,
 a pack or model failure, or an indexing limit with its measured values for
-five minutes for the same
-connection, revisions and approval. A new attempt clears the notice.
+five minutes for the same connection, revisions and approval. A new attempt
+clears the notice.
 The factory keeps up to eight such notices in memory; restarting clears them.
 If the source or index head moves before a failed command finishes checking
 the repository, the command reports the change instead of showing details

@@ -64,7 +64,7 @@
     accessAtRead = untrack(() => shell.accessVersion);
     return read;
   }, (outcome) => {
-    if (!outcome.ok) { unavailable = ['repositories']; connections = undefined; return; }
+    if (!outcome.ok) { unavailable = ['repositories']; return; }
     apply(outcome.value);
   });
   const busy = $derived(acting || lifetime.pending);
@@ -83,12 +83,18 @@
   function apply(next: SettingsSnapshot) {
     message = '';
     unavailable = next.unavailable;
-    if (next.owner === undefined && next.refreshSession) { void shell.refreshSession?.(); return; }
-    if (owner && owner !== next.owner?.user.id) repo = '';
+    if (next.owner === undefined) {
+      if (next.refreshSession) void shell.refreshSession?.();
+      return;
+    }
+    if (owner && owner !== next.owner?.user.id) {
+      repo = '';
+      connections = undefined;
+    }
     owner = next.owner && next.owner.user.id;
     approval.resume(next.owner ? next.flow : undefined);
     enabled = !!next.owner && next.settings.repositoryEnabled;
-    connections = currentConnections(next);
+    if (!next.owner || next.connections) connections = currentConnections(next);
     if (next.owner === null && next.expired) shell.sessionExpired?.();
   }
 
@@ -125,7 +131,10 @@
     // Kit handles native hash links and their shallow history without beforeNavigate.
     window.addEventListener('click', followFragment, { capture: true, signal: lifetime.signal });
     return shell.guardLeave?.(() => information?.unsaved() ? 'unsaved Information settings' :
-      repo.trim() ? 'an unsaved repository URL' : false);
+      repo.trim() ? 'an unsaved repository URL' : false, () => {
+      repo = '';
+      information?.discard();
+    });
   });
 
   function fragmentLink(target: EventTarget | null) {
@@ -413,7 +422,9 @@
               onclick={() => changeTab(connection.id, tab.id)}>{tab.label}</button>
           {/each}
         </div>
-        {#key binding}
+        {#key active === 'information' ? JSON.stringify([connection.id, connection.repoId, connection.generation,
+          connection.provider, connection.host, 'repositoryId' in connection && connection.repositoryId,
+          'targetBranch' in connection && connection.targetBranch]) : binding}
           {#each tabs as tab (tab.id)}
             <div class="content" role="tabpanel" id={`repo-panel-${tab.id}`} aria-labelledby={`repo-tab-${tab.id}`} hidden={active !== tab.id}>
               {#if active === tab.id}

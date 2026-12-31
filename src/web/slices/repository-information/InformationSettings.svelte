@@ -64,6 +64,9 @@
   const estimate = $derived(size(estimates.reduce((total, pack) => total + pack.missing, 0)));
 
   export function unsaved() { return dirty; }
+  export function discard() {
+    if (original && dirty) update(original);
+  }
   export function downloading() { return packActive === 'download'; }
   function update(next: InformationOverrideDto) {
     draft = next;
@@ -246,7 +249,7 @@
 
 <div class="settings">
   {#if connection}
-    {#key revision}
+    {#key JSON.stringify([revision, connectionBinding(connection)])}
       <RepositoryIndex bind:this={index} {connection} {confirm} {editor} {verify} formats={local?.catalog.formats ?? []}
         busy={locked || !local || conflict || dirty || !!invalid} onComplete={inspect} />
     {/key}

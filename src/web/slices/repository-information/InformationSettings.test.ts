@@ -252,13 +252,32 @@ it('requires a new Factory impact preview for every change and saves its exact d
 
 const rebound = { ...repositories[1], generation: 2, name: 'Replacement', repoId: 'new' };
 
-it.each(['unchanged', 'rebound', 'denied'])('pins an implicit Classic Git selection when GitHub appears first (%s)', async change => {
+it.each(['owner account', 'instance settings', 'repository connections'] as const)('keeps edits when retrying a transient %s failure', async part => {
+  const endpoint = { 'owner account': '/api/me', 'instance settings': '/api/settings/instance',
+    'repository connections': '/api/connections' }[part];
+  let retrying = false;
+  show(url => {
+    if (url === '/api/authorization/flows' && !retrying) return new Response(null, { status: 503 });
+    if (url === endpoint && retrying) return new Response(null, { status: 503 });
+    return undefined;
+  });
+  await checkbox('TypeScript').click();
+  retrying = true;
+  await button('Retry repositories').click();
+  await expect.element(page.getByText(`Could not load ${part}.`)).toBeVisible();
+  await expect.element(checkbox('TypeScript')).not.toBeChecked();
+  await expect.element(save).toBeEnabled();
+});
+
+it.each(['unchanged', 'verified', 'rebound', 'denied'])('pins an implicit Classic Git selection when GitHub appears first (%s)', async change => {
   const access = Promise.withResolvers<Response>();
   const reads: string[] = [];
   sessionStorage.setItem('factory.scope', 'other');
   let generation = 1;
   const writes = show(url => {
-    if (url === '/api/connections') return Response.json({ items: [repositories[1]] });
+    if (url === '/api/connections') return Response.json({ items: [
+      change === 'verified' ? { ...repositories[1], access: 'unchecked' } : repositories[1],
+    ] });
     if (url === '/api/access-checks') return access.promise;
     if (url.endsWith('/configuration')) {
       reads.push(url);
@@ -274,7 +293,7 @@ it.each(['unchanged', 'rebound', 'denied'])('pins an implicit Classic Git select
   access.resolve(Response.json({ items: [repositories[0], next] }));
   await vi.waitFor(() => expect(picker.element().querySelector('option[value="one"]')).not.toBeNull());
   expect(picker.element()).toHaveProperty('value', 'two');
-  if (change === 'unchanged') {
+  if (change === 'unchanged' || change === 'verified') {
     await expect.element(checkbox('TypeScript')).not.toBeChecked();
     await expect.element(save).toBeEnabled();
     expect(sessionStorage.getItem('factory.scope')).toBe('other');

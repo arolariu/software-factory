@@ -77,6 +77,25 @@ it('opens repository management from the Factory rail and legacy URL without cha
   expect(sessionStorage.getItem('factory.scope')).toBe('work');
 });
 
+it('discards the URL only after confirming Back within Repositories', async () => {
+  show('/repositories');
+  await expect.element(picker).toBeVisible();
+  const link = document.createElement('a');
+  link.href = '/repositories#connect';
+  root.append(link);
+  link.click();
+  const input = page.getByLabelText('GitHub repository URL');
+  await input.fill(hosted.repositoryUrl);
+  history.back();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(input).toHaveValue(hosted.repositoryUrl);
+  history.back();
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect.element(picker).toBeVisible();
+  history.forward();
+  await expect.element(input).toHaveValue('');
+});
+
 it('guards a draft URL, preserves it on cancelled approval and restores focus', async () => {
   await page.viewport(1080, 720);
   show('/repositories', (url, init) => {
