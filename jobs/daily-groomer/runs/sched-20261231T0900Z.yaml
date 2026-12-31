@@ -9,17 +9,84 @@ version: 1
 claimedByInstanceId: inst-5eb2a14e
 leaseExpiresAt: 2026-12-31T09:45:04.369Z
 startedAt: 2026-12-31T09:00:04.369Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-31T09:00:47.718Z
+durationSec: 43
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 11.7498
+outcome: needs_decision
+summary: "The snapshot shows 13 Desktop failures already tracked by #163 and two Cargo zip-update failures worth
+  investigating. One diagnostic issue is drafted. No checkout was available to verify code-level refactorings."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (6fb35e8): 20 open PRs, 15 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: f6703a0cbdeb51c100deb81202dd2245fe50ccfa19f930853d4f20f83ae3c26a
+output:
+  reportMarkdown: >-
+    # Daily grooming report
+
+
+    **Keep Desktop failures in #163; investigate the two Cargo update failures separately unless their logs show a
+    shared cause.**
+
+
+    No checkout or source files were available, so I could not pull `main` or complete a project-by-project code review.
+    The findings below use repository metadata at `6fb35e8fbe86`.
+
+
+    | Area | Evidence | Disposition |
+
+    |---|---|---|
+
+    | Desktop CI | 13 listed Desktop runs failed, including [the run at the snapshot
+    head](https://github.com/arolariu/software-factory/actions/runs/52507279972). | Use #163 and its draft plan #164
+    rather than opening another issue. |
+
+    | Rust dependency updates | Two `zip` update runs for `/src-tauri` failed on December 26. One ran at the same commit
+    as a failed Desktop build. | One diagnostic draft below. A shared commit does not establish a shared cause. |
+
+    | Repository evidence and refresh logic | PRs #210–#213 cover indexing through verification; #215 and #216 both
+    concern refresh behavior. | Review the existing PR diffs before proposing consolidation. Their titles identify
+    related work, not duplicated code. |
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Diagnose the two failed Cargo zip updates in /src-tauri
+    summary: "Identify what blocked each dependency update and determine whether either failure belongs in the existing
+      Desktop CI issue #163."
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      The `/src-tauri` Cargo `zip` update failed in [run
+      51869144436](https://github.com/arolariu/software-factory/actions/runs/51869144436) and [run
+      51874619072](https://github.com/arolariu/software-factory/actions/runs/51874619072). The first ran at
+      `1492db62b34a`, where [Desktop also
+      failed](https://github.com/arolariu/software-factory/actions/runs/51869132300).
+
+
+      **Acceptance criteria**
+
+
+      - Record the first failing step and actionable diagnostic for each Cargo run. State whether the two updates failed
+      for the same reason.
+
+      - Compare the same-commit Desktop diagnostic. If the cause matches, link the evidence to #163 rather than creating
+      a parallel fix.
+
+      - For any independent Cargo failure, identify the smallest corrective action and verify it with a successful
+      update or equivalent dependency check.
+    labels:
+      - dependencies
+      - pipeline
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
