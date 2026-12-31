@@ -1,9 +1,9 @@
 import { hash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { answerRank, macro, metrics } from './evaluation.test-helper.js';
-import manifest from './evaluation.test-data/v4/inputs/manifest.test.json' with { type: 'json' };
-import comparison from './evaluation.test-data/v4/results.test.json' with { type: 'json' };
+import { answerRank, macro, metrics } from './spans.js';
+import manifest from '../datasets/historical/v4/inputs/manifest.test.json' with { type: 'json' };
+import comparison from '../datasets/historical/v4/results.test.json' with { type: 'json' };
 
 it('weights each repository once and scores absent answers as zero', () => {
   expect(macro([[1, 1, 1], [0]])).toEqual({ mrr: 0.5, recall8: 0.5 });
@@ -24,13 +24,16 @@ it('requires the complete resolved declaration, not just the identifier', () => 
   expect(answerRank([{ ...gold, text: 'f(x: string)' }, gold], gold)).toBe(2);
 });
 
-// Keep the final inputs opaque until acceptance. Only development is for parameter selection.
+it('preserves original fixture hashes when moved', () => {
+  const digest = (name: string) => hash('sha256', readFileSync(new URL(`../datasets/historical/${name}.test.json`, import.meta.url)));
+  expect(digest('v3')).toBe('e138e58ef8661c1524d0cfb2c0759c4e4584adce4c84764f93d30de4b915a935');
+  expect(digest('v4/results')).toBe('bbd57f0e7b7bf0d64a9f4e9875291563a27e4c765432ec408d733000b02597c3');
+  expect(digest('v4/inputs/manifest')).toBe('486161e4271f95516a9324818d828b8c29a194592652e556d83bc80b26fd059e');
+  expect(comparison.inputDigest).toBe(digest('v4/inputs/manifest'));
+  for (const [split, pin] of Object.entries(manifest)) expect(digest(`v4/inputs/${split}`), split).toBe(pin);
+});
+
 it('binds both original readers to the same frozen inputs and offline model', () => {
-  const digest = (name: string) => hash('sha256', readFileSync(new URL(`./evaluation.test-data/v4/${name}.test.json`, import.meta.url)));
-  expect(digest('results')).toBe('bbd57f0e7b7bf0d64a9f4e9875291563a27e4c765432ec408d733000b02597c3');
-  expect(digest('inputs/manifest')).toBe('486161e4271f95516a9324818d828b8c29a194592652e556d83bc80b26fd059e');
-  expect(comparison.inputDigest).toBe(digest('inputs/manifest'));
-  for (const [split, pin] of Object.entries(manifest)) expect(digest(`inputs/${split}`), split).toBe(pin);
   expect(comparison.readers[212].commit).toBe('3350e47ed31a0d09082dbcf3c73e253f2aad99c8');
   expect(comparison.readers[213].commit).toBe('a28a7d436e422b229569e3ce31c17bd1872df6fb');
   expect(comparison.model.modelRevision).toBe('ea104dacec62c0de699686887e3f920caeb4f3e3');

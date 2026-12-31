@@ -1,4 +1,17 @@
-# Offline encoder qualification
+# Offline evaluation
+
+## Historical ranking diagnostics
+
+`npm run eval -- historical` runs the original v3 expectations on today's
+extractors, retrieval and ranking with the offline BGE experiment recipe.
+It fails on a missed expectation, not just on an unsafe answer. This is a
+regression diagnostic, not an original-reader replay or a calibration set.
+The [v4 comparison](datasets/historical/v4/results.test.json) retains the
+original failures, including the missed copy exclusion. Smoke and historical
+both verify all seven historic fixture hashes, exact-span scoring, rank-eight
+cutoff and equal repository weighting. Neither reclassifies v4 as fresh.
+
+## Encoder qualification
 
 Run from the repository root with the project's pinned Node and npm:
 

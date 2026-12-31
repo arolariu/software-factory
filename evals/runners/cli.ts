@@ -19,6 +19,8 @@ if (experiment === '--dry' && !requested.length) {
   console.log(JSON.stringify({ experiment: 'embedding', dataset, cases: data.cases.length, inputs, rejected }));
 } else if (experiment === '--smoke' && !requested.length) {
   if (!test('evals/scorers')) process.exitCode = 1;
+} else if (experiment === 'historical' && !requested.length) {
+  if (!test('evaluation-v')) process.exitCode = 1;
 } else if (experiment === 'embedding') {
   for (const { id } of inputs) if (!test('evals/runners/embedding.test.ts', id)) process.exitCode = 1;
 } else if (experiment === 'production') {
@@ -27,6 +29,6 @@ if (experiment === '--dry' && !requested.length) {
   }
   if (!requested.length && !test('evals/runners/production.test.ts', 'handoff')) process.exitCode = 1;
 } else {
-  console.error('Usage: npm run eval -- --dry | --smoke | embedding [recipe ...] | production [recipe ...]');
+  console.error('Usage: npm run eval -- --dry | --smoke | historical | embedding [recipe ...] | production [recipe ...]');
   process.exitCode = 2;
 }
