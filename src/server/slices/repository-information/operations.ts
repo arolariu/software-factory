@@ -214,6 +214,7 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
     prior.manifest.selectionDigest === selectionDigest(inventory.groups)) return { verifiedDigest: treeDigest(previous) };
   signal.throwIfAborted();
   const input: Omit<Parameters<typeof buildSnapshot>[0], 'encoder'> = {
+    checkReview: check,
     reader: ctx.reader, packs: ctx.packs, pin: ctx.pin, author: ctx.author, prior, inventory, now: () => new Date(),
     // Re-screen an adopted head at a new tip without relying on access to its history.
     rebuildStructure: adopted,
