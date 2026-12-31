@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { checkedRankingPolicy, defaultRankingPolicy, rank as rankWith, selectCandidates } from './ranking.js';
+import { defaultRecipe } from './model-catalog.js';
+import { checkedRankingPolicy, defaultRankingPolicy, rank as rankWith, rankingAdapter, selectCandidates } from './ranking.js';
+import { fixtureRanking } from './ranking.test-helper.js';
 import { defaultRetrievalPolicy } from './retrieval.js';
 import type { EvidenceCandidate, EvidenceQuery, RankingPolicy } from './types.js';
 
+const fixture = fixtureRanking();
 function rank(query: EvidenceQuery, input: readonly EvidenceCandidate[]) {
-  return rankWith(query, input, defaultRankingPolicy('fixture'));
+  return rankWith(query, input, fixture.defaults(), fixture);
 }
 
 function candidate(id: string, overrides: Partial<EvidenceCandidate> = {}): EvidenceCandidate {
@@ -90,12 +93,27 @@ describe('rank', () => {
     const input = Array.from({ length: 24 }, (_, i) => candidate(String(i)));
     for (const limit of [0, -1, 1.5, NaN, Infinity]) expect(() => rank({ text: 'a', limit }, [])).toThrow();
     expect(rank({ text: 'a' }, input).hits).toHaveLength(8);
-    expect(rankWith({ text: 'a', limit: 100 }, input, { ...defaultRankingPolicy('fixture'), limit: 20 }).hits).toHaveLength(20);
+    expect(rankWith({ text: 'a', limit: 100 }, input, { ...fixture.defaults(), limit: 20 }, fixture).hits).toHaveLength(20);
     expect(rank({ text: '  ' }, input).hits).toHaveLength(0);
   });
 
   describe('ranking policy', () => {
     const query = { text: 'unload the cargo' };
+
+    it.each(['fixture', 'bge'])('does not accept a %s adapter as a release policy', model => {
+      const policy = { ...defaultRankingPolicy('granite'), model, threshold: 1, corroboration: 1 };
+      expect(() => defaultRankingPolicy(model)).toThrow('INVALID_REQUEST');
+      expect(() => checkedRankingPolicy(policy)).toThrow('INVALID_REQUEST');
+      expect(() => rankWith(query, [], policy)).toThrow('INVALID_REQUEST');
+    });
+
+    it('never permits an adapter to replace release calibration or a caller to supply one as settings', () => {
+      const policy = defaultRankingPolicy('granite');
+      expect(() => rankingAdapter(defaultRecipe.descriptor, policy)).toThrow('INVALID_REQUEST');
+      expect(() => checkedRankingPolicy({ ...policy, ranking: fixture } as RankingPolicy)).toThrow('INVALID_REQUEST');
+      expect(() => rankWith(query, [], policy, fixture)).toThrow('INVALID_REQUEST');
+      expect(() => fixture.checked({ ...fixture.defaults(), corroboration: 0.59 })).toThrow('INVALID_REQUEST');
+    });
 
     it('requires a bound model policy rather than silently using historical thresholds', () => {
       const input = [candidate('cargo', { observations: [{ channel: 'semantic', rank: 1, score: 0.6 }] })];
@@ -105,7 +123,7 @@ describe('rank', () => {
     });
 
     it('weights the best direct ranks without letting a high weight bypass admission or a literal identity', () => {
-      const policy = defaultRankingPolicy('fixture');
+      const policy = fixture.defaults();
       const lexical = candidate('a', {
         observations: [{ channel: 'semantic', rank: 6, score: 0.81 }, { channel: 'lexical', rank: 1, score: 1 }],
       });
@@ -115,13 +133,13 @@ describe('rank', () => {
       const unsupported = candidate('c', { observations: [{ channel: 'semantic', rank: 1, score: 0.1 }] });
       const input = [lexical, semantic, unsupported];
       const preferred = { ...policy, weights: { ...policy.weights, lexical: 4 }, limit: 1 };
-      expect(selectCandidates(query, input, policy)[0]!.id).toBe('b');
-      expect(selectCandidates(query, input, { ...policy, constant: 1 })[0]!.id).toBe('a');
-      expect(selectCandidates(query, input, preferred)[0]!.id).toBe('a');
-      expect(rankWith({ ...query, limit: 10 }, input, preferred).hits.map(hit => hit.id)).toEqual(['a']);
-      expect(rankWith(query, input, policy).rejected).toBe(1);
+      expect(selectCandidates(query, input, policy, fixture)[0]!.id).toBe('b');
+      expect(selectCandidates(query, input, { ...policy, constant: 1 }, fixture)[0]!.id).toBe('a');
+      expect(selectCandidates(query, input, preferred, fixture)[0]!.id).toBe('a');
+      expect(rankWith({ ...query, limit: 10 }, input, preferred, fixture).hits.map(hit => hit.id)).toEqual(['a']);
+      expect(rankWith(query, input, policy, fixture).rejected).toBe(1);
       const literal = candidate('d', { nameMatch: 'literal', observations: [{ channel: 'exact', rank: 3, score: 3 }] });
-      expect(rankWith({ text: 'd' }, [...input, literal], preferred).hits[0]).toMatchObject({ id: 'd', support: 'direct' });
+      expect(rankWith({ text: 'd' }, [...input, literal], preferred, fixture).hits[0]).toMatchObject({ id: 'd', support: 'direct' });
     });
 
     it('keeps deterministic raw evidence on an equal-rank replay and never promotes graph-only fragments', () => {
@@ -138,7 +156,7 @@ describe('rank', () => {
     it('uses independently selected semantic floors, never rank alone or a replacement model', () => {
       for (const [id, low, high] of [
         ['granite', 0.78, 0.82], ['granite311', 0.83, 0.86], ['bekko8', 0.37, 0.385],
-        ['bekko25', 0.38, 0.43], ['bge', 0.61, 0.7],
+        ['bekko25', 0.38, 0.43],
       ] as const) {
         const policy = defaultRankingPolicy(id);
         const input = (score: number) => [candidate('p', { observations: [{ channel: 'semantic', rank: 1, score }] })];

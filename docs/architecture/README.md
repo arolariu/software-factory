@@ -519,8 +519,12 @@ are not read failures. None of these results or a failure grants resolution.
 by an optional `RankingPolicy`. The reader copies and checks explicit settings
 before the first read. It matches the ranking model to the verified encoder
 recipe, or chooses that recipe's defaults if no ranking policy was supplied.
-An unknown or mismatched recipe fails the search. Neither policy changes
-the index or authorizes additional reads.
+Production accepts only complete release catalog descriptors. A supplied
+pack must agree with the descriptor and catalog ID, including at the final
+recheck. Test and offline evaluation encoders bind separate profiles to
+their full descriptors in server code; query settings cannot register one
+or override a release binding. An unknown or mismatched recipe fails the
+search. Neither policy changes the index or authorizes additional reads.
 
 Query policy 3 [admits](../../src/server/slices/repository-information/admission.ts)
 **direct** support only for a literal declaration lookup. A related name,

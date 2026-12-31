@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { classify as classifyWith } from './admission.js';
 import { defaultRankingPolicy } from './ranking.js';
+import { fixtureRanking } from './ranking.test-helper.js';
 import type { EvidenceCandidate, EvidenceQuery } from './types.js';
 
+const fixturePolicy = fixtureRanking().defaults();
 function classify(query: EvidenceQuery, hit: EvidenceCandidate) {
-  return classifyWith(query, hit, defaultRankingPolicy('fixture'));
+  return classifyWith(query, hit, fixturePolicy);
 }
 
 const symbol: EvidenceCandidate = {

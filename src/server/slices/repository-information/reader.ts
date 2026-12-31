@@ -14,7 +14,7 @@ import type { informationStore } from './store.js';
 import {
   SourceFailure, type CandidateResult, type Corpus, type EvidenceCandidate, type EvidenceQuery, type EvidenceResult,
   type EvidenceSelection, type InformationDeps,
-  type RankingPolicy, type ResolvedEvidence, type RetrievalPolicy, type SnapshotKey,
+  type RankingAdapter, type RankingPolicy, type ResolvedEvidence, type RetrievalPolicy, type SnapshotKey,
 } from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>>;
@@ -88,25 +88,25 @@ async function discover(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus
   });
 }
 
-function rankingModel({ embedding, descriptor }: Awaited<ReturnType<typeof checked>>) {
+function rankingModel(embedding: InformationDeps['embedding'], descriptor: string) {
+  const { pack, ranking } = embedding;
+  if (ranking) {
+    if (pack || !ranking.matches(descriptor) || recipes.some(recipe => recipe.descriptor.modelId === embedding.descriptor.modelId)) {
+      throw new EvidenceFailure('INCOMPATIBLE');
+    }
+    return ranking.model;
+  }
   const selected = recipes.find(recipe => canonicalJson(recipe.descriptor) === descriptor);
-  if (selected && (!embedding.pack || (embedding.pack.id === selected.id && canonicalJson(embedding.pack.descriptor) === descriptor))) {
-    return selected.id;
+  if (!selected || (pack && (pack.id !== selected.id || canonicalJson(pack.descriptor) !== descriptor))) {
+    throw new EvidenceFailure('INCOMPATIBLE');
   }
-  // The control and weight-free adapters have no selectable pack.
-  if (!embedding.pack) {
-    const { modelId, modelRevision, inputRecipe } = embedding.descriptor;
-    if (modelId === 'Xenova/bge-small-en-v1.5' && modelRevision === 'ea104dacec62c0de699686887e3f920caeb4f3e3' &&
-      inputRecipe === '83564087a616c76904ea96a2123baf602d9892371bbe54b3204d1c62351e05fa') return 'bge';
-    if (modelRevision === 'a'.repeat(40) && ((modelId === 'fixture' && inputRecipe === 'fixture:batch16') ||
-      (modelId === 'fixture/test' && ['tokens:mean', 'tokens:cls'].includes(inputRecipe)))) return 'fixture';
-  }
-  throw new EvidenceFailure('INCOMPATIBLE');
+  return selected.id;
 }
 
-function checkedRanking(input: RankingPolicy | undefined, policy: RetrievalPolicy) {
+function checkedRanking(input: RankingPolicy | undefined, policy: RetrievalPolicy, adapter?: RankingAdapter) {
   if (input === undefined) return;
   try {
+    if (adapter && input.model === adapter.model) return adapter.checked(input, policy);
     return checkedRankingPolicy(input, policy);
   } catch {
     throw new ApiFailure('INVALID_REQUEST');
@@ -115,11 +115,12 @@ function checkedRanking(input: RankingPolicy | undefined, policy: RetrievalPolic
 
 async function rankedDiscovery(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus, query: EvidenceQuery, signal: AbortSignal,
   policy: RetrievalPolicy, channels: typeof retrievalChannels, input: RankingPolicy | undefined) {
-  const model = rankingModel(ctx);
+  const model = rankingModel(ctx.embedding, ctx.descriptor);
   if (input && input.model !== model) throw new EvidenceFailure('INCOMPATIBLE');
-  const ranking = input ?? defaultRankingPolicy(model, policy);
+  const adapter = ctx.embedding.ranking;
+  const ranking = input ?? (adapter ? adapter.defaults(policy) : defaultRankingPolicy(model, policy));
   const matches = await discover(ctx, corpus, query, signal, policy, channels);
-  return { matches, ranked: rank(query, matches, ranking) };
+  return { matches, model, adapter, ranked: rank(query, matches, ranking, adapter) };
 }
 
 function admission(deps: InformationDeps, store: Store, ctx: Context) {
@@ -144,8 +145,10 @@ async function checked(deps: InformationDeps, store: Store, read: () => Promise<
   const ctx = { ...observed, ...trust, descriptor, store, check, verify };
   function check() {
     signal.throwIfAborted();
-    if (observed.recipe !== selectionFor(deps, observed.id).recipe) throw new Error('INCOMPATIBLE');
+    const selected = selectionFor(deps, observed.id);
+    if (observed.recipe !== selected.recipe) throw new Error('INCOMPATIBLE');
     if (admission(deps, store, ctx).cacheKey !== trust.cacheKey) throw new Error('UNVERIFIED');
+    return selected.embedding;
   }
   async function verify() {
     check();
@@ -255,9 +258,9 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
         ctx, signal, corpus: data.corpus, snapshot: data.snapshot, grants: data.grants, failed, [Symbol.dispose]: release,
         check() {
           try {
-            ctx.check();
+            return ctx.check();
           } catch (error) {
-            failed(error);
+            return failed(error);
           }
         },
         async verify() {
@@ -303,7 +306,7 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
     selection = defaultRetrievalPolicy, settings?: RankingPolicy): Promise<EvidenceResult> {
     const query = checkedQuery(input);
     const policy = checkedRetrievalPolicy(selection);
-    const ranking = checkedRanking(settings, policy);
+    const ranking = checkedRanking(settings, policy, deps.embedding.ranking);
     const start = performance.now();
     try {
       using lease = await current(owner, id, signal, 'search');
@@ -311,10 +314,13 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
       const result = await rankedDiscovery(lease.ctx, lease.corpus, query, lease.signal, policy, channels, ranking)
         .catch((error: unknown) => ({ error }));
       await lease.verify();
-      lease.check();
+      const binding = lease.check();
       if ('error' in result) {
         if (result.error instanceof Error && result.error.message === 'MODEL_UNAVAILABLE') throw result.error;
         return lease.failed(result.error);
+      }
+      if (binding.ranking !== result.adapter || rankingModel(binding, lease.ctx.descriptor) !== result.model) {
+        throw new EvidenceFailure('INCOMPATIBLE');
       }
       const { matches, ranked } = result;
       const reason = !lease.corpus.entries.length ? 'EMPTY' : !matches.length ? 'NO_MATCH' :

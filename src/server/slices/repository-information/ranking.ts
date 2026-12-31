@@ -1,7 +1,9 @@
+import { canonicalJson } from '../../core/security/digest.js';
 import { classify, nameGaps } from './admission.js';
-import type { EvidenceCandidate, EvidenceQuery, RankingPolicy, RetrievalPolicy } from './types.js';
+import type { EvidenceCandidate, EvidenceQuery, PassageEncoder, RankingAdapter, RankingPolicy, RetrievalPolicy } from './types.js';
 
 type Observation = EvidenceCandidate['observations'][number];
+type Floors = Pick<RankingPolicy, 'threshold' | 'corroboration'>;
 
 interface RankedEvidence {
   hits: readonly (EvidenceCandidate & { support: 'direct' | 'related' })[];
@@ -18,13 +20,11 @@ const fusionDefaults = { constant: 60, weights: { exact: 1, lexical: 1, semantic
 
 // Lower scores require independent lexical agreement. Policy changes can
 // tighten these floors, not turn "nearest" into evidence for every query.
-const calibration = new Map<string, Pick<RankingPolicy, 'threshold' | 'corroboration'>>([
+const calibration = new Map<string, Floors>([
   ['granite', { threshold: 0.79, corroboration: 0.74 }],
   ['granite311', { threshold: 0.84, corroboration: 0.79 }],
   ['bekko8', { threshold: 0.38, corroboration: 0.25 }],
   ['bekko25', { threshold: 0.39, corroboration: 0.27 }],
-  ['bge', { threshold: 0.65, corroboration: 0.55 }],
-  ['fixture', { threshold: 0.8, corroboration: 0.6 }],
 ]);
 
 function fields(value: object, names: readonly string[]) {
@@ -52,12 +52,12 @@ function checkedWeights(input: RankingPolicy['weights'], channels?: RetrievalPol
   return Object.freeze(weights);
 }
 
-export function checkedRankingPolicy(input: RankingPolicy, channels?: RetrievalPolicy): RankingPolicy {
+function checked(input: RankingPolicy, channels: RetrievalPolicy | undefined, profiles: ReadonlyMap<string, Floors>): RankingPolicy {
   if (!fields(input, ['version', 'model', 'weights', 'constant', 'limit', 'threshold', 'corroboration', 'corroborationRank'])) {
     throw new RangeError('INVALID_REQUEST');
   }
   const { version, model, constant, limit, threshold, corroboration, corroborationRank } = input;
-  const floor = calibration.get(model);
+  const floor = profiles.get(model);
   if (version !== queryPolicyVersion || !floor || !bounded(threshold, floor.threshold, 1) || !bounded(corroboration, floor.corroboration, threshold) ||
     !Number.isInteger(constant) || !bounded(constant, 1, 1000) || !Number.isInteger(limit) || !bounded(limit, 1, 20) ||
     !Number.isInteger(corroborationRank) || !bounded(corroborationRank, 1, 8)) throw new RangeError('INVALID_REQUEST');
@@ -65,14 +65,36 @@ export function checkedRankingPolicy(input: RankingPolicy, channels?: RetrievalP
   return Object.freeze({ version, model, weights, constant, limit, threshold, corroboration, corroborationRank });
 }
 
-export function defaultRankingPolicy(model: string, channels?: RetrievalPolicy): RankingPolicy {
-  const floors = calibration.get(model);
+function defaults(model: string, channels: RetrievalPolicy | undefined, profiles: ReadonlyMap<string, Floors>): RankingPolicy {
+  const floors = profiles.get(model);
   if (!floors) throw new RangeError('INVALID_REQUEST');
   const weights = channels ? { exact: +channels.exact, lexical: +channels.lexical, semantic: +channels.semantic } :
     fusionDefaults.weights;
-  return checkedRankingPolicy({
+  return checked({
     version: queryPolicyVersion, model, weights, constant: fusionDefaults.constant, limit: 8, ...floors, corroborationRank: 2,
-  }, channels);
+  }, channels, profiles);
+}
+
+export function checkedRankingPolicy(input: RankingPolicy, channels?: RetrievalPolicy) {
+  return checked(input, channels, calibration);
+}
+
+export function defaultRankingPolicy(model: string, channels?: RetrievalPolicy) {
+  return defaults(model, channels, calibration);
+}
+
+// A server-supplied encoder may bind its own immutable profile, never extend the release catalog.
+export function rankingAdapter(descriptor: PassageEncoder['descriptor'], { model, threshold, corroboration }: Floors & Pick<RankingPolicy, 'model'>) {
+  if (!model || calibration.has(model) || !bounded(threshold, 0, 1) ||
+    !bounded(corroboration, 0, threshold) || !corroboration) throw new RangeError('INVALID_REQUEST');
+  const pin = canonicalJson(descriptor);
+  const profiles = new Map([[model, { threshold, corroboration }]]);
+  return Object.freeze({
+    model,
+    matches: (candidate: string) => candidate === pin,
+    defaults: (channels?: RetrievalPolicy) => defaults(model, channels, profiles),
+    checked: (input: RankingPolicy, channels?: RetrievalPolicy) => checked(input, channels, profiles),
+  });
 }
 
 function namePriority({ nameMatch, expandedNameMatch }: EvidenceCandidate) {
@@ -135,14 +157,14 @@ function select<T extends ReturnType<typeof score>>(ranked: T[]) {
 }
 
 export function selectCandidates(_query: EvidenceQuery, candidates: readonly EvidenceCandidate[],
-  input?: RankingPolicy): readonly EvidenceCandidate[] {
+  input?: RankingPolicy, adapter?: RankingAdapter): readonly EvidenceCandidate[] {
   // Pre-admission ordering needs no model, threshold or result limit.
-  const policy = input === undefined ? fusionDefaults : checkedRankingPolicy(input);
+  const policy = input === undefined ? fusionDefaults : (adapter ? adapter.checked : checkedRankingPolicy)(input);
   return select(Array.from(groupById(candidates), ({ hit, best }) => score(hit, best, policy)));
 }
 
-export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidate[], input: RankingPolicy): RankedEvidence {
-  const policy = checkedRankingPolicy(input);
+export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidate[], input: RankingPolicy, adapter?: RankingAdapter): RankedEvidence {
+  const policy = (adapter ? adapter.checked : checkedRankingPolicy)(input);
   const { limit = policy.limit } = query;
   if (!Number.isInteger(limit) || limit < 1) throw new RangeError('INVALID_REQUEST');
   const eligible = [];

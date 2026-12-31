@@ -17,6 +17,7 @@ import { createRepositoryInformationModule, defaultRankingPolicy } from './modul
 import { operations } from './operations.js';
 import { treeDigest } from './publication.js';
 import * as ranking from './ranking.js';
+import { fixtureRanking } from './ranking.test-helper.js';
 import { evidenceReader } from './reader.js';
 import * as retrieval from './retrieval.js';
 import { EvidenceFailure, grantBytes } from './selection.js';
@@ -73,12 +74,13 @@ it('copies both policies before access and never opens a disabled semantic chann
   onTestFinished(service.stop);
   await index();
   const channels = { ...retrieval.defaultRetrievalPolicy, semantic: false, lexical: false, graph: false };
-  const settings = { ...defaultRankingPolicy('fixture', channels), limit: 1 };
+  const adapter = fixtureRanking();
+  const settings = { ...adapter.defaults(channels), limit: 1 };
   const policy = { ...settings, weights: { ...settings.weights } };
   const input = { text: 'WindUp', expanded: ['Unwind'] };
   using access = vi.spyOn(deps, 'access');
   using open = vi.spyOn(deps.embedding, 'open');
-  for (const invalid of [{ ...settings, limit: 21 }, { ...settings, threshold: NaN }, defaultRankingPolicy('fixture')]) {
+  for (const invalid of [{ ...settings, limit: 21 }, { ...settings, threshold: NaN }, adapter.defaults()]) {
     await expect(service.search(owner, id, input, signal, channels, invalid)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
   }
   expect(access).not.toHaveBeenCalled();
@@ -127,6 +129,43 @@ it('rejects unknown input recipes rather than using a known model threshold', as
   await expect(service.search(owner, id, { text: '海温' }, signal)).resolves.toMatchObject({
     reason: 'INCOMPATIBLE', hits: [], snapshot: null,
   });
+});
+
+it.each(['unbound', 'changed'] as const)('rejects %s synthetic descriptors before granting exact hits', async mode => {
+  const encoder = syntheticEncoder();
+  const descriptor = { ...encoder.descriptor };
+  const embedding = syntheticEmbedding({ ...encoder, descriptor });
+  const binding = mode === 'unbound' ? { descriptor, open: embedding.open } : embedding;
+  if (mode === 'changed') descriptor.assetDigest = 'c'.repeat(64);
+  const { service, owner, connectionId: id, index } = await evaluationFixture(texts, binding);
+  onTestFinished(service.stop);
+  expect((await index()).state).toBe('current');
+  await expect(service.search(owner, id, { text: '海温' }, signal)).resolves.toMatchObject({
+    reason: 'INCOMPATIBLE', hits: [], snapshot: null,
+  });
+});
+
+it('rejects conflicting release and adapter bindings, including pack drift during search', async () => {
+  const pack = recipes[0]!;
+  const encoder = { ...syntheticEncoder(), descriptor: pack.descriptor };
+  const embedding = syntheticEmbedding(encoder);
+  const { service, owner, connectionId: id, index, deps } = await evaluationFixture(texts, embedding);
+  onTestFinished(service.stop);
+  expect((await index()).state).toBe('current');
+  const search = () => service.search(owner, id, { text: '海温' }, signal);
+  const denied = { reason: 'INCOMPATIBLE', hits: [], snapshot: null };
+  deps.embedding = { ...embedding, ranking: ranking.rankingAdapter(pack.descriptor, fixtureRanking().defaults()) };
+  await expect(search()).resolves.toMatchObject(denied);
+  deps.embedding = { ...embedding, pack: recipes[1]! };
+  await expect(search()).resolves.toMatchObject(denied);
+  deps.embedding = { ...embedding, pack };
+  await expect(search()).resolves.toMatchObject({ support: 'direct' });
+  const original = encoder.query;
+  encoder.query = (...args) => {
+    deps.embedding = { ...embedding, pack: { ...pack, descriptor: recipes[1]!.descriptor } };
+    return original(...args);
+  };
+  await expect(search()).resolves.toMatchObject(denied);
 });
 
 it('authorizes only selected hits from one checked search, not rejected or truncated candidates', async () => {
