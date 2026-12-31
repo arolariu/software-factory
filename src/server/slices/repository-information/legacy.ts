@@ -38,7 +38,7 @@ function checkVector(encoded: string, dimensions: number) {
 
 function legacyShard(text: string, dimensions: number) {
   const shard: unknown = JSON.parse(text);
-  if (!Value.Check(fileSchema, shard) || !validStoredPath(shard.file.path, 1) ||
+  if (!Value.Check(fileSchema, shard) || !validStoredPath(shard.file.path, 1) || !/\.(?:md|cs|tsx?)$/iu.test(shard.file.path) ||
       shard.records.length !== shard.vectors.length || shard.edges.length !== shard.links.length) {
     throw new Error('Invalid information shard');
   }
@@ -57,9 +57,11 @@ function checkRecipe({ embedding, parserVersions, chunkerVersion, rankingVersion
     embedding.modelRevision === 'ea104dacec62c0de699686887e3f920caeb4f3e3' &&
     embedding.tokenizerVersion === 'transformers.js-4.3.2:int8:cls:normalized:batch16:query-v1';
   const version = bge ? 2 : 1;
+  const parsers = bge ? [[3, 2, 2]] : [[1, 1, 1], [2, 2, 2]];
+  const known = parsers.some(([markdown, typescript, csharp]) => parserVersions.markdown === markdown &&
+    parserVersions.typescript === typescript && parserVersions.csharp === csharp);
   if ((!original && !bge) || embedding.dimensions !== 384 || policyVersion !== 1 || rankingVersion !== version ||
-    chunkerVersion !== version || parserVersions.markdown !== version + 1 ||
-    parserVersions.csharp !== 2 || parserVersions.typescript !== 2) throw new Error('INCOMPATIBLE');
+    chunkerVersion !== version || !known) throw new Error('INCOMPATIBLE');
 }
 
 export function checkLegacyHead(tree: SnapshotTree) {

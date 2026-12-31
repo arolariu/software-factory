@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { buildArtifactManifest, RUN_METADATA_SCHEMA_PATH } from '../../../shared/slices/artifacts/manifest.js';
 import { getBranchMetadataSchemaArtifacts } from '../../../shared/slices/artifacts/branch-metadata.js';
 import type { DraftedIssueFieldDto, IssueCreatedDto, IssuesSnapshotDto } from '../../../shared/slices/issues/schemas.js';
@@ -28,7 +28,6 @@ import { openIdentityPortal } from './portal.test-helper.js';
 import { openManagementRuntime } from './management-runtime.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
-import { localEmbedding } from '../../slices/repository-information/module.js';
 import { createAuthorizationService, createFactoryInstanceStore, createSetupStore } from '../../slices/settings/module.js';
 import type { TeamRunSettings } from '../../slices/settings/types.js';
 import { createRunEffects } from '../../slices/runs/store/run-effects.js';
@@ -375,7 +374,9 @@ it('withholds a standalone PR review when repository access expires during the f
 });
 
 it('sends selected ADR context to the offline turn and falls back when documentation is missing or unavailable', async () => {
-  using open = vi.spyOn(localEmbedding, 'open').mockRejectedValue(new Error('MODEL_UNAVAILABLE'));
+  const open = vi.fn();
+  process.on('worker', open);
+  onTestFinished(() => { process.off('worker', open); });
   const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(async () => ({
     data: { content: '{"title":"Add webhook","body":"Details","labels":[]}' },
   }));

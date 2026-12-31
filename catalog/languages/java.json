@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "declarations": [
+    { "node": "class_declaration", "field": "name" },
+    { "node": "record_declaration", "field": "name" },
+    { "node": "interface_declaration", "field": "name" },
+    { "node": "enum_declaration", "field": "name" },
+    { "node": "constructor_declaration", "field": "name" },
+    { "node": "method_declaration", "field": "name" }
+  ],
+  "containers": ["program", "class_body", "interface_body", "block", "enum_body", "enum_body_declarations"],
+  "scopes": [
+    { "node": "class_declaration", "field": "name" },
+    { "node": "record_declaration", "field": "name" },
+    { "node": "interface_declaration", "field": "name" },
+    { "node": "enum_declaration", "field": "name" }
+  ],
+  "namespace": null,
+  "receiver": null,
+  "parameters": {
+    "field": "parameters", "skip": ["line_comment", "block_comment"], "direct": [], "first": [],
+    "names": ["name"], "identifiers": ["identifier"], "type": "type"
+  },
+  "types": [
+    "type_identifier", "integral_type", "floating_point_type", "boolean_type", "generic_type", "type_arguments",
+    "array_type", "scoped_type_identifier", "dimensions"
+  ],
+  "imports": null
+}

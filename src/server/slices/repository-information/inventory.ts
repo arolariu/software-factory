@@ -7,13 +7,14 @@ import { bound } from '../../../shared/slices/repository-information/limits.js';
 import type { InformationDiscoveryDto, InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
 import { SHA256_ALGORITHM } from '../../core/security/constants.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
-import { eligiblePath, maxSourceBytes, policyVersion, safeText, sourceFormat } from './policy.js';
+import { formatFor, languagePacks } from './catalog.js';
+import { eligiblePath, maxSourceBytes, policyVersion, safeText } from './policy.js';
 import { SourceFailure, type SourceFile, type SourcePin, type SourceReader } from './types.js';
 
 export { bound, IndexLimit } from '../../../shared/slices/repository-information/limits.js';
 
 type Limit = NonNullable<InformationStatusDto['limit']>;
-type Group = InformationDiscoveryDto['groups'][number];
+type Group = Omit<InformationDiscoveryDto['groups'][number], 'label' | 'requiresPack'>;
 
 function compare(a: string, b: string) {
   return Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -27,12 +28,12 @@ export function selectionDigest(groups: readonly string[]) {
   return sha256Hex(canonicalJson(groups.toSorted()));
 }
 
-function groupFiles(files: readonly SourceFile[], policy: string) {
+function groupFiles(files: readonly SourceFile[], policy: string, catalog: typeof languagePacks) {
   const byId = new Map<string, Group>();
   const digest = createHash(SHA256_ALGORITHM).update(policy);
   const membership = files.map(({ path, size, blob }) => {
     const directory = posix.dirname(path);
-    const format = sourceFormat(path)!;
+    const format = formatFor(path, catalog)!;
     const id = groupId({ directory, format });
     const group = byId.get(id) ?? { directory, format, files: 0, bytes: 0, position: 0, approved: false };
     group.files++;
@@ -59,8 +60,8 @@ async function readBytes(reader: SourceReader, pin: SourcePin, file: SourceFile,
   return bytes;
 }
 
-export async function readEligible(reader: SourceReader, pin: SourcePin, file: SourceFile, signal: AbortSignal) {
-  if (!eligiblePath(file.path) || file.size > maxSourceBytes) return null;
+export async function readEligible(reader: SourceReader, pin: SourcePin, file: SourceFile, signal: AbortSignal, catalog = languagePacks) {
+  if (!eligiblePath(file.path, catalog) || file.size > maxSourceBytes) return null;
   return safeText(await readBytes(reader, pin, file, signal));
 }
 
@@ -81,7 +82,6 @@ function reopen(rule: Rules, relative: string) {
 }
 
 function included(path: string, rules: Rules[]) {
-  if (!eligiblePath(path)) return false;
   const applicable = rules.filter(rule => path.startsWith(rule.prefix));
   const first = applicable[0];
   if (!first) return true;
@@ -103,7 +103,7 @@ function included(path: string, rules: Rules[]) {
   }
 }
 
-export async function collectInventory(reader: SourceReader, pin: SourcePin, signal: AbortSignal) {
+export async function collectInventory(reader: SourceReader, pin: SourcePin, signal: AbortSignal, catalog = languagePacks) {
   signal.throwIfAborted();
   if (!pin.ref.startsWith('refs/heads/') || pin.ref === `refs/heads/${INFORMATION_BRANCH}` ||
     pin.ref.startsWith('refs/heads/software-factory-artifacts-')) throw new SourceFailure('STALE', 'Invalid source ref');
@@ -125,20 +125,17 @@ export async function collectInventory(reader: SourceReader, pin: SourcePin, sig
   }
   rules.sort((a, b) => a.prefix.length - b.prefix.length);
   const files: SourceFile[] = [];
-  const incompleteCsharp = new Set<string>();
   const oversized: NonNullable<InformationDiscoveryDto['oversized']> = { count: 0, largestBytes: 0, maximumBytes: maxSourceBytes };
   for (const { path, blob, size } of tree) {
-    const eligible = included(path, rules);
-    if ((!eligible || size > maxSourceBytes) && path.endsWith('.cs')) incompleteCsharp.add(posix.dirname(path));
-    if (!eligible) continue;
+    if (!eligiblePath(path, catalog) || !included(path, rules)) continue;
     if (size > maxSourceBytes) {
       oversized.count++;
       oversized.largestBytes = Math.max(oversized.largestBytes, size);
     } else files.push({ path, blob, size });
   }
   files.sort((a, b) => compare(a.path, b.path));
-  return { files, ...groupFiles(files, policy.digest('hex')), skipped: tree.length - ignores.length - files.length,
-    oversized, incompleteCsharp };
+  return { files, ...groupFiles(files, policy.digest('hex'), catalog), skipped: tree.length - ignores.length - files.length,
+    oversized, catalog };
 }
 
 export function selectInventory(inventory: Awaited<ReturnType<typeof collectInventory>>, selected: readonly number[]) {
@@ -147,6 +144,8 @@ export function selectInventory(inventory: Awaited<ReturnType<typeof collectInve
   const files = inventory.files.filter((_, index) => positions.has(inventory.membership[index]!.position));
   checkLimits(files, 'Source files', 5000, 64 * 1024 * 1024);
   const paths = new Set(files.map(file => file.path));
-  return { files, groups, allowed: (path: string) => paths.has(path), incompleteCsharp: inventory.incompleteCsharp,
+  const formats = new Set(selected.map(position => inventory.groups[position]!.format));
+  const packs = inventory.catalog.filter(pack => formats.has(pack.id));
+  return { files, groups, allowed: (path: string) => paths.has(path), catalog: inventory.catalog, packs,
     skipped: inventory.skipped + inventory.files.length - files.length };
 }

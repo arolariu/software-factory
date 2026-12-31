@@ -6,10 +6,9 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { rolldown } from 'rolldown';
 import { pruneInference } from './prune-inference.mjs';
-import { stageModel } from './stage-model.mjs';
 
 // Native packages have files of their own. Telemetry loads its packages by name, where a bundler can't see it.
-const OUTSIDE = /^(better-sqlite3|koffi|sharp|typescript|@huggingface\/transformers|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
+const OUTSIDE = /^(better-sqlite3|koffi|sharp|@huggingface\/tokenizers|onnxruntime-node|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
 // Leaves out scripts, such as cytoscape's license-update.mjs.
 const LICENSE_FILE = /^(?:licen[cs]e|copying|notice)(?!.*\.(?:[cm]?[jt]s|json)$)/i;
 export const RULE = '='.repeat(80);
@@ -137,15 +136,19 @@ if (import.meta.main) {
   const stage = resolve(process.argv[2]);
   const server = resolve(import.meta.dirname, '../dist/server');
   const nodeModules = join(stage, 'node_modules');
-  const names = await bundleDesktopServer({
+  const outside = await bundleDesktopServer({
     input: join(server, 'core/composition/desktop-sidecar.js'),
-    workers: ['typescript-worker.js', 'inference-worker.js', 'embeddings.js']
+    workers: ['inference-worker.js', 'embeddings.js']
       .map(name => join(server, 'slices/repository-information', name)),
     outDir: join(stage, 'dist/server/core/composition'),
     sql: ['schema', 'migrations'].map((folder) => join(server, 'core/persistence', folder)),
   });
-  cpSync(join(server, 'csharp'), join(stage, 'dist/server/csharp'), { recursive: true });
-  await stageModel(join(server, 'models/granite'), join(stage, 'dist/server/models/granite'));
+  cpSync(join(server, 'INFERENCE-NOTICES.txt'), join(stage, 'dist/server/INFERENCE-NOTICES.txt'));
+  // The isolated runtime lives beside dist/server, never in the production npm install.
+  const parser = '@vscode/tree-sitter-wasm';
+  if (!outside.includes(parser)) throw new Error('Missing external Tree-sitter runtime');
+  cpSync(join(server, '../node_modules', parser), join(stage, 'dist/node_modules', parser), { recursive: true });
+  const names = outside.filter(name => name !== parser);
   // The code of what goes may be in the server's bundle or the portal's, so its license stays.
   mkdirSync(join(stage, 'licenses'), { recursive: true });
   writeFileSync(join(stage, 'licenses/THIRD-PARTY.txt'), thirdPartyLicenses(nodeModules, names));

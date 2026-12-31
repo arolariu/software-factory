@@ -24,7 +24,7 @@ it('does not issue a grant after another request observes a replacement principa
   const first = await selection();
   const read = vi.spyOn(access.reader, 'read');
   const encoder = await deps.embedding.open(signal);
-  const query = encoder.query;
+  const query = encoder.query!;
   vi.spyOn(encoder, 'query').mockImplementationOnce(async (...args) => {
     vi.spyOn(deps, 'access').mockResolvedValueOnce({ ...access, author: 'replacement' });
     await expect(service.resolve(owner, id, first, signal)).rejects.toMatchObject({ code: 'UNVERIFIED' });

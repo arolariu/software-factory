@@ -23,6 +23,9 @@ flowchart TB
   Peers -->|Independent model requests| Copilot
   Peers -->|Untrusted JSON checked by Issues| App
   App <-->|Owner-approved HTTPS tool discovery| MCP["Public MCP server"]
+  App -->|Approved fixed HTTPS paths, no credentials| Packs["cdn.jsdelivr.net and raw.githubusercontent.com"]
+  Packs -->|Untrusted grammar WASM and JSON rules| App
+  App <-->|Verified pinned files| Store[("Private packs directory")]
   App -->|Sanitized operational records| Sink["Telemetry outputs"]
   App -->|Titles of waiting work, only while signed in| Native["Desktop app"]
   HTTP -->|Approved actions: settings and folders| Native
@@ -43,6 +46,10 @@ commands run as the service account, not in an OS sandbox. Do not run untrusted 
 on a sensitive host. [Listing tools](../../operations.md#customizations) can send
 configured headers to the selected server. Neither runtime invokes those tools.
 [T2](t2-telemetry-flow.md) shows the diagnostic path.
+
+[Language packs](../threat-model.md#repository-information) disclose the
+factory's address and selected assets to their hosts, not repository paths or
+contents. Neither a repository nor a host can choose a download location.
 
 Peer sessions have no checkout or tools. Sessions on a shared process
 belong to the same board and account. Each fresh verdict session excludes

@@ -10,8 +10,8 @@ export function linkIndex(files: readonly IndexedFile[], entries: readonly Entry
   const outgoing = new Map<Entry, Map<string, Entry>>();
   for (const { file, edges } of files) {
     for (const edge of edges) {
-      // Only explicit fragments join two records. File links, imports,
-      // calls and containment have at least one file endpoint in v3.
+      // Only explicit fragments join two records. File links, imports
+      // and containment have at least one file endpoint.
       if (edge.kind !== 'link' || edge.state !== 'resolved' || !edge.target) continue;
       const source = records.get(edge.source);
       const target = records.get(edge.target);

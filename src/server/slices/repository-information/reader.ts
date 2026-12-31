@@ -5,7 +5,7 @@ import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { snapshotCache } from './cache.js';
 import { bindingDigest } from './discovery.js';
-import { contextChange, failure, knownHead, observe, openEncoder, requireBinding, scopeOf } from './operations.js';
+import { contextChange, failure, knownHead, observationState, observe, requireBinding, scopeOf, selectionFor, withEncoder } from './operations.js';
 import { checkedExclusions, retrieve } from './retrieval.js';
 import { EvidenceFailure, readSelection, selected } from './selection.js';
 import type { informationStore } from './store.js';
@@ -58,13 +58,15 @@ function checkedQuery(query: EvidenceQuery): EvidenceQuery {
 
 async function discover(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus, query: EvidenceQuery, signal: AbortSignal) {
   if (!corpus.entries.length || !query.text.trim()) return [];
-  const encoder = await openEncoder(ctx, signal, ctx.check);
-  if (encoder.budget.countTokens(query.text) > encoder.budget.maxTokens) throw new Error('LIMIT_EXCEEDED');
-  const vector = await encoder.query(query.text, signal);
-  ctx.check();
-  if (!isFloat32Array(vector) || vector.length !== ctx.embedding.descriptor.dimensions ||
-      !vector.every(Number.isFinite) || Math.abs(Math.hypot(...vector) - 1) > 1e-5) throw new Error('MODEL_UNAVAILABLE');
-  return retrieve(corpus, query, vector, encoder.similarity, signal);
+  return withEncoder(ctx, signal, ctx.check, async encoder => {
+    if (!encoder.query || !encoder.similarity) throw new Error('MODEL_UNAVAILABLE');
+    if (encoder.budget.countTokens(query.text) > encoder.budget.maxTokens) throw new Error('LIMIT_EXCEEDED');
+    const vector = await encoder.query(query.text, signal);
+    ctx.check();
+    if (!isFloat32Array(vector) || vector.length !== ctx.embedding.descriptor.dimensions ||
+        !vector.every(Number.isFinite) || Math.abs(Math.hypot(...vector) - 1) > 1e-5) throw new Error('MODEL_UNAVAILABLE');
+    return retrieve(corpus, query, vector, encoder.similarity, signal);
+  });
 }
 
 function admission(deps: InformationDeps, store: Store, ctx: Context) {
@@ -77,7 +79,7 @@ function admission(deps: InformationDeps, store: Store, ctx: Context) {
   const scope = scopeOf(store, ctx);
   if (!scope.groups.length || receipt.scopeDigest !== scope.digest) throw new Error('UNVERIFIED');
   if (receipt.source !== ctx.pin.commit) throw new Error('STALE');
-  const cacheKey = sha256Hex(canonicalJson([bindingDigest(ctx), ctx.author, scope.digest, receipt.sequence,
+  const cacheKey = sha256Hex(canonicalJson([bindingDigest({ ...ctx, writable: undefined }), ctx.author, scope.digest, receipt.sequence,
     receipt.digest, receipt.adopted, ctx.embedding.descriptor]));
   return { cacheKey, groups: scope.groups, head: ctx.head, adopted: !!receipt.adopted };
 }
@@ -89,7 +91,7 @@ async function checked(deps: InformationDeps, store: Store, read: () => Promise<
   const ctx = { ...observed, ...trust, descriptor, store, check, verify };
   function check() {
     signal.throwIfAborted();
-    if (descriptor !== canonicalJson(deps.embedding.descriptor)) throw new Error('INCOMPATIBLE');
+    if (observed.recipe !== selectionFor(deps, observed.id).recipe) throw new Error('INCOMPATIBLE');
     if (admission(deps, store, ctx).cacheKey !== trust.cacheKey) throw new Error('UNVERIFIED');
   }
   async function verify() {
@@ -150,6 +152,8 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
   function watch(owner: Requester, id: string) {
     return watchKeys(knownKeys(owner, id));
   }
+  const stop = () => clear();
+  const observer = observationState(store, { watch, clear, stop });
   async function current(owner: Requester, id: string, signal: AbortSignal, warmOnly = false) {
     // Capture identities, not just digests: an old observation must not
     // retire a new incarnation of the same binding after restoration.
@@ -160,8 +164,8 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
     signal = AbortSignal.any([signal, request.controller.signal]);
     let borrowed: Disposable | undefined;
     function read() {
-      const observer = { watch: () => request.cacheKey ? watchKeys(knownKeys(owner, id), request.cacheKey) : initial };
-      return observe(deps, observer, owner, id, signal);
+      const watch = () => request.cacheKey ? watchKeys(knownKeys(owner, id), request.cacheKey) : initial;
+      return observe(deps, { ...observer, watch }, owner, id, signal);
     }
     function release() {
       active.delete(request);
@@ -253,5 +257,5 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       logEvent('debug', 'INFORMATION_RESOLUTION', { count });
     }
   }
-  return { current, candidates, resolve, watch, clear, stop: () => clear() };
+  return { current, candidates, resolve, observer, watch, clear, stop };
 }

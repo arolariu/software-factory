@@ -3,6 +3,7 @@ import type { InformationStatusDto } from '../../../shared/slices/repository-inf
 import type { Requester } from '../../../shared/core/types.js';
 import type SQLite from 'better-sqlite3';
 import type { githubPublication } from './github-publication.js';
+import type { packStore } from './packs.js';
 import type { IndexedFile } from './shards.js';
 
 export interface EmbeddingBatch {
@@ -16,34 +17,42 @@ export interface PassageBudget {
 }
 
 export interface PassageEncoder {
-  descriptor: EmbeddingModel['descriptor'];
+  descriptor: Readonly<InformationManifestDto['indexMetadata']['embedding']>;
   budget: PassageBudget;
-  encode: EmbeddingModel['embed'];
+  /** One file per call: dynamic quantization makes the batch part of the recipe. */
+  encode(texts: readonly string[], signal: AbortSignal): Promise<readonly Float32Array[]>;
 }
 
-export interface EmbeddingModel {
-  readonly descriptor: Readonly<InformationManifestDto['indexMetadata']['embedding']>;
-  readonly maxPassageTokens: number;
-  countPassageTokens(text: string): number;
-  /** One file per call: dynamic quantization makes the batch part of the recipe. */
-  embed(texts: readonly string[], signal: AbortSignal): Promise<readonly Float32Array[]>;
+export interface EmbeddingLease extends PassageEncoder {
   query(text: string, signal: AbortSignal): Promise<Float32Array>;
   similarity(a: Float32Array, b: Float32Array): number;
+  release(): Promise<void>;
+}
+
+export interface SourceObservation {
+  writable?: boolean | undefined;
+  ref?: string;
 }
 
 export interface InformationDeps {
   db: SQLite.Database;
   embedding: {
     descriptor: PassageEncoder['descriptor'];
-    open(signal: AbortSignal): Promise<PassageEncoder & Pick<EmbeddingModel, 'query' | 'similarity'>>;
+    pack?: EmbeddingRecipe;
+    forConnection?(id: string): InformationDeps['embedding'];
+    // An indexing-only adapter can supply passages, never semantic observations.
+    open(signal: AbortSignal): Promise<PassageEncoder & Partial<EmbeddingLease>>;
     close?(): Promise<void>;
   };
+  packs?: ReturnType<typeof packStore>;
+  sessionOwner?(session: string): Requester | null;
   localGeneration?(owner: Requester, id: string): number | undefined;
-  access(owner: Requester, id: string, observedRef?: (ref: string) => void): Promise<{
+  access(owner: Requester, id: string, observed?: (fields: SourceObservation) => void): Promise<{
     reader: SourceReader;
     git: ReturnType<typeof githubPublication>;
     author: string;
-    writable: boolean;
+    // Missing permission never authorizes a write, but is not a confirmed revocation.
+    writable: boolean | undefined;
     generation: number;
     host?: string;
   }>;
@@ -61,8 +70,48 @@ export interface SourceFile {
   size: number;
 }
 
+export interface PackFile {
+  readonly kind?: 'model';
+  readonly name: string;
+  readonly source: string;
+  readonly revision: string;
+  readonly license: string;
+  readonly url: string;
+  readonly bytes: number;
+  readonly sha256: string;
+}
+
+export interface EmbeddingRecipe extends Pack {
+  readonly descriptor: PassageEncoder['descriptor'];
+  readonly graph: string;
+  readonly hidden: number;
+  readonly pooling: 'cls' | 'mean';
+  readonly pad: number;
+  readonly queryPrefix: string;
+  readonly passagePrefix: string;
+  readonly maxTokens: number;
+  readonly batch: number;
+  readonly notice: { bytes: number; sha256: string; copyright: string };
+}
+
+export interface Pack {
+  readonly id: string;
+  readonly label: string;
+  readonly version: number;
+  readonly files: readonly PackFile[];
+}
+
+export type LanguagePack = Pack & {
+  readonly suffixes: readonly string[];
+  readonly ignoreCase: boolean;
+} & (
+  | { readonly adapter: 'markdown'; readonly imports: false; readonly files: readonly [] }
+  | { readonly adapter: 'tree-sitter'; readonly imports: boolean; readonly abi: number;
+      readonly files: readonly [grammar: PackFile, rules: PackFile] }
+);
+
 export interface SourceReader {
-  pin(signal: AbortSignal, observedRef?: (ref: string) => void): Promise<SourcePin>;
+  pin(signal: AbortSignal, observed?: (fields: SourceObservation) => void): Promise<SourcePin>;
   list(pin: SourcePin, signal: AbortSignal): Promise<readonly SourceFile[]>;
   read(pin: SourcePin, file: SourceFile, signal: AbortSignal): Promise<Uint8Array>;
   preload?(files: readonly SourceFile[], signal: AbortSignal): Promise<void>;
@@ -154,7 +203,7 @@ export interface Corpus {
   named(leaf: string): Iterable<readonly { idx: number }[]>;
   documents(term: string): number;
   lexical(terms: readonly string[]): Iterable<readonly { idx: number; score: number }[]>;
-  score(index: number, query: Float32Array, similarity: EmbeddingModel['similarity'] | { queryNorm: number }): number;
+  score(index: number, query: Float32Array, similarity: EmbeddingLease['similarity'] | { queryNorm: number }): number;
   close(): void;
 }
 
@@ -163,16 +212,12 @@ export interface ExtractedFile {
   records: EvidenceRecord[];
   links: { kind: 'link' | 'import'; url: string; start: number; end: number }[];
   parseFailed?: boolean;
-  calls?: number;
 }
 
-export type AnalyzedFile = Pick<IndexedFile, 'file' | 'records' | 'links' | 'bindings'>;
-export interface ApprovedUnit {
-  path: string;
-  text: string;
-  targets: readonly Pick<EvidenceRecord, 'id' | 'start' | 'end'>[];
-}
-export type VerifiedReference = NonNullable<IndexedFile['bindings']>[number] & { source: string };
+export type AnalyzedFile = Pick<IndexedFile, 'file' | 'records' | 'links'>;
+export type FileFacts = Pick<AnalyzedFile, 'file' | 'links'> & {
+  records: (Extract<EvidenceRecord, { kind: 'declaration' }> | Omit<Extract<EvidenceRecord, { kind: 'section' }>, 'digest'>)[];
+};
 export interface ResolvedGraph {
   entries: Pick<IndexedFile, 'edges' | 'inbound'>[];
   coverage: Omit<InformationManifestDto['indexMetadata']['counts']['coverage'], 'malformed'>;
@@ -184,4 +229,5 @@ export interface BuildResult {
   kind: 'prepared' | 'unchanged';
   tree: SnapshotTree;
   manifest: InformationManifestDto;
+  files: readonly IndexedFile[];
 }

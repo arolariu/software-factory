@@ -2,6 +2,7 @@
 /dist/
 /.csharp/
 /.models/
+/evals/reports/
 /src-tauri/target/
 /src-tauri/app/gen/
 /src-tauri/app/permissions/

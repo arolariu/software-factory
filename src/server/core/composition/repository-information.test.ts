@@ -10,8 +10,7 @@ import { connectedFixture } from '../../slices/repo-connectors/local-git/fixture
 import { createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { createConfiguredPortal } from './portal.js';
 import { legacySchemaText } from '../../slices/repository-information/legacy.js';
-import { invalidTokenBatch, syntheticEmbedding, syntheticEncoder } from '../../slices/repository-information/encoder.test-helper.js';
-import { localEmbedding } from '../../slices/repository-information/module.js';
+import { cpuFixture, invalidTokenBatch, syntheticEmbedding, syntheticEncoder } from '../../slices/repository-information/encoder.test-helper.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -111,14 +110,22 @@ it('does not retry GitHub metadata or probe a ref when the verified default is m
   expect(pair.paths.slice(start)).toEqual(['/repos/fixture/catalog', '/user']);
 });
 
-it('resolves every Granite candidate from the same committed multilingual inputs on both providers', async () => {
+it('resolves every synthetic candidate from the same committed multilingual inputs on both providers', async () => {
   const files = new Map([
     ['README.md', '# Astros\nObserver les anneaux de Saturne avec un télescope.'],
     ['eau.md', '用温度计测量海水的温度。'],
     ['roue.md', '# Atelier\nGonfler les pneus du vélo. [pompe](pompe.js#Gonfler)'],
     ['pompe.js', 'export function Gonfler(pression) { return pression; }'],
   ]);
-  const pair = await pairedRepositories(files, localEmbedding);
+  const encoder = syntheticEncoder(3);
+  function project(text: string) {
+    if (/海水|seawater/u.test(text)) return Float32Array.of(1, 0, 0);
+    if (/Saturne|土星/u.test(text)) return Float32Array.of(0, 1, 0);
+    return Float32Array.of(0, 0, 1);
+  }
+  encoder.encode = async inputs => inputs.map(project);
+  encoder.query = async text => project(text);
+  const pair = await pairedRepositories(files, syntheticEmbedding(encoder));
   const signal = new AbortController().signal;
   const reports = [];
   for (const { module, owner, id, pin, index, costs, head } of [pair.classic, pair.github]) {
@@ -269,6 +276,7 @@ it('reports the declaration token limit without publishing partial vectors on ei
 });
 
 it.each(['classic', 'github'] as const)('does not dispatch after cancellation or a failed native batch on %s', async connector => {
+  const localEmbedding = await cpuFixture();
   const embedding = { ...localEmbedding };
   const pair = await pairedRepositories(new Map([['README.md', '# First']]), embedding);
   const { module, id, owner, costs, head, index, review } = pair[connector];
@@ -420,6 +428,47 @@ it('preserves the trusted GitHub head without dispatch after write permission lo
   expect(costs()).toMatchObject({ pushes: 0, mutations: 0 });
 });
 
+it.each([
+  ['revoked write access', 'identity', { permissions: { push: false } }, true],
+  ['changed default branch', 'identity', { default_branch: 'release/next' }, true],
+  ['unchanged metadata', 'identity', { permissions: { push: true }, default_branch: 'reviewed' }, false],
+  ['unknown metadata', 'identity', {}, false],
+  ['unreported write access', 'ref', { default_branch: 'reviewed' }, false],
+] as const)('compares only confirmed GitHub fields (%s) before a %s timeout', async (_, timeout, metadata, changed) => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Reviewed']]));
+  const { module, owner, id, review, costs } = pair.github;
+  const command = await review('approved');
+  const plan = await module.plan(owner, id, command);
+  if ('reason' in plan) throw new Error(plan.reason);
+  const entered = Promise.withResolvers<void>();
+  const stalled = Promise.withResolvers<Response>();
+  const repo = '/repos/fixture/catalog';
+  const probes = [repo, '/user'];
+  if (timeout === 'ref') probes.push(`${repo}/git/ref/heads/reviewed`);
+  pair.respondOnce(repo, async () => Response.json({ id: 91, ...metadata }));
+  pair.respondOnce(probes.at(-1)!, () => { entered.resolve(); return stalled.promise; });
+  const before = pair.paths.length;
+  const checking = module.status(owner, id);
+  await Promise.race([entered.promise, checking.then(() => { throw new Error('Missing GitHub probe'); })]);
+  try {
+    expect(pair.paths.slice(before)).toEqual(probes);
+    const page = module.discover(owner, id, new AbortController().signal, { fingerprint: command.discovery, offset: 0 });
+    if (changed) await expect(page).rejects.toThrow('ACTION_UNAVAILABLE');
+    else await expect(page).resolves.toMatchObject({ fingerprint: command.discovery });
+  } finally {
+    stalled.reject(new DOMException('unavailable', 'TimeoutError'));
+    await expect(checking).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  }
+  const start = () => module.start(owner, id, { ...command, planDigest: plan.digest });
+  if (timeout === 'ref') {
+    pair.respondOnce(repo, async () => Response.json({ id: 91, ...metadata }));
+    await expect(start()).rejects.toThrow('ACCESS_DENIED');
+  }
+  if (changed) await expect(start()).rejects.toThrow('ACTION_UNAVAILABLE');
+  else await expect(start()).resolves.toMatchObject({ state: 'current' });
+  expect(costs().pushes).toBe(changed ? 0 : 1);
+});
+
 it('retires pending reviews and staged retries on Classic disconnect', async () => {
   const pair = await pairedRepositories(new Map([['README.md', '# First']]));
   const clear = vi.spyOn(pair.classic.module, 'clearRetry');
@@ -431,7 +480,7 @@ it('retires pending reviews and staged retries on Classic disconnect', async () 
   expect(pair.classic.costs().updates).toBe(0);
 });
 
-it('binds only committed approved C# overloads on both configured connectors', async () => {
+it('distinguishes committed approved C# overloads without inferring calls on both configured connectors', async () => {
   const pair = await pairedRepositories(new Map([
     ['Api.cs', 'namespace Catalog; static class Api { public static void Run(string s) {} public static void Run(int i) {} }'],
     ['Client.cs', `using Alias = Catalog.Api;
@@ -446,11 +495,12 @@ it('binds only committed approved C# overloads on both configured connectors', a
     const result = await index(review.groups.filter(g => ['.', 'conditional'].includes(g.directory)).map(g => g.position));
     const api = result.records.find(f => f.file.path === 'Api.cs')!;
     const client = result.records.find(f => f.file.path === 'Client.cs')!;
-    expect(client.edges.filter(e => e.kind === 'call')).toMatchObject([
-      { state: 'resolved', target: api.records.at(-1)!.id }, { state: 'unsupported', target: null },
+    expect(api.records.slice(-2)).toMatchObject([
+      { signature: 'Catalog.Api.Run(s: string)' }, { signature: 'Catalog.Api.Run(i: int)' },
     ]);
+    expect(client.edges.map(e => e.kind)).toEqual(['defines', 'defines', 'defines']);
     const feature = result.records.find(f => f.file.path === 'conditional/Feature.cs')!;
-    expect(feature.edges.filter(e => e.kind === 'call')).toMatchObject([{ start: 41, end: 44, state: 'unsupported', target: null }]);
+    expect(feature.edges.map(e => e.kind)).toEqual(['defines', 'defines']);
     expect(JSON.stringify(result.records)).not.toMatch(/privatecanary|Alias\.Run|never evaluate/u);
     expect(result.individual).toBe(0);
     expect(result.blobGets).toBe(0);
@@ -459,7 +509,7 @@ it('binds only committed approved C# overloads on both configured connectors', a
   expect(snapshots[0]).toEqual(snapshots[1]);
 });
 
-it('binds only committed approved TypeScript overloads on both configured connectors', async () => {
+it('keeps committed approved TypeScript overloads and only explicit imports on both configured connectors', async () => {
   const pair = await pairedRepositories(new Map([
     ['api.ts', `export function run(n: string): string;
       export function run(n: number): number;
@@ -476,9 +526,10 @@ it('binds only committed approved TypeScript overloads on both configured connec
     const result = await index(review.groups.filter(g => g.directory === '.').map(g => g.position));
     const api = result.records.find(f => f.file.path === 'api.ts')!;
     const client = result.records.find(f => f.file.path === 'client.tsx')!;
-    expect(client.edges.filter(e => e.kind === 'call')).toMatchObject([
-      { target: null }, { state: 'resolved', target: api.records[1]!.id }, { state: 'ambiguous', target: null },
+    expect(api.records).toMatchObject([
+      { signature: 'run(n: string)' }, { signature: 'run(n: number)' }, { signature: 'run(n: string | number)' },
     ]);
+    expect(client.edges.map(e => e.kind)).toEqual(['defines', 'import']);
     expect(JSON.stringify(result.records)).not.toMatch(/privatecanary|hidden/u);
     expect(result.individual).toBe(0);
     expect(result.blobGets).toBe(0);

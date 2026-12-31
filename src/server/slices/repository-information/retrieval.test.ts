@@ -1,12 +1,11 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
-import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
+import { cpuFixture, syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
-import { verifyInstalledNative } from './native-runtime.js';
 import { neighbors } from './neighbors.js';
 import { bulkCosine, exclusions, prepareCorpus, retrieve } from './retrieval.js';
 import { validateSnapshot } from './snapshot.js';
-import type { EmbeddingModel, EvidenceCandidate, EvidenceQuery } from './types.js';
+import type { EmbeddingLease, EvidenceCandidate, EvidenceQuery } from './types.js';
 
 const signal = new AbortController().signal;
 
@@ -337,10 +336,12 @@ it('interrupts scoring from a timer while concurrent scans keep independent orde
   }
 });
 
-it('preserves unrounded Transformers cosine scores and ID ties without replacing custom similarities', async () => {
-  await verifyInstalledNative();
-  const name = '@huggingface/transformers';
-  const { cos_sim } = await import(name) as { cos_sim: EmbeddingModel['similarity'] };
+it('preserves unrounded CPU cosine scores and ID ties without replacing custom similarities', async () => {
+  const cpu = await cpuFixture();
+  onTestFinished(cpu.close);
+  const model = await cpu.open(signal);
+  onTestFinished(model.release);
+  const cos_sim = model.similarity;
   const encoder = syntheticEncoder(3);
   const passage = Float32Array.of(0.26726124, -0.53452248, 0.80178373);
   const other = Float32Array.of(-0.6, 0.8, 0);
@@ -350,7 +351,7 @@ it('preserves unrounded Transformers cosine scores and ID ties without replacing
   const { files } = validateSnapshot(state.tree);
   const corpus = prepareCorpus(files, 3);
   onTestFinished(corpus.close);
-  const dense = async (similarity: EmbeddingModel['similarity']) =>
+  const dense = async (similarity: EmbeddingLease['similarity']) =>
     channel(await retrieve(corpus, { text: 'delta' }, vector, similarity, signal), 'semantic');
   const similarity = bulkCosine(cos_sim);
   expect(similarity(vector, passage)).toBe(cos_sim(vector, passage));

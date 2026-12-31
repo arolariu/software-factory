@@ -385,6 +385,7 @@ it('rebuilds an adopted selection with the injected encoder only on cold verific
     .toMatchObject({ state: 'current' });
   const encoder = await deps.embedding.open(signal);
   const infer = vi.spyOn(encoder, 'encode');
+  const release = vi.spyOn(encoder, 'release');
   const reads = vi.spyOn(access.reader, 'read');
   using cold = await current();
   using warm = await current();
@@ -392,11 +393,16 @@ it('rebuilds an adopted selection with the injected encoder only on cold verific
   expect(warm.corpus).toBe(cold.corpus);
   expect(reads).toHaveBeenCalledTimes(3);
   expect(infer).toHaveBeenCalledTimes(3);
+  expect(release).toHaveBeenCalledOnce();
   reader.clear(id);
-  vi.spyOn(deps.embedding, 'open').mockResolvedValueOnce(syntheticEncoder(128));
+  const wrong = syntheticEncoder(128);
+  const discarded = vi.spyOn(wrong, 'release');
+  vi.spyOn(deps.embedding, 'open').mockResolvedValueOnce(wrong);
   await expect(current()).rejects.toThrow('MODEL_UNAVAILABLE');
+  expect(discarded).toHaveBeenCalledOnce();
   infer.mockImplementationOnce(async () => [Float32Array.of(1, ...Array<number>(383).fill(0))]);
-  await expect(current()).rejects.toThrow('FOREIGN_BRANCH');
+  await expect(current()).rejects.toThrow('INCOMPATIBLE');
+  expect(release).toHaveBeenCalledTimes(2);
   expect(state.writes).toBe(1);
 });
 

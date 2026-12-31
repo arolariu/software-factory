@@ -5,7 +5,7 @@ import { sha256Hex } from '../../core/security/digest.js';
 import { tokens } from './lexical.js';
 import { candidate, linkIndex, neighbors } from './neighbors.js';
 import type { IndexedFile } from './shards.js';
-import type { Corpus, EmbeddingModel, EvidenceCandidate, EvidenceQuery, EvidenceRecord } from './types.js';
+import type { Corpus, EmbeddingLease, EvidenceCandidate, EvidenceQuery, EvidenceRecord } from './types.js';
 
 export const maxCorpusBytes = 80 * 1024 ** 2;
 const channelSize = 64;
@@ -19,9 +19,9 @@ type Entry = Corpus['entries'][number];
 
 const cosine = Symbol('cosine');
 
-// Only the adapter that supplies Transformers' cos_sim can opt into its
+// Only the adapter that supplies the CPU runtime's cosine can opt into its
 // batched equivalent. Other encoders keep their own pairwise function.
-export function bulkCosine(similarity: EmbeddingModel['similarity']) {
+export function bulkCosine(similarity: EmbeddingLease['similarity']) {
   return Object.assign((a: Float32Array, b: Float32Array) => similarity(a, b), { [cosine]: true });
 }
 
@@ -139,7 +139,7 @@ function equivalence(file: IndexedFile['file'], record: EvidenceRecord, data: st
       file.blob, record.start, record.end]));
     return { duplicateKey, exclusionKey: duplicateKey };
   }
-  // v3 has no passage digest. Fail closed on indistinguishable projections:
+  // Fail closed on indistinguishable projections:
   // even a slugged heading can have a path fallback, and vectors vary by batch.
   const exclusionKey = sha256Hex(JSON.stringify([record.kind, record.end - record.start, record.terms, record.frequencies]));
   // Candidate grouping needs stronger evidence than an exclusion does.
@@ -170,8 +170,8 @@ export function prepareCorpus(files: readonly IndexedFile[], dimensions: number)
     }
   }
   // Even normalized float32 vectors need their exact double-precision
-  // magnitudes. Preserve cos_sim's summation and division order for ties.
-  let norms = Float64Array.from(vectors, vector => Math.sqrt(dot(vector, vector)));
+  // magnitudes. Preserve the CPU runtime's summation and division order for ties.
+  let norms = Float64Array.from(vectors, vector => Math.hypot(...vector));
   bytes += 128 + norms.byteLength;
   const db = new SQLite(':memory:');
   try {
@@ -328,7 +328,7 @@ async function exactMatches(corpus: Corpus, facts: Awaited<ReturnType<typeof que
   return exact.best;
 }
 
-export async function retrieve(corpus: Corpus, query: EvidenceQuery, vector: Float32Array, similarity: EmbeddingModel['similarity'],
+export async function retrieve(corpus: Corpus, query: EvidenceQuery, vector: Float32Array, similarity: EmbeddingLease['similarity'],
   signal: AbortSignal): Promise<readonly EvidenceCandidate[]> {
   signal.throwIfAborted();
   const blocked = await exclusions(corpus, query.excluded, signal);
@@ -344,7 +344,7 @@ export async function retrieve(corpus: Corpus, query: EvidenceQuery, vector: Flo
       if (rows.length === lexicalBatchSize) await checkpoint(signal);
     }
   }
-  const scorer = cosine in similarity ? { queryNorm: Math.sqrt(dot(vector, vector)) } : similarity;
+  const scorer = cosine in similarity ? { queryNorm: Math.hypot(...vector) } : similarity;
   for (let i = 0; i < corpus.entries.length; i++) {
     if (i && i % batchSize === 0) await checkpoint(signal);
     signal.throwIfAborted();

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { rebuildImported } from './adoption.js';
 import { collectInventory, groupId, selectInventory } from './inventory.js';
-import { inspectSnapshot, type observe, openEncoder } from './operations.js';
+import { inspectSnapshot, type observe, withEncoder } from './operations.js';
 import { maxCorpusBytes, prepareCorpus } from './retrieval.js';
 import { EvidenceFailure, grantBytes, queryGrants } from './selection.js';
 import type { informationStore } from './store.js';
@@ -26,10 +26,9 @@ async function verifyAdoption(ctx: Context, prior: NonNullable<ReturnType<typeof
   const approved = new Set(ctx.groups);
   const positions = inventory.groups.filter(group => approved.has(groupId(group))).map(group => group.position);
   const selected = selectInventory(inventory, positions);
-  const encoder = await openEncoder(ctx, signal, check);
-  await rebuildImported(prior, {
-    pin, reader, author, encoder, prior: null, inventory: selected, now: () => new Date(),
-  }, signal, check);
+  await withEncoder(ctx, signal, check, encoder => rebuildImported(prior, {
+    pin, reader, author, encoder, packs: ctx.packs, prior: null, inventory: selected, now: () => new Date(),
+  }, signal, check));
 }
 
 async function hydrate(ctx: Context, head: string, adopted: boolean, signal: AbortSignal) {

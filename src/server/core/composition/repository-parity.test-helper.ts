@@ -9,6 +9,8 @@ import { localFixture } from '../../slices/repo-connectors/local-git/fixtures.te
 import { createLocalGitConnector, createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
 import { syntheticEmbedding } from '../../slices/repository-information/encoder.test-helper.js';
+import { formatFor, languagePacks } from '../../slices/repository-information/catalog.js';
+import { seedFixture } from '../../slices/repository-information/syntax.test-helper.js';
 import { createConfiguredPortal } from './portal.js';
 
 const transport = vi.hoisted(() => ({
@@ -97,10 +99,10 @@ function scriptedGitHub(git: (...args: string[]) => string, source: () => string
   const request: typeof fetch = async (url, options) => {
     const path = new URL(String(url)).pathname;
     paths.push(path);
-    const override = overrides.get(path);
-    if (override) {
+    const respond = overrides.get(path);
+    if (respond) {
       overrides.delete(path);
-      return override();
+      return respond();
     }
     if (path === '/graphql') {
       transport.mutations++;
@@ -160,8 +162,12 @@ async function createPair(files: ReadonlyMap<string, string>, embedding: Paramet
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture' }]);
   const { paths, request, changeDefault, respondOnce } = scriptedGitHub(git, () => commit);
   const repositoriesRoot = join(data, 'repositories');
+  const packsRoot = join(data, 'packs');
+  const formats = new Set([...files.keys()].map(path => formatFor(path, languagePacks)));
+  const syntax = languagePacks.filter(pack => pack.files.length && formats.has(pack.id));
+  if (syntax.length) await seedFixture(packsRoot, syntax);
   const vaultKey = randomBytes(32);
-  const open = () => createConfiguredPortal(db, { origin: 'https://factory.example', registry, localSelections, repositoriesRoot,
+  const open = () => createConfiguredPortal(db, { origin: 'https://factory.example', registry, localSelections, repositoriesRoot, packsRoot,
     embedding: embedding ?? syntheticEmbedding() },
     openCredentialVault(join(data, 'vault.sqlite'), vaultKey), randomBytes(32), request);
   let portal = open();
