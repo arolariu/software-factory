@@ -14,7 +14,7 @@ test(`requires a reviewed choice and explicit confirmation on ${provider}`, asyn
   await page.route('**/api/connections/catalog/repository-information**', route => {
     if (route.request().url().endsWith('/discover')) {
       const { offset } = route.request().postDataJSON();
-      const group = { directory: '資料', format: 'markdown', files: 1, bytes: 20, approved: false };
+      const group = { directory: '資料', format: 'markdown', label: 'Markdown', requiresPack: false, files: 1, bytes: 20, approved: false };
       return route.fulfill({ json: { generation: 1, source, head: null, fingerprint, skipped: 1,
         nextOffset: offset ? null : 100, groups: offset ? [{ ...group, position: 100 }] :
           Array.from({ length: 100 }, (_, position) => ({ ...group, position,

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { extractDeclarations } from './declarations.js';
-import { extractDocument, referenceKeys } from './documents.js';
+import { extractDeclarations } from './syntax.test-helper.js';
+import { extractDocument, referenceKeys, sectionDigest } from './documents.js';
 import { resolveGraph } from './graph.js';
 import { proseTerms, tokens } from './lexical.js';
 
@@ -29,6 +29,22 @@ it('keeps anchors and byte spans across token splits', () => {
   expect(() => extractDocument(original.file, '🚀', { ...budget, maxTokens: 11 })).toThrow('LIMIT_EXCEEDED');
 });
 
+it('keeps the original citation when only trailing whitespace exceeds the token budget', () => {
+  const text = '水🚀 \r\n';
+  const budget = { maxTokens: 2, countTokens: (span: string) => Array.from(span).length };
+  const { records, passages } = extractDocument(extract('guide.md', text).file, text, budget);
+  expect(records).toMatchObject([{ start: 0, end: 10, digest: sectionDigest('水🚀') }]);
+  expect(passages).toEqual(['水🚀']);
+});
+
+it('does not split a UTF-8 space or make empty evidence at the citation byte limit', () => {
+  const content = 'é'.repeat(2047);
+  const text = content + ' \u3000\n';
+  const { records, passages } = extract('guide.md', text);
+  expect(records).toMatchObject([{ start: 0, end: 4095, digest: sectionDigest(content) }]);
+  expect(passages).toEqual([content + ' ']);
+});
+
 it('measures and returns only the masked passage, never metadata or Markdown destinations', () => {
   const text = '---\nmeta: hidden\n---\n# [Guide](hidden.md)\n[Read][ref] ![Map](hidden.png)\n\n[ref]: hidden.md';
   const measured: string[] = [];
@@ -42,10 +58,18 @@ it('measures and returns only the masked passage, never metadata or Markdown des
 
 it('keeps nested autolinks and HTML out of image labels used as evidence', () => {
   const text = '# Guide ![<https://hidden.example>](a) ![<i id="hidden">alt</i>](b) ![https://hidden.example](c) ' +
-    '![<hidden@example.org>](d) ![**<urn:hidden>**](e) ![hidden@example.org](f)';
+    '![<hidden@example.org>](d) ![**<urn:hidden>**](e) ![hidden@example.org](f) ' +
+    '![&lt;img src="hidden"&gt;](g) ![`<urn:hidden>`](h) ![<b title="hidden">alt</b>][ref]\n\n[ref]: hidden.svg';
   const doc = extract('guide.md', text);
   expect(doc.passages.join('')).not.toContain('hidden');
   expect(JSON.stringify(doc.records)).not.toContain('hidden');
+});
+
+it('retains literal comparisons in visible image text and section titles', () => {
+  const text = '# Chart ![x < y](chart.svg)\n# Trend ![水 > 2][ref]\n\n[ref]: trend.svg';
+  const { records, passages } = extract('guide.md', text);
+  expect(records.map(record => record.title)).toEqual(['Chart x < y', 'Trend 水 > 2']);
+  expect(passages.join('').replace(/\s+/gu, ' ').trim()).toBe('# Chart x < y # Trend 水 > 2');
 });
 
 it('keeps visible image labels in heading identities without redirecting a later anchor', () => {
@@ -70,6 +94,22 @@ it('keeps long Unicode image labels at their original byte positions', () => {
   const doc = extract('guide.md', text);
   expect(doc.passages.join('')).toBe(`  ${label}         `);
   expect(doc.records.map(r => Buffer.from(text).subarray(r.start, r.end).toString()).join('')).toBe(text);
+});
+
+it('groups exact screened copies across files and batches without changing citation spans', () => {
+  expect(sectionDigest('x\n')).toBe(sectionDigest('x'));
+  expect(sectionDigest('one two')).not.toBe(sectionDigest('two one'));
+  expect(sectionDigest(' one two')).not.toBe(sectionDigest('one two'));
+  const text = '# 水\none two';
+  const first = extract('guide.md', text).records[0]!;
+  const copy = `${text} \t\r\n`;
+  const second = extract('another.md', `# Other\n\n${copy}`).records[1]!;
+  expect(first).toMatchObject({ digest: sectionDigest(text), start: 0, end: Buffer.byteLength(text) });
+  expect(second).toMatchObject({ digest: sectionDigest(text), start: 9, end: 9 + Buffer.byteLength(copy) });
+  expect(second.id).not.toBe(first.id);
+  for (const edit of ['# 水\n two one', '# 水\r\none two', '# 山\none two']) {
+    expect(extract('guide.md', edit).records[0]).not.toMatchObject({ digest: sectionDigest(text) });
+  }
 });
 
 it('keeps unspaced Han, mixed identifiers and original byte spans', () => {

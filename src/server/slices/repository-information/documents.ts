@@ -7,11 +7,13 @@ import parse from 'remark-parse';
 import { unified } from 'unified';
 import { visit } from 'unist-util-visit';
 import { sha256Hex } from '../../core/security/digest.js';
+import { formatFor, languagePacks } from './catalog.js';
 import { bound, IndexLimit } from './inventory.js';
 import { byteOffsets, evidenceIds, lexical, proseTerms, wordBoundary } from './lexical.js';
 import type { AnalyzedFile, ExtractedFile, PassageBudget, SourceFile } from './types.js';
 
-const markdown = unified().use(parse).use(frontmatter, ['yaml', 'toml']).use(gfm).data('fromMarkdownExtensions', [{
+const structuralMarkdown = unified().use(parse).use(frontmatter, ['yaml', 'toml']).use(gfm);
+const markdown = structuralMarkdown().data('fromMarkdownExtensions', [{
   // Once remark flattens a label into alt text, an autolink is indistinguishable from visible prose.
   afterExit(token) {
     if (token.type !== 'labelText' || this.stack.at(-2)?.type !== 'image') return;
@@ -27,12 +29,13 @@ const markdown = unified().use(parse).use(frontmatter, ['yaml', 'toml']).use(gfm
 }]);
 type DocumentTree = ReturnType<typeof markdown.parse>;
 
-// Flattened formatting can contribute to the heading slug, but only literal labels have exact source offsets.
-function imageLabel(alt: string | null | undefined) {
-  return alt && !/[<>]|[^\s@]@[^\s@]+\.|:\/\/|www\./iu.test(alt) ? alt : '';
+// The parser rejected HTML and autolinks. Only trust angle brackets that survive literally, not flattened markup.
+function imageLabel(alt: string | null | undefined, literal: boolean) {
+  if (!alt || (!literal && /[<>]/u.test(alt))) return '';
+  return /[^\s@]@[^\s@]+\.|:\/\/|www\./iu.test(alt) ? '' : alt;
 }
 
-function mask(tree: DocumentTree, input: string, bytes: Buffer, at: (offset: number) => number) {
+function mask(tree: DocumentTree, input: string, bytes: Buffer, at: (offset: number) => number, structural: boolean) {
   const definitions = new Map<string, string>();
   const links: ExtractedFile['links'] = [];
   visit(tree, node => {
@@ -43,8 +46,13 @@ function mask(tree: DocumentTree, input: string, bytes: Buffer, at: (offset: num
       bytes.fill(32, from, to);
     } else if (node.type === 'html') bytes.fill(32, from, to);
     else if (node.type === 'image' || node.type === 'imageReference') {
-      node.alt = imageLabel(node.alt);
+      if (structural) {
+        bytes.fill(32, from, to);
+        if (node.alt) bytes.write(node.alt, from, to - from);
+        return;
+      }
       const literal = input.startsWith(`![${node.alt}]`, start.offset);
+      node.alt = imageLabel(node.alt, literal);
       bytes.fill(32, from, from + 2);
       bytes.fill(32, from + 2 + (literal ? Buffer.byteLength(node.alt) : 0), to);
     } else if (node.type === 'link' || node.type === 'linkReference') {
@@ -100,7 +108,17 @@ function splitAt(bytes: Buffer, masked: Buffer, start: number, end: number, maxi
   return offset ? start + Buffer.byteLength(prefix.slice(0, offset)) : end;
 }
 
-function passage(bytes: Buffer, masked: Buffer, start: number, stop: number, budget?: PassageBudget) {
+function citationEnd(bytes: Buffer, start: number, stop: number) {
+  let end = Math.min(stop, start + 4096);
+  while (end < stop && (bytes[end]! & 0xc0) === 0x80) end--;
+  return end;
+}
+
+function passage(bytes: Buffer, masked: Buffer, start: number, stop: number, budget?: PassageBudget | null) {
+  if (budget === null) {
+    const end = citationEnd(bytes, start, stop);
+    return { text: masked.toString('utf8', start, end), end };
+  }
   let end = stop - start <= 4096 ? stop : splitAt(bytes, masked, start, start + 4096, start + 4096);
   for (;;) {
     const text = masked.toString('utf8', start, end);
@@ -112,34 +130,54 @@ function passage(bytes: Buffer, masked: Buffer, start: number, stop: number, bud
   }
 }
 
-export function extractDocument(file: SourceFile, text: string, budget?: PassageBudget) {
+function* sectionPassages(bytes: Buffer, masked: Buffer, start: number, stop: number, budget?: PassageBudget | null) {
+  // Choose every split before restoring trailing source whitespace, so copies share passage digests.
+  const contentEnd = budget === null ? stop : start + Buffer.byteLength(bytes.toString('utf8', start, stop).trimEnd());
+  const content = masked.subarray(0, contentEnd);
+  while (start < contentEnd) {
+    const span = passage(bytes, content, start, contentEnd, budget);
+    if (span.end === contentEnd && contentEnd < stop) {
+      span.end = citationEnd(bytes, start, stop);
+      const padded = masked.toString('utf8', start, span.end);
+      if (!budget || budget.countTokens(padded) <= budget.maxTokens) span.text = padded;
+    }
+    yield { start, ...span };
+    start = span.end;
+  }
+}
+
+export function sectionDigest(text: string) {
+  return sha256Hex(text.trimEnd());
+}
+
+// Only v4 verification passes null: it must reproduce the original byte splits and image labels.
+export function extractDocument(file: SourceFile, text: string, budget?: PassageBudget | null) {
   const bom = text.startsWith('\uFEFF') ? 1 : 0;
   const input = text.slice(bom);
-  const tree = markdown.parse(input);
+  const tree = (budget === null ? structuralMarkdown : markdown).parse(input);
   const offsets = byteOffsets(text);
   const at = (index: number) => offsets(index + bom);
   const bytes = Buffer.from(text);
   const searchable = Buffer.from(bytes);
-  const links = mask(tree, input, searchable, at);
+  const links = mask(tree, input, searchable, at, budget === null);
   const starts = sections(tree, file.path, at);
   const result: ExtractedFile & { passages: string[] } = { file, records: [], links, passages: [] };
   for (const [index, { offset, title, key, anchorId }] of starts.entries()) {
     const stop = starts[index + 1]?.offset ?? bytes.length;
     if (/^[\s*_#=+>`~-]*$/u.test(searchable.subarray(offset, stop).toString())) continue;
-    for (let start = offset; start < stop;) {
-      const { end, text: span } = passage(bytes, searchable, start, stop, budget);
+    for (const { start, end, text: span } of sectionPassages(bytes, searchable, offset, stop, budget)) {
       result.passages.push(span);
       const terms = proseTerms(span);
       const ids = evidenceIds(file.path, key, file.blob, start, end);
-      result.records.push({ ...ids, title, anchorId, kind: 'section', start, end, ...lexical(terms) });
+      const digest = sectionDigest(bytes.subarray(start, end).toString());
+      result.records.push({ ...ids, title, anchorId, digest, kind: 'section', start, end, ...lexical(terms) });
       bound('Section records', 'items', result.records.length, 4096);
-      start = end;
     }
   }
   return result;
 }
 
-export function referenceKeys({ file, links }: ExtractedFile, allowed: (path: string) => boolean): AnalyzedFile['links'] {
+export function referenceKeys({ file, links }: ExtractedFile, allowed: (path: string) => boolean, catalog = languagePacks): AnalyzedFile['links'] {
   return links.flatMap(({ url, ...origin }) => {
     const [relative, anchor, extra] = url.split('#');
     if (extra !== undefined) return [];
@@ -149,7 +187,9 @@ export function referenceKeys({ file, links }: ExtractedFile, allowed: (path: st
       const path = decoded ? posix.join(posix.dirname(file.path), decoded) : file.path;
       if (!allowed(path)) return [];
       const name = anchor ? decodeURIComponent(anchor) : '';
-      const anchorId = name ? sha256Hex(/\.md$/iu.test(path) ? name.toLowerCase() : name) : null;
+      const format = formatFor(path, catalog);
+      const document = catalog.some(pack => pack.id === format && pack.adapter === 'markdown');
+      const anchorId = name ? sha256Hex(document ? name.toLowerCase() : name) : null;
       return [{ ...origin, pathId: sha256Hex(path), anchorId }];
     } catch (error) {
       if (error instanceof URIError) return [];

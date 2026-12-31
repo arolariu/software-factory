@@ -1,12 +1,13 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { lockDataDirectory } from './persistence/instance-lock.js';
 
 // Process lifecycle tests need real deadlines.
 vi.unmock('node:timers/promises');
@@ -15,6 +16,14 @@ const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const runParallelPath = resolve(repoRoot, 'scripts/run-parallel.mjs');
 const tsLoaderUrl = pathToFileURL(resolve(repoRoot, 'scripts/ts-loader.mjs')).href;
 const runTsEntryPath = resolve(repoRoot, 'scripts/run-ts-entry.mjs');
+const parser = 'node_modules/@vscode/tree-sitter-wasm';
+
+function parserFixture(folder: string) {
+  mkdirSync(join(folder, 'wasm'), { recursive: true });
+  for (const file of ['LICENSE', 'package.json', 'wasm/tree-sitter.js', 'wasm/tree-sitter.wasm']) {
+    copyFileSync(join(repoRoot, parser, file), join(folder, file));
+  }
+}
 
 const nativeTarget = join('onnxruntime-node/bin/napi-v6', process.platform, process.arch);
 const binding = 'onnxruntime_binding.node';
@@ -60,31 +69,20 @@ describe('tooling scripts', () => {
     while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
   });
 
-  it('stages only verified Granite files and carries the model and native notices', async () => {
+  it('stages pinned model and CPU notices without creating a model directory', async () => {
     const root = mkdtempSync(join(tmpdir(), 'sf-model-'));
     tempDirs.push(root);
-    const script = pathToFileURL(resolve(repoRoot, 'scripts/stage-model.mjs')).href;
-    const { stageModel } = await import(script) as {
-      stageModel: (source: string, destination: string) => Promise<void>;
-    };
-    const cache = join(repoRoot, '.models/granite');
-    const staged = join(root, 'models/granite');
-    const next = join(root, 'second/granite');
-    await stageModel(cache, staged);
-    const inventory = (folder: string) => readdirSync(folder, { recursive: true, encoding: 'utf8' }).sort();
-    expect(inventory(staged)).toEqual(inventory(cache));
-    const notice = readFileSync(join(root, 'models/NOTICE.txt'), 'utf8');
+    execFileSync(process.execPath, [join(repoRoot, 'scripts/inference-notices.mjs'), root]);
+    expect(readdirSync(root)).toEqual(['INFERENCE-NOTICES.txt']);
+    const notice = readFileSync(join(root, 'INFERENCE-NOTICES.txt'), 'utf8');
     expect(notice).toContain('IBM');
     expect(notice).toContain('ibm-granite/granite-embedding-97m-multilingual-r2');
     expect(notice).toContain('Microsoft Corporation');
     expect(notice).toContain('Permission is hereby granted');
-    writeFileSync(join(staged, 'untrusted.json'), '{}');
-    await expect(stageModel(staged, next)).rejects.toThrow();
-    expect(existsSync(next)).toBe(false);
-    rmSync(join(staged, 'untrusted.json'));
-    writeFileSync(join(staged, 'LICENSE.txt'), 'modified');
-    await expect(stageModel(staged, next)).rejects.toThrow();
-    expect(existsSync(next)).toBe(false);
+    expect(notice).toContain('granite-embedding-311m');
+    expect(notice).toContain('bekko-embedding-v1-a8m');
+    expect(notice).toContain('bekko-embedding-v1-a25m');
+    expect(notice).toContain('Copyright (c) hotchpotch');
   });
 
   it('verifies both CPU binaries before pruning other platforms, the GPU stack and browser binaries', async () => {
@@ -139,35 +137,39 @@ describe('tooling scripts', () => {
     await expect(pruneInference(modules)).rejects.toThrow('Native payload mismatch');
   });
 
-  it('rejects an unpacked desktop distribution without its compiler or encoder, even when staging has them', () => {
+  it('requires the unpacked desktop distribution to supply its own working Node runtime, parser and encoder', () => {
     // The workflow can put TMPDIR on a noexec mount. This synthetic extractor needs to run.
-    const root = mkdtempSync(join(repoRoot, '.csharp', 'package test '));
+    const root = mkdtempSync(join(repoRoot, '.factory-desktop-package.test '));
     tempDirs.push(root);
+    parserFixture(join(root, 'parser'));
     writeFileSync(join(root, 'fixture.AppImage'), `#!/usr/bin/env bash
 set -eu
 [[ $1 == --appimage-extract ]]
 mkdir -p runtime/bin runtime/dist/server
+mkdir -p runtime/dist/node_modules/@vscode
+cp -R "$(dirname "$0")/parser" "runtime/dist/${parser}"
 printf '{}' > runtime/runtime.json
-printf '%s\\n' '#!/usr/bin/env bash' 'if [[ $1 == *smoke-embedding.mjs ]]; then test -f "$2"; exit; fi' 'exec "$TEST_NODE" "$@"' > runtime/bin/node
-chmod +x runtime/bin/node
-if [[ -n $TEST_COMPILER ]]; then ln -s "$TEST_COMPILER" runtime/dist/server/csharp; fi
+if [[ -n $TEST_NODE ]]; then
+  printf '%s\\n' '#!/usr/bin/env bash' 'if [[ $1 == *smoke-embedding.mjs ]]; then test -f "$2"; exit; fi' 'exec "$TEST_NODE" "$@"' > runtime/bin/node
+  chmod +x runtime/bin/node
+fi
 if [[ -n $TEST_ENCODER ]]; then
   mkdir -p runtime/dist/server/core/composition
   touch runtime/dist/server/core/composition/embeddings.js
 fi
 `);
-    const unpack = (folder: string, compiler: string, encoder = 'present') => execFileSync('bash', [
+    const unpack = (folder: string, node: string, encoder = 'present') => execFileSync('bash', [
       '-c', 'uname() { echo Linux; }; source scripts/unpack-desktop-package.sh "$@"',
       'fixture', root, join(root, folder),
     ], {
       cwd: repoRoot, encoding: 'utf8', stdio: 'pipe',
-      env: { ...process.env, CI: 'false', TEST_NODE: process.execPath, TEST_COMPILER: compiler, TEST_ENCODER: encoder },
+      env: { ...process.env, CI: 'false', TEST_NODE: node, TEST_ENCODER: encoder },
     });
-    const os = { win32: 'win', darwin: 'osx', linux: 'linux' }[process.platform as 'win32' | 'darwin' | 'linux'];
-    const compiler = join(repoRoot, '.csharp', `${os}-${process.arch}`).replaceAll('\\', '/');
-    expect(unpack('complete', compiler).trim()).toBe(join(root, 'complete/runtime').replaceAll('\\', '/'));
+    expect(unpack('complete', process.execPath).trim()).toBe(join(root, 'complete/runtime').replaceAll('\\', '/'));
     expect(() => unpack('incomplete', '')).toThrow();
-    expect(() => unpack('missing encoder', compiler, '')).toThrow();
+    expect(() => unpack('missing encoder', process.execPath, '')).toThrow();
+    writeFileSync(join(root, 'parser/wasm/tree-sitter-extra.wasm'), 'unexpected');
+    expect(() => unpack('grammar', process.execPath)).toThrow();
   });
 
   it('runs multiple tasks concurrently without interleaving output and exits 0 when all pass', async () => {
@@ -579,6 +581,27 @@ setTimeout(() => process.exit(1), 10000);
     expect(() => execFileSync(process.execPath, [script, '--clean-server'])).not.toThrow();
   });
 
+  it('seeds only exact offline language inputs into an idle instance and never echoes the paths', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sf-seed-'));
+    tempDirs.push(root);
+    const data = join(root, 'data'), source = join(root, 'private');
+    mkdirSync(data);
+    mkdirSync(source);
+    const seed = (id = 'typescript') => execFileSync(process.execPath,
+      [join(repoRoot, 'scripts/seed-language-packs.mjs'), data, source, id], { encoding: 'utf8', stdio: 'pipe' });
+    const release = lockDataDirectory(data);
+    try { expect(seed).toThrow(/Stop the factory/); } finally { release(); }
+    expect(() => seed('unknown')).toThrow(/catalog/);
+    copyFileSync(join(repoRoot, 'catalog/languages/typescript.json'), join(source, 'typescript.json'));
+    expect(seed).toThrow(/Check the selected/);
+    const name = 'tree-sitter-typescript.wasm';
+    copyFileSync(join(repoRoot, 'node_modules/@vscode/tree-sitter-wasm/wasm', name), join(source, name));
+    expect(seed()).toBe('Verified 1 language pack(s).\n');
+    expect(seed()).toBe('Verified 1 language pack(s).\n');
+    writeFileSync(join(source, name), 'bad');
+    expect(seed).toThrow(/Check the selected/);
+  });
+
   it('copies the SQL schema and migrations, replaces stale dist/agents, normalizes timestamps, and rejects invalid stamps in buildArtifacts', async () => {
     const { readdirSync, readFileSync } = await import('node:fs');
     const buildArtifactsScript = resolve(repoRoot, 'scripts/build-artifacts.mjs');
@@ -591,6 +614,11 @@ setTimeout(() => process.exit(1), 10000);
 
     const fakeRoot = mkdtempSync(join(tmpdir(), 'sf-build-artifacts-'));
     tempDirs.push(fakeRoot);
+    parserFixture(join(fakeRoot, parser));
+    const grammar = 'wasm/tree-sitter-typescript.wasm';
+    copyFileSync(join(repoRoot, parser, grammar), join(fakeRoot, parser, grammar));
+    mkdirSync(join(fakeRoot, 'dist', parser, 'wasm'), { recursive: true });
+    writeFileSync(join(fakeRoot, 'dist', parser, 'wasm/tree-sitter-stale.wasm'), 'old');
     writeFileSync(join(fakeRoot, 'package.json'), '{"name":"software-factory","version":"0.4.0"}\n');
     mkdirSync(join(fakeRoot, 'src/server/core/persistence/schema'), { recursive: true });
     writeFileSync(join(fakeRoot, 'src/server/core/persistence/schema/runs.sql'), 'CREATE TABLE t (x INT) STRICT;\n');
@@ -624,6 +652,15 @@ setTimeout(() => process.exit(1), 10000);
     expect(readdirSync(join(fakeRoot, 'dist/server/core/persistence/migrations'))).toEqual([]);
     expect(existsSync(join(fakeRoot, 'dist/agents/factory-planner/SKILL.md'))).toBe(true);
     expect(existsSync(join(fakeRoot, 'dist/agents/stale-dir/old.txt'))).toBe(false);
+    expect(readdirSync(join(fakeRoot, 'dist', parser, 'wasm')).sort()).toEqual(['tree-sitter.js', 'tree-sitter.wasm']);
+    // macOS build and unpack roots may have symlinked ancestors.
+    symlinkSync(join(fakeRoot, 'dist'), join(fakeRoot, 'mounted'), 'junction');
+    const check = () => execFileSync(process.execPath, [join(repoRoot, 'scripts/verify-parser-runtime.mjs'),
+      join(fakeRoot, 'mounted'), '--fixture'], { encoding: 'utf8', stdio: 'pipe' });
+    expect(check()).toContain('FixtureDeclaration');
+    expect(existsSync(join(fakeRoot, parser, 'wasm/tree-sitter-typescript.wasm'))).toBe(true);
+    rmSync(join(fakeRoot, 'dist', parser, 'wasm/tree-sitter.wasm'));
+    expect(check).toThrow();
 
     expect(() =>
       buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: 'not-a-sha' } }),
@@ -789,46 +826,41 @@ describe('desktop server bundle', () => {
     for (const folder of ['schema', 'migrations']) expect(readdirSync(join(outDir, folder))).toEqual(['invented.sql']);
   });
 
-  it('ships both indexing workers beside the sidecar without loading them on startup', async () => {
-    install({ typescript: ['@typescript/old'], '@typescript/old': [], '@huggingface/transformers': [], unused: [] });
+  it('ships the inference worker without a compiler or loading it on startup', async () => {
+    install({ typescript: ['@typescript/old'], '@typescript/old': [], 'onnxruntime-node': [], '@huggingface/tokenizers': [], unused: [] });
     const input = join(root, 'desktop-sidecar.js');
-    const worker = join(root, 'typescript-worker.js');
     const encoder = join(root, 'inference-worker.js');
     writeFileSync(input, 'console.log("idle");');
-    writeFileSync(worker, 'import compiler from "typescript"; console.log(compiler());');
-    writeFileSync(encoder, 'import runtime from "@huggingface/transformers"; console.log(runtime());');
-    const loaded = await bundleDesktopServer({ input, workers: [worker, encoder], outDir, sql });
+    writeFileSync(encoder, 'import runtime from "onnxruntime-node"; import "@huggingface/tokenizers"; console.log(runtime());');
+    const loaded = await bundleDesktopServer({ input, workers: [encoder], outDir, sql });
     keepOnlyPackages(nodeModules, loaded);
-    expect(installed()).toEqual(['@huggingface/transformers', '@typescript/old', 'typescript']);
+    expect(installed()).toEqual(['@huggingface/tokenizers', 'onnxruntime-node']);
     expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('idle\n');
-    expect(run(process.execPath, [join(outDir, 'typescript-worker.js')])).toBe('typescript\n');
-    expect(run(process.execPath, [join(outDir, 'inference-worker.js')])).toBe('@huggingface/transformers\n');
+    expect(run(process.execPath, [join(outDir, 'inference-worker.js')])).toBe('onnxruntime-node\n');
   });
 
   it('runs the offline JS encoder and its bundled desktop worker, but rejects a damaged package', async () => {
-    const fixture = mkdtempSync(join(repoRoot, '.models', 'package test '));
+    mkdirSync(join(repoRoot, '.tsbuildinfo'), { recursive: true });
+    const fixture = mkdtempSync(join(repoRoot, '.tsbuildinfo', 'package test '));
     try {
-      const script = pathToFileURL(resolve(repoRoot, 'scripts/stage-model.mjs')).href;
-      const { stageModel } = await import(script) as { stageModel: (source: string, destination: string) => Promise<void> };
       const modules = join(fixture, 'node_modules');
       for (const name of [nativeTarget, 'onnxruntime-node/dist', 'onnxruntime-node/package.json',
-        '@huggingface/transformers/package.json', '@huggingface/transformers/dist/transformers.node.mjs']) {
+        '@huggingface/tokenizers']) {
         cpSync(join(repoRoot, 'node_modules', name), join(modules, name), { recursive: true });
       }
       mkdirSync(join(modules, 'onnxruntime-web/dist'), { recursive: true });
       await pruneInference(modules);
       const server = join(fixture, 'dist/server');
-      const model = join(server, 'models/granite');
-      await stageModel(join(repoRoot, '.models/granite'), model);
       const js = join(server, 'slices/repository-information');
       const bundled = join(server, 'core/composition');
       mkdirSync(js, { recursive: true });
-      for (const name of ['embeddings', 'inference-worker', 'embedding-runtime', 'model-assets', 'native-runtime']) {
+      execFileSync(process.execPath, [join(repoRoot, 'scripts/inference-notices.mjs'), server]);
+      for (const name of ['embeddings', 'inference-worker', 'embedding-runtime', 'model-catalog', 'native-runtime']) {
         const ts = readFileSync(join(repoRoot, `src/server/slices/repository-information/${name}.ts`), 'utf8');
         writeFileSync(join(js, `${name}.js`), stripTypeScriptTypes(ts));
       }
       const input = join(js, 'desktop-sidecar.js');
-      writeFileSync(input, 'import { descriptor } from "./embeddings.js"; console.log(descriptor.dimensions);');
+      writeFileSync(input, 'import { defaultRecipe } from "./model-catalog.js"; console.log(defaultRecipe.descriptor.dimensions);');
       await bundleDesktopServer({ input, workers: [join(js, 'inference-worker.js'), join(js, 'embeddings.js')], outDir: bundled, sql });
       const smoke = (folder: string, stage = repoRoot, args: string[] = []) => execFileSync(process.execPath,
         [...args, join(repoRoot, 'scripts/smoke-embedding.mjs'), join(folder, 'embeddings.js'), stage], { stdio: 'pipe', timeout: 45_000 });
@@ -842,14 +874,28 @@ describe('desktop server bundle', () => {
       writeFileSync(worker, `await fetch('data:text/plain,fixture');\n${source}`);
       expect(() => smoke(js)).toThrow();
       writeFileSync(worker, source);
-      writeFileSync(join(js, 'embeddings.js'), 'import "@huggingface/transformers";\n', { flag: 'a' });
+      writeFileSync(join(js, 'embeddings.js'), 'import "onnxruntime-node";\n', { flag: 'a' });
       expect(() => smoke(js)).toThrow(); // Importing the server must not initialize native dependencies.
-      writeFileSync(join(model, 'config.json'), '{}');
+      mkdirSync(join(server, 'models'));
+      writeFileSync(join(server, 'models', 'unexpected.onnx'), 'weights');
+      expect(() => smoke(bundled)).toThrow();
+      rmSync(join(server, 'models'), { recursive: true });
+      writeFileSync(join(modules, nativeTarget, binding), 'damaged');
       expect(() => smoke(bundled)).toThrow();
       expect(run(process.execPath, [join(bundled, 'desktop-sidecar.js')])).toBe('384\n');
     } finally {
       rmSync(fixture, { recursive: true, force: true });
     }
+  });
+
+  it('resolves the desktop parser from the isolated runtime even without a production grammar dependency', async () => {
+    const loaded = await bundle(`
+      import TreeSitter from '@vscode/tree-sitter-wasm';
+      await TreeSitter.Parser.init();
+    `);
+    expect(loaded).toEqual(['@vscode/tree-sitter-wasm']);
+    parserFixture(join(outDir, parser));
+    expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('');
   });
 
   it('runs with only the packages that it still loads', async () => {

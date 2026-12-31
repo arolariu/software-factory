@@ -5,10 +5,28 @@ import { sha256Hex } from '../../core/security/digest.js';
 import { tokens } from './lexical.js';
 import { candidate, linkIndex, neighbors } from './neighbors.js';
 import type { IndexedFile } from './shards.js';
-import type { Corpus, EmbeddingModel, EvidenceCandidate, EvidenceQuery, EvidenceRecord } from './types.js';
+import type { Corpus, EmbeddingLease, EvidenceCandidate, EvidenceQuery, EvidenceRecord, RetrievalPolicy } from './types.js';
 
 export const maxCorpusBytes = 80 * 1024 ** 2;
-const channelSize = 64;
+export const defaultRetrievalPolicy: RetrievalPolicy = Object.freeze({
+  exact: true, lexical: true, semantic: true, graph: true, perChannel: 64, graphSeeds: 8, graphFanOut: 8,
+});
+
+function bounded(value: number, maximum: number) {
+  return Number.isInteger(value) && value >= 1 && value <= maximum;
+}
+
+export function checkedRetrievalPolicy(input: RetrievalPolicy): RetrievalPolicy {
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+    Object.keys(input).some(key => !Object.hasOwn(defaultRetrievalPolicy, key))) throw new ApiFailure('INVALID_REQUEST');
+  const { exact, lexical, semantic, graph, perChannel, graphSeeds, graphFanOut } = input;
+  if (![exact, lexical, semantic, graph].every(value => typeof value === 'boolean') || !(exact || lexical || semantic) ||
+      !bounded(perChannel, 64) || !bounded(graphSeeds, 8) || !bounded(graphFanOut, 8)) {
+    throw new ApiFailure('INVALID_REQUEST');
+  }
+  return Object.freeze({ exact, lexical, semantic, graph, perChannel, graphSeeds, graphFanOut });
+}
+
 const maxQueryTerms = 128;
 const batchSize = 1024;
 // BM25 recomputes corpus-wide phrase statistics on every SQLite execution.
@@ -19,9 +37,9 @@ type Entry = Corpus['entries'][number];
 
 const cosine = Symbol('cosine');
 
-// Only the adapter that supplies Transformers' cos_sim can opt into its
+// Only the adapter that supplies the CPU runtime's cosine can opt into its
 // batched equivalent. Other encoders keep their own pairwise function.
-export function bulkCosine(similarity: EmbeddingModel['similarity']) {
+export function bulkCosine(similarity: EmbeddingLease['similarity']) {
   return Object.assign((a: Float32Array, b: Float32Array) => similarity(a, b), { [cosine]: true });
 }
 
@@ -132,19 +150,12 @@ function searchIndex(db: SQLite.Database, entries: readonly Entry[]) {
   };
 }
 
-function equivalence(file: IndexedFile['file'], record: EvidenceRecord, data: string) {
-  if (record.kind === 'declaration') {
-    // Equal sanitized signatures alone do not identify the same overload.
-    const duplicateKey = sha256Hex(JSON.stringify([record.kind, record.language, record.declarationKind, record.signature,
-      file.blob, record.start, record.end]));
-    return { duplicateKey, exclusionKey: duplicateKey };
-  }
-  // v3 has no passage digest. Fail closed on indistinguishable projections:
-  // even a slugged heading can have a path fallback, and vectors vary by batch.
-  const exclusionKey = sha256Hex(JSON.stringify([record.kind, record.end - record.start, record.terms, record.frequencies]));
-  // Candidate grouping needs stronger evidence than an exclusion does.
-  const title = record.title === file.path ? null : record.title;
-  return { exclusionKey, duplicateKey: sha256Hex(JSON.stringify([exclusionKey, title, data])) };
+function equivalence(file: IndexedFile['file'], record: EvidenceRecord) {
+  // Keep the verified section digest inside the index, not on candidates.
+  if (record.kind === 'section') return sha256Hex(JSON.stringify([record.kind, record.digest]));
+  // Equal sanitized signatures alone do not identify the same overload.
+  return sha256Hex(JSON.stringify([record.kind, record.language, record.declarationKind, record.signature,
+    file.blob, record.start, record.end]));
 }
 
 export function prepareCorpus(files: readonly IndexedFile[], dimensions: number): Corpus {
@@ -161,17 +172,16 @@ export function prepareCorpus(files: readonly IndexedFile[], dimensions: number)
       Object.freeze(record.frequencies);
       Object.freeze(record);
       const { data } = encoded[i]!;
-      const { duplicateKey, exclusionKey } = equivalence(file, record, data);
+      const duplicateKey = equivalence(file, record);
       const vector = decode(data, dimensions);
-      bytes += vector.byteLength + textBytes(duplicateKey) + recordBytes(record);
-      bytes += 16 + (record.kind === 'section' ? textBytes(exclusionKey) : 0); // extra slot; declarations share the digest
-      entries.push(Object.freeze({ file, record, duplicateKey, exclusionKey }));
+      bytes += vector.byteLength + textBytes(duplicateKey) + recordBytes(record) + 16; // shared key, two slots
+      entries.push(Object.freeze({ file, record, duplicateKey, exclusionKey: duplicateKey }));
       vectors.push(vector);
     }
   }
   // Even normalized float32 vectors need their exact double-precision
-  // magnitudes. Preserve cos_sim's summation and division order for ties.
-  let norms = Float64Array.from(vectors, vector => Math.sqrt(dot(vector, vector)));
+  // magnitudes. Preserve the CPU runtime's summation and division order for ties.
+  let norms = Float64Array.from(vectors, vector => Math.hypot(...vector));
   bytes += 128 + norms.byteLength;
   const db = new SQLite(':memory:');
   try {
@@ -283,7 +293,7 @@ async function queryFacts(corpus: Corpus, query: EvidenceQuery, signal: AbortSig
   };
 }
 
-function channel() {
+function channel(channelSize: number) {
   const best: { entry: Entry; score: number }[] = [];
   function precedes(item: typeof best[number], entry: Entry, score: number) {
     return item.score > score || (item.score === score && item.entry.record.id < entry.record.id);
@@ -303,9 +313,21 @@ function channel() {
   return { offer, best };
 }
 
-async function exactMatches(corpus: Corpus, facts: Awaited<ReturnType<typeof queryFacts>>, blocked: ReadonlySet<string>,
-  signal: AbortSignal) {
-  const exact = channel();
+interface ChannelInput {
+  corpus: Corpus;
+  facts: Awaited<ReturnType<typeof queryFacts>>;
+  blocked: ReadonlySet<string>;
+  signal: AbortSignal;
+  limit: number;
+}
+
+interface SemanticInput {
+  vector: Float32Array;
+  similarity: EmbeddingLease['similarity'];
+}
+
+async function exactMatches({ corpus, facts, blocked, signal, limit }: ChannelInput) {
+  const exact = channel(limit);
   const strength = { literal: 3, folded: 2, suffix: 1 };
   let work = 0;
   for (const key of facts.leaves) {
@@ -328,13 +350,8 @@ async function exactMatches(corpus: Corpus, facts: Awaited<ReturnType<typeof que
   return exact.best;
 }
 
-export async function retrieve(corpus: Corpus, query: EvidenceQuery, vector: Float32Array, similarity: EmbeddingModel['similarity'],
-  signal: AbortSignal): Promise<readonly EvidenceCandidate[]> {
-  signal.throwIfAborted();
-  const blocked = await exclusions(corpus, query.excluded, signal);
-  const facts = await queryFacts(corpus, query, signal);
-  const exact = await exactMatches(corpus, facts, blocked, signal);
-  const lexical = channel(), semantic = channel();
+async function lexicalMatches({ corpus, facts, blocked, signal, limit }: ChannelInput) {
+  const lexical = channel(limit);
   if (facts.terms.length) {
     for (const rows of corpus.lexical(facts.terms)) {
       for (const { idx, score } of rows) {
@@ -344,33 +361,70 @@ export async function retrieve(corpus: Corpus, query: EvidenceQuery, vector: Flo
       if (rows.length === lexicalBatchSize) await checkpoint(signal);
     }
   }
-  const scorer = cosine in similarity ? { queryNorm: Math.sqrt(dot(vector, vector)) } : similarity;
+  return lexical.best;
+}
+
+async function semanticMatches({ corpus, blocked, signal, limit }: ChannelInput, { vector, similarity }: SemanticInput) {
+  const semantic = channel(limit);
+  const scorer = cosine in similarity ? { queryNorm: Math.hypot(...vector) } : similarity;
   for (let i = 0; i < corpus.entries.length; i++) {
     if (i && i % batchSize === 0) await checkpoint(signal);
     signal.throwIfAborted();
     const entry = corpus.entries[i]!;
     if (!blocked.has(entry.exclusionKey)) semantic.offer(entry, corpus.score(i, vector, scorer));
   }
-  signal.throwIfAborted();
+  return semantic.best;
+}
 
+export const retrievalChannels = Object.freeze({
+  exact: exactMatches, lexical: lexicalMatches, semantic: semanticMatches, graph: neighbors,
+});
+
+function mergeNeighbors(seeds: readonly EvidenceCandidate[], related: readonly EvidenceCandidate[], policy: RetrievalPolicy) {
+  if (related.length > policy.perChannel) throw new Error('LIMIT_EXCEEDED');
+  const hits = new Map(seeds.map(seed => [seed.id, seed]));
+  const counts = new Map<string, number>();
+  for (const neighbor of related) {
+    const [edge] = neighbor.observations;
+    if (neighbor.observations.length !== 1 || edge?.channel !== 'graph' || !edge.originId ||
+      !seeds.some(seed => seed.id === edge.originId)) throw new Error('UNVERIFIED');
+    const count = (counts.get(edge.originId) ?? 0) + 1;
+    counts.set(edge.originId, count);
+    if (count > policy.graphFanOut || counts.size > policy.graphSeeds) throw new Error('LIMIT_EXCEEDED');
+    const hit = hits.get(neighbor.id);
+    if (!hit) hits.set(neighbor.id, neighbor);
+    else hit.observations = [...hit.observations, edge];
+  }
+  return [...hits.values()];
+}
+
+export async function retrieve(corpus: Corpus, query: EvidenceQuery, signal: AbortSignal,
+  { policy = defaultRetrievalPolicy, channels = retrievalChannels, model }: {
+    policy?: RetrievalPolicy; channels?: typeof retrievalChannels; model?: SemanticInput;
+  }): Promise<readonly EvidenceCandidate[]> {
+  signal.throwIfAborted();
+  const blocked = await exclusions(corpus, query.excluded, signal);
+  const facts = await queryFacts(corpus, query, signal);
+  const input = { corpus, facts, blocked, signal, limit: policy.perChannel };
   const observations = new Map<Entry, Observation[]>();
-  function collect(name: Observation['channel'], best: typeof exact) {
+  function collect(name: Observation['channel'], best: ReturnType<typeof channel>['best']) {
+    signal.throwIfAborted();
+    if (best.length > policy.perChannel) throw new Error('LIMIT_EXCEEDED');
     for (const [i, { entry, score }] of best.entries()) {
       const items = observations.get(entry) ?? [];
       items.push({ channel: name, rank: i + 1, score });
       observations.set(entry, items);
     }
   }
-  collect('exact', exact);
-  collect('lexical', lexical.best);
-  collect('semantic', semantic.best);
-  const seeds = [...observations].map(([entry, items]) => candidate(corpus, entry, items));
-  const hits = new Map(seeds.map(seed => [seed.id, seed]));
-  for (const neighbor of neighbors(corpus, seeds, blocked, signal)) {
-    const hit = hits.get(neighbor.id);
-    if (!hit) hits.set(neighbor.id, neighbor);
-    else hit.observations = [...hit.observations, ...neighbor.observations];
+  if (policy.exact) collect('exact', await channels.exact(input));
+  if (policy.lexical) collect('lexical', await channels.lexical(input));
+  if (policy.semantic) {
+    if (!model) throw new Error('MODEL_UNAVAILABLE');
+    collect('semantic', await channels.semantic(input, model));
   }
+  signal.throwIfAborted();
+  const seeds = [...observations].map(([entry, items]) => candidate(corpus, entry, items));
+  const related = policy.graph ? channels.graph(corpus, seeds, blocked, signal, policy) : [];
   // Only observations have a relevance order. Group by stable evidence identity.
-  return [...hits.values()].map(facts.project).sort((a, b) => a.id < b.id ? -1 : 1);
+  return mergeNeighbors(seeds, related, policy).map(facts.project).sort((a, b) => a.id < b.id ? -1 : 1);
 }

@@ -4,6 +4,7 @@ import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { createRepositoryInformationModule } from './module.js';
+import { fixtureStore } from './syntax.test-helper.js';
 import type { InformationDeps, ResolvedEvidence, SnapshotTree, SourceReader } from './types.js';
 import type { IndexedFile } from './shards.js';
 import { proseTerms } from './lexical.js';
@@ -121,7 +122,7 @@ export async function evaluationFixture(texts = corpusV1, embedding = syntheticE
       return state.head;
     },
   };
-  const deps: InformationDeps = { db, embedding, async access() {
+  const deps: InformationDeps = { db, embedding, packs: await fixtureStore(), async access() {
     if (!state.allowed) throw new ApiFailure('ACCESS_DENIED');
     return { git, reader, generation: state.generation, writable: true, author: 'Fixture' };
   } };

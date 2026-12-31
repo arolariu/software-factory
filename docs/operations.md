@@ -54,11 +54,9 @@ status. The server sends the HTML shell only for page navigations.
 ## Linux container
 
 The [Containerfile](../Containerfile) builds the portal and server.
-Its separate pinned SDK stage builds the self-contained Linux x64 C# compiler.
-The final image includes the compiler and notices but no SDK or package feed.
-The build fetches the [pinned IBM Granite files](../CONTRIBUTING.md#work-locally)
-separately over HTTPS. The final image checks the installed offline encoder
-and both compilers as the non-root user with networking disabled.
+The build needs no model files. The final image checks the parser runtime
+and tests the installed CPU encoder with a weight-free graph as the non-root
+user with networking disabled.
 The image build runs the full server and shared suite with two test workers
 to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
@@ -223,19 +221,17 @@ without one.
 | Apple Silicon | `aarch64-apple-darwin` | DMG | Keychain |
 
 Use the [native CI prerequisites](../.github/workflows/desktop-ci.yml) and
-[install the JS dependencies and prepare the model](../CONTRIBUTING.md#work-locally). Run
+[install the JS dependencies](../CONTRIBUTING.md#work-locally). Run
 `npm run desktop:dev` to develop, `npm run desktop:smoke -- <target>` to exercise
 the staged product and `npm run desktop:package` to build the current host's
 package under `src-tauri/target/desktop-package`. To specify the target and a new
 output directory, use `npm run desktop:package -- <target> <output>`.
 Staging the Node sidecar alone (`bash scripts/package-desktop-sidecar.sh --stage`)
-does not require Rust. Staging and packaging require `curl` and the
-[pinned .NET SDK](../tools/csharp/global.json), not a system runtime on the
-installed machine. The native smoke tests, development shell and package
+does not require Rust. Staging and packaging require `curl`.
+The native smoke tests, development shell and package
 build still require the pinned Rust toolchain.
 Desktop CI and the release workflow [unpack the finished distribution](../scripts/unpack-desktop-package.sh)
-and check both C# binding and local embedding with its own Node, compiler,
-inference worker and CPU libraries.
+and check its own Node, parser runtime, inference worker and CPU libraries.
 What the [packager](../scripts/package-desktop-sidecar.sh) makes names no publisher, so
 treat it as a test build.
 
@@ -396,30 +392,23 @@ comes back even after **Later**. An open page asks the server again every hour.
     install the release by hand over the app. Your data and the vault key are outside the app's
     folder, and the installer doesn't touch them.
 - **Web checkout.** **Show command** reveals the steps. Stop the server.
-  For the **first upgrade from a release without the encoder**, the old script
-  builds the new release in a clean worktree. It cannot see a model in your
-  checkout. In a separate checkout of the target release,
-  [prepare and verify its model](../CONTRIBUTING.md#work-locally) or obtain
-  the already prepared `granite` directory offline. Keep it outside the old
-  checkout. In the old checkout, give the update command its absolute path:
+  Run the update command with the new tag, for example:
 
   ```bash
-  SF_BUILD_MODEL_DIR="/path/to/prepared/.models/granite" bash scripts/update.sh v0.4.0
+  bash scripts/update.sh v0.4.0
   ```
 
-  On Windows use a drive-qualified path such as `C:/models/granite` in Git Bash.
-  The build verifies the exact files against the target release's pins. It
-  never downloads the model. The usual Git and npm access is still required.
-  For **later upgrades**, run `bash scripts/update.sh v0.4.0` with the new tag.
-  The script uses `.models/granite` or, only when absent, the installed
-  `dist/server/models/granite`. If the pins change or files are damaged,
-  supply the new verified directory explicitly as above.
+  The update uses Git and npm but does not download or copy model weights.
+  Before updating from a version that bundled Granite, you can keep a
+  separate copy of `dist/server/models/granite` for [offline seeding](#provision-language-packs-offline).
+  The new release checks the full inventory before accepting it.
 
   Restart the server after the update. The
   [script](../scripts/update.sh) refuses local changes, a tag that isn't on `origin` and a tag
   that isn't ahead of the checkout. It fast-forwards a branch to the tag, so `git pull` still works,
   and detaches at the tag on a detached checkout. It installs and builds the release in a folder
-  next to the checkout. Only after the checks does it swap `node_modules` and `dist` and move the
+  next to the checkout, prunes development dependencies offline, and only
+  when that works swaps `node_modules` and `dist` and moves the
   branch. If anything fails, it puts the old ones back and says which step failed. If the
   checkout already is at the tag, it says so and changes nothing. It never touches `data/`. The server
   [upgrades its data](#upgrade-or-roll-back) at the next start, after a backup. Installations that
@@ -552,8 +541,31 @@ with the checked groups on visited pages. **Cancel review** discards unsaved
 changes. If either revision, the saved selection or the connection changes,
 or the review expires, recheck and review again.
 
-With nothing selected, there is no publication. Otherwise choose **Index
-repository** and check the source, destination and counts before confirming.
+With nothing selected, there is no publication. For GitHub and Classic Git,
+review checks the required language and model files locally. Opening Settings, selecting
+groups and retrying a review never download them. Check the pack versions,
+delivery hosts, license status, bytes to reuse and download, and extra disk
+space. Allow another 64 MiB free. A first install can take a few minutes.
+To publish, choose **Download and index** and confirm before the factory
+fetches missing files. With everything installed, choose **Index repository**
+or **Re-index repository**. Check the source, destination and counts before
+confirming. For an existing, untrusted index choose **Download, verify and
+adopt** or **Verify and adopt**; neither publishes anything. Verification
+requires the exact original groups, including ones with only skipped files.
+
+Review expires after five minutes. If the selection, revisions, access or
+local files change, recheck and review again. **Cancel indexing** can stop
+a pending transfer even when GitHub is unavailable. It checks the signed-in
+owner and active operation locally. Verified files stay available. **Retry review** checks
+again without repeating the operation. If a download fails, check outbound
+HTTPS to the hosts below or [provision offline](#provision-language-packs-offline).
+For a busy store, wait for active transfers. For a full store, check the
+1,088 MiB payload limit (including up to 64 MiB of language files) and free space.
+For verification or storage failures,
+stop the factory and check access to `packs/` in its data directory. Restore
+a known-good copy or move the damaged store aside and provision again.
+Do not edit files in place. Confirmed folder choices persist even on failure.
+
 If none of the selected files yields usable evidence, the index is empty.
 The first publication creates an independent `software-factory-information`
 branch. Everyone who can read the repository can read the terms, vectors, links and
@@ -570,7 +582,7 @@ stop indexing; no branch deletion or schema downgrade is needed. This release
 does not change Create New Issue.
 
 Server-side [search](architecture/README.md#candidate-discovery-and-resolution)
-ranks evidence from an approved, compatible version 3 index without rebuilding
+ranks evidence from an approved, compatible version 5 index without rebuilding
 it. This is not a portal search or a new drafting mode. An empty index
 (`EMPTY`), no candidates (`NO_MATCH`) and candidates too weak to return
 (`BELOW_THRESHOLD`) are distinct from an unavailable model or unverified
@@ -581,13 +593,13 @@ Let an active build finish, recheck access and both branch tips,
 and review the selection before refreshing a
 stale index. A new folder needs explicit approval and re-indexing.
 Query exclusions do not change your approved folders. They
-can also hide distinct Markdown passages that the stored word counts,
-first-occurrence order and byte length cannot distinguish from a copy.
+also exclude copies of a Markdown section, even under a different path
+or with different trailing whitespace.
 The in-memory search cache holds up to four snapshots within 80 MiB.
 If one snapshot alone exceeds that budget, review fewer groups and
 confirm a smaller index. A busy cache can be retried after other reads finish.
 
-The [source policy](../src/server/slices/repository-information/policy.ts)
+The [format catalog](../src/server/slices/repository-information/catalog.ts)
 recognizes Markdown (`.md`), TypeScript (`.ts`), TSX (`.tsx`), C# (`.cs`),
 JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), Python (`.py`), Go (`.go`),
 Rust (`.rs`) and Java (`.java`) in any eligible folder.
@@ -598,8 +610,12 @@ exclusions and sensitive names remain excluded regardless of negations.
 Unsupported and excluded entries contribute to the
 skipped count, not to the choices. Text and secret checks run after selection.
 A skipped file is not evidence. The parser does not execute
-the project. The bundled Tree-sitter grammars parse declarations locally.
-Publication requires the [offline encoder](architecture/README.md#offline-embedding).
+the project. Code requires [verified language packs](adr/0046-verify-release-pinned-index-packs.md)
+in this factory's store. Markdown needs no language pack download.
+Even Markdown publication requires the [offline encoder](architecture/README.md#offline-embedding).
+The default is Granite 97M Multilingual R2. Review the model, version, costs
+and possible download hosts before confirming. The branch cannot select
+another model. There is no automatic download during extraction or inference.
 Markdown sections are split into exact byte ranges of at most 4,096 UTF-8
 bytes and 512 model tokens including special tokens. A split section counts
 once, with a vector for each passage. Declaration vectors use only sanitized
@@ -615,9 +631,8 @@ install or repair the current [Microsoft Visual C++ v14 Redistributable (x64)](h
 from Microsoft, then quit and restart the factory. The CPU encoder needs
 these system libraries even without a GPU. The factory neither bundles nor
 installs them. You don't need them for ordinary issue drafting.
-If the model is still unavailable, or on another platform, repair or
-reinstall the complete package, not just the weights.
-For a checkout, verify `npm run model:prepare`, rebuild, and restart the server.
+If the model is still unavailable, or on another platform, check the
+pack store and repair or reinstall the application and CPU libraries.
 Then review the folders and formats again and confirm a fresh operation.
 Rechecking status alone does not retry a write. Ordinary issue drafting
 does not open this encoder.
@@ -631,22 +646,18 @@ from the old revision. Review the new revisions before trying again.
 If the model fails during adoption, the command reports the failure.
 Recheck the index to review and verify the existing branch again.
 
-Allow about 124 MB per copy of the verified model plus the native runtime
-and working memory. Source builds keep both the prepared and installed
-copies. See [measured costs and limitations](architecture/README.md#offline-embedding).
-When rolling back, restore the complete matching application, libraries and
-model together. Do not point an old installation at a newer index to rewrite
+Allow about 124 MB for the default model plus the native runtime and working
+memory. Files shared across repositories use one copy in the data directory.
+See [measured costs and limitations](architecture/README.md#offline-embedding).
+When rolling back, restore the matching application, libraries and pack store
+together. Do not point an old installation at a newer index to rewrite
 it. Leave its Git history intact and use a compatible version to refresh it.
 
-The index reports links separately from declarations. It checks TypeScript
-and TSX functions and [C# method calls](architecture/README.md#c-call-binding)
-against selected files without loading your project settings or dependencies.
-C# checks stay within each approved folder; incomplete groups and dynamic
-calls do not produce a destination. **Resolved** means one verified
-destination, **missing** means no known destination, **ambiguous** means the
-checker could not establish a unique match, and **unsupported** includes
-runtime calls and calls inside inactive C# branches. The C# `nameof` operator
-is not a call. Only resolved links select a target. Malformed code files count as skipped.
+The index reports explicit links and supported relative imports separately
+from declarations. It does not resolve calls. **Resolved** means one verified
+destination, **missing** means no known destination and **ambiguous** means
+more than one match, such as two overloads with the same name. Only resolved
+links select a target. Malformed code files count as skipped.
 See [what each parser recognizes](architecture/README.md#structural-index-capabilities).
 
 Review skips source files larger than 512 KiB (524,288 bytes) without
@@ -660,12 +671,11 @@ groups covering at most 5,000 files (64 MiB total). Classic Git and cached GitHu
 them. The source listing can occupy up to 320,000,000 bytes, including
 paths and Git metadata.
 During extraction the factory allows up to 262,144 references across the
-whole build, including TypeScript and C# calls and links to selected files later
-skipped. Each compiler has a two-minute deadline. Cancelling a check or
+whole build, including links to selected files later skipped. Cancelling a check or
 exceeding its limits stops indexing without publishing partial results.
 The index can hold 4,096 shards, each with up to 4,096 records, 4,096
 references and at most 4 MiB. A record holds up to 512 distinct lexical terms.
-The complete version 3 index, including its schema, manifest and vectors, must
+The complete version 5 index, including its schema, manifest and vectors, must
 fit in 64 MiB of UTF-8 JSON. The factory checks the sizes of an existing
 index before reading its blobs. If these limits are exceeded, Settings shows
 the measured count, byte size or declaration token count and the limit,
@@ -699,7 +709,7 @@ object store and an isolated index, never the checkout or an upstream.
   command; inspect the branch history before taking recovery action. After
   reconnecting, recheck can settle the previous connection's receipt, but
   the new connection still needs to verify and adopt that head.
-- **Verify and adopt** checks an existing version 3 snapshot against its pinned
+- **Verify and adopt** checks an existing version 4 or 5 snapshot against its pinned
   source without writing to Git. This also works with read-only access after
   an upgrade or a change that invalidated local approval. Review the displayed
   author, timestamp and head, then choose exactly the groups used to publish
@@ -707,17 +717,75 @@ object store and an isolated index, never the checkout or an upstream.
   cannot verify it. The branch cannot supply permission. Verification needs
   the original revision and the same eligible files with unchanged paths and
   contents in those groups at the reviewed revision.
+  Version 4 verification needs no model. The adopted index stays **Out of date**
+  until you approve a separate re-index to add vectors. Version 5 verification
+  requires the matching selected recipe and a compatible installation that
+  reproduces every vector byte. A trusted previous recipe, including the
+  former bundled Granite, requires an explicit re-index to change recipes.
+  Even a one-bit difference blocks adoption. Check the branch for unexpected
+  changes, then verify on the original installation or one with a compatible
+  Factory version, model and CPU runtime. Different CPUs can produce different
+  results with the same model.
   If it is stale, re-index after adoption. Unsupported formats, mismatched
   contents and unexpected branches are not overwritten.
 - A locally verified index appears **Out of date** after a change to ICU
   word segmentation or an upgrade from case-insensitive ignore matching.
   Review your groups again after the ignore policy changes; previous approvals
-  do not carry over. The same rebuild applies to a locally verified version 1 or 2 index.
+  do not carry over. The same rebuild applies to locally verified version 1–3 indexes.
   Choose **Re-index repository** to rebuild from committed files. An unfamiliar
   index in these cases cannot be adopted. Rebuild it on the original installation
   first. For a newer format, update the factory instead of downgrading the branch.
 - If the verified branch disappears, restore the verified head and recheck.
   Removing content from the latest index does not erase prior commits.
+
+### Provision language packs offline
+
+The same command provisions a model, separately from language files. Use
+one [catalog ID](../src/server/slices/repository-information/model-catalog.ts):
+`granite` (default), `granite311`, `bekko8` or `bekko25`. Obtain only the
+five pinned files from the exact revision at `huggingface.co`, preserving
+the `onnx/` subdirectory. Downloads may redirect to `huggingface.co`,
+`cas-bridge.xethub.hf.co`, `cdn-lfs.hf.co` or `cdn-lfs-us-1.hf.co`.
+For Granite, use `node_modules/@huggingface/tokenizers/LICENSE` with one
+leading LF added as `LICENSE.txt`. For Bekko, use `scripts/licenses/MIT.txt`
+with LF endings and `<year> <copyright holders>` replaced by `hotchpotch`.
+The old prepared `granite` directory with its original `assets.json` is
+also accepted. Stop the factory and use absolute paths, for example:
+
+```sh
+node scripts/seed-language-packs.mjs /srv/factory/data /media/offline/granite granite
+```
+
+Seeding verifies and installs files. It does not switch the selected model.
+
+The parser runtime ships with the factory. Code grammars come from the MIT
+package `@vscode/tree-sitter-wasm` 0.3.1 on `cdn.jsdelivr.net`. Capture rules
+come from this repository at a pinned commit on `raw.githubusercontent.com`.
+`UNLICENSED` means Factory declares no distribution license for the rules;
+the grammar package's MIT grant does not cover them. The hosts can see the
+factory's address and requested files, not repository content or credentials.
+
+1. Use a trusted checkout of **the same release** with its development
+   dependencies available. `node scripts/verify-language-packs.mjs --offline`
+   lists the pinned names, hashes and sources without network access.
+   From `node_modules/@vscode/tree-sitter-wasm/wasm/` and `catalog/languages/`,
+   copy only the required files into one flat directory. For `typescript`,
+   use `tree-sitter-typescript.wasm` and `typescript.json`. `tsx` shares that
+   JSON and needs `tree-sitter-tsx.wasm`. Other IDs are `javascript`, `csharp`,
+   `python`, `go`, `rust` and `java`. Use the names in the review, not links.
+2. Stop the factory. On the host, as the account owning the data, run the
+   [seed command](../scripts/seed-language-packs.mjs) from the matching
+   checkout. Supply absolute paths to the existing instance data directory
+   (not `packs/`) and the flat source directory, followed by the selected IDs:
+
+   ```sh
+   node scripts/seed-language-packs.mjs /srv/factory/data /media/offline/languages typescript
+   ```
+
+3. The command takes the instance lock and checks the exact file set, sizes
+   and digests before installing. It never contacts the hosts. Restart and
+   review the groups. Verified files need no download. Seeding does not
+   approve any folders, adopt an index or publish.
 
 ## Brainstorm a work item
 

@@ -4,7 +4,9 @@ import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import { createArtifactsModule, createGitHubAccessCoordinator } from '../../slices/artifacts/module.js';
-import { createRepositoryInformationModule, githubPublication, githubSource, githubSourceMetadata, localEmbedding } from '../../slices/repository-information/module.js';
+import {
+  createRepositoryInformationModule, githubPublication, githubSource, githubSourceMetadata, localEmbedding, packStore,
+} from '../../slices/repository-information/module.js';
 import {
   createCopilotCatalog,
   createIdentity,
@@ -58,7 +60,9 @@ export function createConfiguredPortal(
     registry: Registry;
     localSelections?: ReturnType<typeof createLocalSelections>;
     repositoriesRoot?: string;
-    embedding?: typeof localEmbedding;
+    embedding?: ReturnType<typeof localEmbedding>;
+    modelForConnection?: (id: string) => string;
+    packsRoot?: string;
     keepSignedIn?: ManagementOptions['keepSignedIn'];
   },
   vault: CredentialVault,
@@ -172,13 +176,16 @@ export function createConfiguredPortal(
   function cleanCaches() {
     void sweep().catch(error => logEvent('warn', 'REPOSITORY_CLEANUP_FAILED', {}, error));
   }
-  const embedding = setup.embedding ?? localEmbedding;
+  const packs = setup.packsRoot ? packStore(setup.packsRoot, fetcher) : undefined;
+  const embedding = setup.embedding ?? localEmbedding(packs, setup.modelForConnection);
   const repositoryInformation = createRepositoryInformationModule({
     db, embedding,
+    sessionOwner: session => identity.resolveRequester(session),
+    ...(packs && { packs }),
     localGeneration(owner, id) {
       return repositoryAccess(id, owner) === 'valid' ? resolveRepository(id, owner)?.generation : undefined;
     },
-    async access(owner, id, observedRef) {
+    async access(owner, id, observed) {
       if (localGit?.resolve(id, owner)) {
         await localGit.verify(id, owner);
         const binding = localGit.requireBinding(id, owner);
@@ -192,7 +199,7 @@ export function createConfiguredPortal(
       const api = coordinator.client(connection, token, owner, id, 6 * 1024 ** 2, 32 * 1024 ** 2, subject);
       const verified = githubSourceMetadata(await api.request(''));
       if (verified.repositoryId !== connection.repositoryId) throw new ApiFailure('NOT_FOUND');
-      if (verified.source) observedRef?.(verified.source.ref);
+      observed?.(verified.observation);
       const registration = setup.registry.registration(host, 'repository');
       const profile = await transport.verifyIdentity(registration, await identity.readTokens(connection.grantId, owner), null);
       if (profile.subject !== subject) throw new ApiFailure('ACCESS_DENIED');
@@ -202,7 +209,7 @@ export function createConfiguredPortal(
         return api.request(path);
       }, objects, verified);
       return { reader, git: githubPublication(api, objects, profile.label), generation: connection.generation,
-        author: profile.label, writable: verified.pushAllowed, host };
+        author: profile.label, writable: verified.observation.writable, host };
     },
   });
   const artifactsModule = createArtifactsModule({

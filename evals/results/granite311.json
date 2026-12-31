@@ -1,0 +1,202 @@
+{
+  "id": "granite311",
+  "dataset": "7dc8ddf3c972f5d41fe8f15a6be0a5e435f1b82ce655a0e5acc373037f5301f3",
+  "permanent": "d57c9c2891b8a342c58e150257d9b5561336da88636c1205b0aa815399c84f1d",
+  "recipe": "66ff113cca932bd4ab1f02b8d5f441b6dc9ffb6e44800b6295ade631e155b4d0",
+  "platform": "win32-x64",
+  "node": "v24.22.3",
+  "inputs": [
+    "input_ids",
+    "attention_mask"
+  ],
+  "outputs": [
+    "last_hidden_state"
+  ],
+  "assets": 347975473,
+  "coldMs": 3099.083699999999,
+  "peakKiB": 1036204,
+  "classic": {
+    "publishMs": 12728.455000000002,
+    "fileMs": 144.58808800000014,
+    "targetMs": {
+      "en-en": 54.16522222222314,
+      "en-fr": 63.561299999999996,
+      "en-zh": 50.42979999999969,
+      "fr-en": 54.16522222222314,
+      "fr-fr": 63.561299999999996,
+      "fr-zh": 50.42979999999969,
+      "zh-en": 54.16522222222314,
+      "zh-fr": 63.561299999999996,
+      "zh-zh": 50.42979999999969
+    },
+    "queryMs": 25.34730000000127,
+    "meanQueryMs": 16.694378735632096,
+    "p95QueryMs": 22.96799999999712,
+    "index": 212523,
+    "shard": 51077,
+    "retained": 299132,
+    "files": 50,
+    "vectors": 68
+  },
+  "github": {
+    "publishMs": 11665.399700000002,
+    "fileMs": 142.67465399999986,
+    "targetMs": {
+      "en-en": 55.474277777776784,
+      "en-fr": 61.15171111111057,
+      "en-zh": 48.98821111111142,
+      "fr-en": 55.474277777776784,
+      "fr-fr": 61.15171111111057,
+      "fr-zh": 48.98821111111142,
+      "zh-en": 55.474277777776784,
+      "zh-fr": 61.15171111111057,
+      "zh-zh": 48.98821111111142
+    },
+    "queryMs": 26.468300000000454,
+    "meanQueryMs": 16.613290229885234,
+    "p95QueryMs": 24.016799999997602,
+    "index": 212480,
+    "shard": 51077,
+    "retained": 299132,
+    "files": 50,
+    "vectors": 68
+  },
+  "metrics": {
+    "overall": {
+      "n": 81,
+      "first": 81,
+      "top3": 81,
+      "top8": 81,
+      "mrr": 1
+    },
+    "directions": {
+      "en-en": {
+        "n": 9,
+        "first": 9,
+        "top3": 9,
+        "top8": 9,
+        "mrr": 1,
+        "maxMissPerKind": 0
+      },
+      "en-fr": {
+        "n": 9,
+        "first": 9,
+        "top3": 9,
+        "top8": 9,
+        "mrr": 1,
+        "maxMissPerKind": 0
+      },
+      "en-zh": {
+        "n": 9,
+        "first": 9,
+        "top3": 9,
+        "top8": 9,
+        "mrr": 1,
+        "maxMissPerKind": 0
+      },
+      "fr-en": {
+        "n": 9,
+        "first": 9,
+        "top3": 9,
+        "top8": 9,
+        "mrr": 1,
+        "maxMissPerKind": 0
+      },
+      "fr-fr": {
+        "n": 9,
+        "first": 9,
+        "top3": 9,
+        "top8": 9,
+        "mrr": 1,
+        "maxMissPerKind": 0
+      },
+      "fr-zh": {
+        "n": 9,
+        "first": 9,
+        "top3": 9,
+        "top8": 9,
+        "mrr": 1,
+        "maxMissPerKind": 0
+      },
+      "zh-en": {
+        "n": 9,
+        "first": 9,
+        "top3": 9,
+        "top8": 9,
+        "mrr": 1,
+        "maxMissPerKind": 0
+      },
+      "zh-fr": {
+        "n": 9,
+        "first": 9,
+        "top3": 9,
+        "top8": 9,
+        "mrr": 1,
+        "maxMissPerKind": 0
+      },
+      "zh-zh": {
+        "n": 9,
+        "first": 9,
+        "top3": 9,
+        "top8": 9,
+        "mrr": 1,
+        "maxMissPerKind": 0
+      }
+    },
+    "kinds": {
+      "section": {
+        "n": 45,
+        "first": 45,
+        "top3": 45,
+        "top8": 45,
+        "mrr": 1
+      },
+      "declaration": {
+        "n": 36,
+        "first": 36,
+        "top3": 36,
+        "top8": 36,
+        "mrr": 1
+      }
+    },
+    "sectionOnly": {
+      "n": 45,
+      "first": 45,
+      "top3": 45,
+      "top8": 45,
+      "mrr": 1
+    },
+    "cross": 1,
+    "english": 1,
+    "dilution": 0,
+    "zeroOverlap": {
+      "n": 53,
+      "first": 53,
+      "top3": 53,
+      "top8": 53,
+      "mrr": 1
+    },
+    "short": {
+      "n": 9,
+      "first": 9,
+      "top3": 9,
+      "top8": 9,
+      "mrr": 1
+    },
+    "long": {
+      "n": 9,
+      "first": 9,
+      "top3": 9,
+      "top8": 9,
+      "mrr": 1
+    },
+    "permanent": {
+      "n": 6,
+      "first": 6,
+      "top3": 6,
+      "top8": 6,
+      "mrr": 1
+    }
+  },
+  "failures": []
+}

@@ -1,10 +1,16 @@
 import Fastify from 'fastify';
-import { expect, it, vi } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { SMALL_JSON_BODY_LIMIT } from '../../core/http/constants.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { problemHandler } from '../../core/http/problems.js';
 import { registerInformationRoutes } from './routes.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
+import { githubSource } from './github-source.js';
+import { packStore } from './packs.js';
+import { informationStore } from './store.js';
 
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -18,8 +24,398 @@ async function authenticatedRoutes(texts?: Map<string, string>) {
   const headers = { cookie: 'factory_session=one', origin, 'x-csrf-token': 'fixture' };
   const url = `/api/connections/${connectionId}/repository-information`;
   const discover = (payload: object = {}) => app.inject({ url: `${url}/discover`, method: 'POST', headers, payload });
-  return { app, headers, url, state, discover, reader: (await deps.access(owner, connectionId)).reader };
+  return { app, headers, url, owner, connectionId, service, state, deps, discover, reader: (await deps.access(owner, connectionId)).reader };
 }
+
+it('does not download on listing, settings, or unconfirmed review', async () => {
+  const { app, headers, url, state, deps, discover, reader } = await authenticatedRoutes(
+    new Map([['a.ts', 'export class A {}'], ['src/b.ts', 'export class B {}']]));
+  const root = mkdtempSync(join(tmpdir(), 'review-'));
+  onTestFinished(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
+  let downloads = 0;
+  deps.packs = packStore(root, async url => {
+    downloads++;
+    const name = String(url).split('/').at(-1)!;
+    const folder = name.endsWith('.wasm') ? 'node_modules/@vscode/tree-sitter-wasm/wasm' : 'catalog/languages';
+    return new Response(readFileSync(join(folder, name)));
+  });
+  const read = vi.spyOn(reader, 'read');
+  const post = (path: string, payload: object) => app.inject({ url: url + path, method: 'POST', headers, payload });
+  expect((await app.inject({ url, headers })).json().state).toBe('not_indexed');
+  const page = (await discover()).json();
+  const selection = { discovery: page.fingerprint, selected: [0], action: 'index' };
+  const command = { ...selection, requestId: 'first', generation: state.generation, expectedHead: null, expectedSource: page.source };
+  expect((await post('/plan', { ...selection, url: 'https://example.org' })).statusCode).toBe(400);
+  expect((await post('/plan', { ...selection, selected: [2] })).statusCode).toBe(400);
+  const plan = (await post('/plan', selection)).json();
+  expect(page.groups[0].label).toBe('TypeScript');
+  expect(plan).toMatchObject({
+    missingBytes: 1415624, storageBytes: 1415624, packs: [{ label: 'TypeScript', version: 1 }],
+    files: [{ license: 'MIT', host: 'cdn.jsdelivr.net', installed: false },
+      { license: 'UNLICENSED', host: 'raw.githubusercontent.com', installed: false }],
+  });
+  expect(JSON.stringify(plan)).not.toContain('https://');
+  expect((await post('/operations', { ...command, selected: [1], planDigest: plan.digest })).statusCode).toBe(409);
+  expect((await post('/operations', { ...command, planDigest: '0'.repeat(64) })).statusCode).toBe(409);
+  expect((await post('/operations', { ...command, requestId: 'missing' })).json().reason).toBe('PACK_MISSING');
+  expect(downloads).toBe(0);
+  expect(read).not.toHaveBeenCalled();
+  expect(state.writes).toBe(0);
+  const again = (await discover()).json();
+  expect(again.groups[0].approved).toBe(false);
+  const approved = { ...command, discovery: again.fingerprint,
+    planDigest: (await post('/plan', { ...selection, discovery: again.fingerprint })).json().digest };
+  const access = deps.access;
+  deps.access = async (...args) => ({ ...await access(...args), author: 'Changed' });
+  expect((await post('/operations', approved)).statusCode).toBe(409);
+  deps.access = access;
+  expect((await post('/operations', approved)).statusCode).toBe(409);
+  expect(downloads).toBe(0);
+  const renewed = { ...selection, discovery: (await discover()).json().fingerprint };
+  const confirmed = { ...command, ...renewed, planDigest: (await post('/plan', renewed)).json().digest };
+  expect((await post('/operations', confirmed)).json()).toMatchObject({ state: 'current', counts: { symbols: 1 } });
+  expect((await post('/operations', confirmed)).json().state).toBe('current');
+  const refresh = { action: 'reindex', discovery: (await discover()).json().fingerprint, selected: [0] };
+  const offline = (await post('/plan', refresh)).json();
+  expect(offline).toMatchObject({ missingBytes: 0, files: [{ installed: true }, { installed: true }] });
+  expect((await post('/operations', { ...command, ...refresh, expectedHead: state.head, planDigest: offline.digest,
+    requestId: 'refresh' })).json().state).toBe('current');
+  expect(downloads).toBe(2);
+  expect(state.writes).toBe(1);
+});
+
+it('never revives a superseded plan or an earlier session after the pack inspection completes', async () => {
+  const { app, headers, url, owner, state, deps, discover } = await authenticatedRoutes();
+  onTestFinished(async () => { await app.close(); });
+  deps.sessionOwner = () => owner;
+  const plan = (payload: object) => app.inject({ url: url + '/plan', method: 'POST', headers, payload });
+  const first = (await discover()).json();
+  const initial = { discovery: first.fingerprint, selected: [1], action: 'index' };
+  const prior = (await plan(initial)).json();
+  const command = { ...initial, planDigest: prior.digest, requestId: 'stale', generation: state.generation,
+    expectedHead: null, expectedSource: first.source };
+  expect((await app.inject({ url: url + '/operations', method: 'POST',
+    headers: { ...headers, cookie: 'factory_session=other' }, payload: command })).statusCode).toBe(409);
+  expect((await plan(initial)).statusCode).toBe(409);
+  const selection = { ...initial, discovery: (await discover()).json().fingerprint };
+  const approved = { ...command, ...selection, planDigest: (await plan(selection)).json().digest };
+  const store = deps.packs!;
+  const release = Promise.withResolvers<void>(), inspecting = Promise.withResolvers<void>();
+  deps.packs = { ...store, async plan(input) {
+    inspecting.resolve();
+    await release.promise;
+    return store.plan(input);
+  } };
+  const delayed = plan(selection).then(reply => reply.statusCode);
+  await inspecting.promise;
+  deps.packs = store;
+  await plan({ ...selection, selected: [0, 1] });
+  release.resolve();
+  expect(await delayed).toBe(409);
+  expect((await app.inject({ url: url + '/operations', method: 'POST', headers, payload: approved })).statusCode).toBe(409);
+  deps.packs = { ...store, async plan(input) {
+    state.source = 'e'.repeat(40);
+    return store.plan(input);
+  } };
+  expect((await plan(selection)).statusCode).toBe(409);
+  deps.packs = store;
+  state.source = first.source.commit;
+  expect((await plan(selection)).statusCode).toBe(409);
+  expect(state.writes).toBe(0);
+});
+
+it('retires reviews only for the owner and connection with observed drift', async () => {
+  const { service, owner, connectionId, state, deps } = await evaluationFixture();
+  let live = true;
+  deps.sessionOwner = session => live || session === 'two' ? owner : null;
+  const signal = new AbortController().signal;
+  const discover = () => service.discover(owner, connectionId, signal, undefined, 'one');
+  const selection = { action: 'index' as const, discovery: (await discover()).fingerprint, selected: [1] };
+  const plan = () => service.plan(owner, connectionId, selection, 'one');
+  await service.status(owner, connectionId);
+  state.head = 'a'.repeat(40);
+  await service.status(owner, 'unrelated');
+  await service.status({ id: 'another' }, connectionId);
+  state.head = null;
+  expect(await plan()).toMatchObject({ missingBytes: 0 });
+  state.head = 'a'.repeat(40);
+  await service.status(owner, connectionId);
+  state.head = null;
+  await expect(plan()).rejects.toThrow('ACTION_UNAVAILABLE');
+  selection.discovery = (await discover()).fingerprint;
+  const other = await service.discover(owner, connectionId, signal, undefined, 'two');
+  live = false;
+  await expect(plan()).rejects.toThrow('ACCESS_DENIED');
+  expect(await service.plan(owner, connectionId, { ...selection, discovery: other.fingerprint }, 'two')).toMatchObject({ missingBytes: 0 });
+  live = true;
+  await expect(plan()).rejects.toThrow('ACTION_UNAVAILABLE');
+  selection.discovery = (await discover()).fingerprint;
+  state.allowed = false;
+  await expect(service.status(owner, connectionId)).rejects.toThrow('ACCESS_DENIED');
+  state.allowed = true;
+  await expect(plan()).rejects.toThrow('ACTION_UNAVAILABLE');
+});
+
+it.each([
+  ['write access', 'head'], ['author', 'head'], ['source', 'head'], ['generation', 'pin'], ['host', 'pin'],
+  ['default branch', 'ref'], ['GitHub write access', 'ref'], ['none', 'ref'], ['none', 'head'], ['none', 'pin'],
+] as const)('retains only approvals without observed drift (%s) before a %s timeout', async (change, timeout) => {
+  const { app, headers, url, owner, connectionId, deps, discover, state, service } = await authenticatedRoutes();
+  onTestFinished(async () => { await app.close(); });
+  const post = (path: string, payload: object) => app.inject({ url: url + path, method: 'POST', headers, payload });
+  const page = (await discover()).json();
+  const selection = { discovery: page.fingerprint, selected: [1], action: 'index' };
+  const plan = (await post('/plan', selection)).json();
+  expect(plan.digest).toBeTypeOf('string');
+  const access = deps.access;
+  const original = await access(owner, connectionId);
+  const unavailable = async () => { throw new DOMException('unavailable', 'TimeoutError'); };
+  let branch = 'release/next';
+  const paths: string[] = [];
+  const github = githubSource('42', async path => {
+    paths.push(path);
+    return path ? unavailable() : { id: 42, default_branch: branch,
+      ...(change === 'GitHub write access' && { permissions: { push: false } }) };
+  });
+  deps.access = async () => ({
+    ...original,
+    writable: change !== 'write access',
+    author: change === 'author' ? 'Changed' : original.author,
+    generation: change === 'generation' ? original.generation + 1 : original.generation,
+    ...(change === 'host' && { host: 'github.com' }),
+    reader: timeout === 'ref' ? github : timeout === 'pin' ? { ...original.reader, pin: unavailable } : original.reader,
+    git: { ...original.git, head: unavailable },
+  });
+  if (timeout === 'ref' && change === 'none') {
+    await expect(service.status(owner, 'unrelated')).rejects.toMatchObject({ name: 'TimeoutError' });
+    await expect(service.status({ id: 'another' }, connectionId)).rejects.toMatchObject({ name: 'TimeoutError' });
+    paths.length = 0;
+  }
+  if (change !== 'default branch') branch = 'trunk';
+  if (change === 'source') state.source = 'e'.repeat(40);
+  expect((await discover()).json()).toEqual({ reason: 'TIMEOUT' });
+  if (timeout === 'ref') expect(paths).toEqual(['', `/git/ref/heads/${branch}`]);
+  deps.access = access;
+  state.source = page.source.commit;
+  const result = await post('/operations', { ...selection, planDigest: plan.digest, requestId: 'reviewed',
+    expectedSource: page.source, expectedHead: page.head, generation: page.generation });
+  expect(result.statusCode).toBe(change === 'none' ? 200 : 409);
+  expect(state.writes).toBe(change === 'none' ? 1 : 0);
+});
+
+it('does not reserve scope or download when a newer inspection supersedes operation preflight', async () => {
+  const { app, url, connectionId, state, deps, discover, headers } = await authenticatedRoutes(new Map([['a.ts', 'class A {}']]));
+  const root = mkdtempSync(join(tmpdir(), 'superseded-'));
+  onTestFinished(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
+  const request = vi.fn(async () => new Response('unexpected'));
+  const store = packStore(root, request);
+  deps.packs = store;
+  const post = (path: string, payload: object) => app.inject({ url: url + path, method: 'POST', headers, payload });
+  const page = (await discover()).json();
+  const selection = { discovery: page.fingerprint, selected: [0], action: 'index' };
+  const plan = (await post('/plan', selection)).json();
+  const command = { ...selection, planDigest: plan.digest, requestId: 'superseded', generation: state.generation,
+    expectedHead: null, expectedSource: page.source };
+  const inspecting = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  deps.packs = { ...store, async plan(input) {
+    inspecting.resolve();
+    await release.promise;
+    return store.plan(input);
+  } };
+  const work = post('/operations', command).then(reply => reply.statusCode);
+  await Promise.race([inspecting.promise, work]);
+  deps.packs = store;
+  try {
+    expect((await post('/plan', selection)).statusCode).toBe(200);
+  } finally { release.resolve(); }
+  expect.soft(await work).toBe(409);
+  expect.soft(request).not.toHaveBeenCalled();
+  expect.soft(informationStore(deps.db).previous(connectionId, state.generation, command.requestId)).toBeUndefined();
+  expect((await discover()).json().groups[0].approved).toBe(false);
+});
+
+it.each([
+  ['source', 'approved'], ['source', 'installed-only'], ['head', 'installed-only'],
+] as const)('does not save a stale selection if the %s moves during final file inspection (%s)', async (change, mode) => {
+  const { app, url, connectionId, state, deps, discover, headers, reader } = await authenticatedRoutes();
+  onTestFinished(async () => { await app.close(); });
+  const post = (path: string, payload: object) => app.inject({ url: url + path, method: 'POST', headers, payload });
+  const page = (await discover()).json();
+  const selection = { discovery: page.fingerprint, selected: [0, 1], action: 'index' };
+  const planDigest = mode === 'approved' ? (await post('/plan', selection)).json().digest : undefined;
+  const read = vi.spyOn(reader, 'read');
+  const packs = deps.packs!;
+  deps.packs = { ...packs, async plan(input) {
+    state[change] = 'f'.repeat(40);
+    return packs.plan(input);
+  } };
+  const result = await post('/operations', { ...selection, planDigest, requestId: 'changed',
+    generation: state.generation, expectedHead: null, expectedSource: page.source });
+  expect.soft(result.statusCode).toBe(409);
+  expect.soft(informationStore(deps.db).previous(connectionId, state.generation, 'changed')).toBeUndefined();
+  expect.soft(read).not.toHaveBeenCalled();
+  expect((await discover()).json().groups.some((group: { approved: boolean }) => group.approved)).toBe(false);
+  expect(state.writes).toBe(0);
+});
+
+it('returns only actionable storage problems when checking files, and rejects cross-origin plans', async () => {
+  const { app, url, state, deps, discover, headers } = await authenticatedRoutes();
+  onTestFinished(async () => { await app.close(); });
+  const payload = { discovery: (await discover()).json().fingerprint, selected: [1], action: 'index' };
+  const plan = () => app.inject({ url: url + '/plan', method: 'POST', headers, payload });
+  expect((await app.inject({ url: url + '/plan', method: 'POST', headers: { ...headers, origin: 'https://other.example' }, payload }))
+    .statusCode).toBe(403);
+  for (const [error, reason] of [
+    [Object.assign(new Error('private'), { code: 'ENOSPC' }), 'PACK_FULL'],
+    [new Error('private'), 'PACK_STORAGE_FAILED'], [new Error('PACK_BUSY'), 'PACK_BUSY'],
+    [new Error('INVALID_PACK'), 'INVALID_PACK'],
+  ] as const) {
+    deps.packs = { ...deps.packs!, async plan() { throw error; } };
+    expect((await plan()).json()).toEqual({ reason });
+  }
+  delete deps.packs;
+  expect((await plan()).json()).toEqual({ reason: 'PACK_MISSING' });
+  expect(state.writes).toBe(0);
+});
+
+it.each(['download', 'timeout', 'invalid', 'cancel', 'logout', 'reconnect', 'source', 'head', 'expiry', 'lateExpiry', 'scope'] as const)(
+  'protects the pending download and requires a new decision after %s', async change => {
+    const { app, headers, url, state, deps, discover, reader } = await authenticatedRoutes(new Map([['a.ts', 'class A {}']]));
+    const root = mkdtempSync(join(tmpdir(), 'pending-'));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    onTestFinished(async () => { clock.mockRestore(); await app.close(); rmSync(root, { recursive: true, force: true }); });
+    let downloads = 0, live = true;
+    const owner = { id: 'fixture' };
+    const post = (path: string, payload: object) => app.inject({ url: url + path, method: 'POST', headers, payload });
+    const read = vi.spyOn(reader, 'read');
+    const fetchStarted = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    deps.packs = packStore(root, async (path, init) => {
+      downloads++;
+      if (change === 'download') throw new Error('private host diagnostic');
+      if (change === 'timeout') throw new DOMException('private timeout', 'TimeoutError');
+      if (change === 'invalid') return new Response('not verified');
+      if (change === 'lateExpiry' && downloads === 2) clock.mockReturnValue(Date.now() + 300_001);
+      if (downloads === 1) {
+        fetchStarted.resolve();
+        await resume.promise;
+        init?.signal?.throwIfAborted();
+      }
+      const name = String(path).split('/').at(-1)!;
+      return new Response(readFileSync(join(name.endsWith('.wasm') ? 'node_modules/@vscode/tree-sitter-wasm/wasm' : 'catalog/languages', name)));
+    });
+    const access = deps.access;
+    deps.access = async (requester, id) => { owner.id = requester.id; return access(requester, id); };
+    deps.sessionOwner = () => live ? owner : null;
+    const page = (await discover()).json();
+    const selection = { discovery: page.fingerprint, selected: [0], action: 'index' };
+    const plan = (await post('/plan', selection)).json();
+    const command = { ...selection, planDigest: plan.digest, requestId: 'first', generation: state.generation,
+      expectedHead: null, expectedSource: page.source };
+    const work = post('/operations', command).then(response => response.json());
+    await Promise.race([fetchStarted.promise, work]);
+    try {
+      if (!['download', 'timeout', 'invalid'].includes(change)) {
+        expect((await app.inject({ url, headers })).json()).toMatchObject({ phase: 'downloading', done: 0, total: 2 });
+      }
+      if (change === 'cancel') await post('/operations/first/cancel', {});
+      if (change === 'expiry') clock.mockReturnValue(Date.now() + 300_001);
+      if (change === 'logout') live = false;
+      if (change === 'reconnect') state.generation++;
+      if (change === 'scope') deps.db.prepare('DELETE FROM repository_information_scope').run();
+      if (change === 'head') state.head = 'a'.repeat(40);
+      if (change === 'source') state.source = 'a'.repeat(40);
+    } finally { resume.resolve(); await work; }
+    const result = await work;
+    expect(result.reason ?? result.code).toBe({
+      download: 'PACK_DOWNLOAD_FAILED', timeout: 'PACK_TIMEOUT', invalid: 'INVALID_PACK', cancel: 'CANCELLED',
+      logout: 'ACCESS_DENIED', reconnect: 'ACCESS_DENIED', source: 'SOURCE_CHANGED', head: 'HEAD_CHANGED',
+      expiry: 'PACK_REVIEW_CHANGED', lateExpiry: 'PACK_REVIEW_CHANGED', scope: 'PACK_REVIEW_CHANGED',
+    }[change]);
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(read).not.toHaveBeenCalled();
+    expect(state.writes).toBe(0);
+    live = true;
+    expect((await post('/operations', { ...command, requestId: 'retry' })).statusCode).toBe(409);
+    expect(downloads).toBe(change === 'lateExpiry' ? 2 : 1);
+    if (change === 'lateExpiry') {
+      const next = { ...selection, discovery: (await discover()).json().fingerprint };
+      expect((await post('/plan', next)).json().missingBytes).toBe(0);
+    }
+  });
+
+it('cancels only the bound pending download without remote reads during a GitHub outage', async () => {
+  const { app, url, headers, owner, connectionId: id, service, state, deps, discover } =
+    await authenticatedRoutes(new Map([['a.ts', 'class A {}']]));
+  const root = mkdtempSync(join(tmpdir(), 'offline-cancel-'));
+  onTestFinished(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
+  const post = (path: string, payload: object) => app.inject({ url: url + path, method: 'POST', headers, payload });
+  const started = Promise.withResolvers<AbortSignal>(), resume = Promise.withResolvers<void>();
+  const access = deps.access;
+  deps.access = async (...args) => ({ ...await access(...args), host: 'github.com' });
+  deps.localGeneration = () => state.generation;
+  deps.sessionOwner = () => owner;
+  deps.packs = packStore(root, async (_, init) => {
+    started.resolve(init!.signal!);
+    await resume.promise;
+    init!.signal!.throwIfAborted();
+    return new Response('unexpected');
+  });
+  const page = (await discover()).json();
+  const selection = { discovery: page.fingerprint, selected: [0], action: 'index' };
+  const plan = (await post('/plan', selection)).json();
+  const work = post('/operations', { ...selection, planDigest: plan.digest, requestId: 'offline',
+    generation: state.generation, expectedHead: null, expectedSource: page.source }).then(reply => reply.json());
+  const signal = await Promise.race([started.promise, work.then(() => { throw new Error('Download did not start'); })]);
+  const offline = vi.spyOn(deps, 'access').mockRejectedValue(new Error('private remote failure'));
+  try {
+    await expect.soft(service.cancel({ id: 'other' }, id, 'offline')).rejects.toThrow('ACTION_UNAVAILABLE');
+    await expect.soft(service.cancel(owner, 'other', 'offline')).rejects.toThrow('ACTION_UNAVAILABLE');
+    await expect.soft(service.cancel(owner, id, 'wrong')).rejects.toThrow('ACTION_UNAVAILABLE');
+    state.generation++;
+    await expect.soft(service.cancel(owner, id, 'offline')).rejects.toThrow('ACCESS_DENIED');
+    state.generation--;
+    expect(signal.aborted).toBe(false);
+    const reply = await post('/operations/offline/cancel', {});
+    expect.soft(reply.statusCode).toBe(200);
+    expect.soft(signal.aborted).toBe(true);
+    expect(reply.json()).toMatchObject({ phase: 'downloading', source: null, head: null, counts: null, audit: null });
+  } finally { resume.resolve(); await work; }
+  expect(await work).toMatchObject({ reason: 'CANCELLED', source: null, head: null });
+  expect(offline).not.toHaveBeenCalled();
+  expect(state.writes).toBe(0);
+});
+
+it('reviews a read-only adoption separately, and never uses an earlier download approval for another choice', async () => {
+  const { app, headers, url, state, deps, discover } = await authenticatedRoutes();
+  onTestFinished(async () => { await app.close(); });
+  const post = (path: string, payload: object) => app.inject({ url: url + path, method: 'POST', headers, payload });
+  const first = (await discover()).json();
+  const command = { requestId: 'publish', generation: state.generation, expectedHead: null, expectedSource: first.source,
+    action: 'index', discovery: first.fingerprint, selected: [0, 1, 2] };
+  expect((await post('/operations', command)).json().state).toBe('current');
+  state.generation++;
+  const access = deps.access;
+  deps.access = async (...args) => ({ ...await access(...args), writable: false });
+  const root = mkdtempSync(join(tmpdir(), 'adopt-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  let downloads = 0;
+  deps.packs = packStore(root, async url => {
+    downloads++;
+    const name = String(url).split('/').at(-1)!;
+    return new Response(readFileSync(join(name.endsWith('.wasm') ? 'node_modules/@vscode/tree-sitter-wasm/wasm' : 'catalog/languages', name)));
+  });
+  const selection = { action: 'adopt', discovery: (await discover()).json().fingerprint, selected: command.selected };
+  const old = (await post('/plan', selection)).json();
+  expect((await post('/plan', { ...selection, action: 'reindex' })).statusCode).toBe(403);
+  const plan = (await post('/plan', selection)).json();
+  const adopt = { ...command, ...selection, generation: state.generation, expectedHead: state.head, requestId: 'verify' };
+  expect((await post('/operations', { ...adopt, planDigest: old.digest })).statusCode).toBe(409);
+  expect(downloads).toBe(0);
+  expect((await post('/operations', { ...adopt, planDigest: plan.digest })).json()).toMatchObject({ state: 'current' });
+  expect(downloads).toBe(2);
+  expect(state.writes).toBe(1);
+});
 
 it('binds the authenticated command to the observed source and does not publish on reads or rechecks', async () => {
   const { app, headers, url, state } = await authenticatedRoutes();

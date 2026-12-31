@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "declarations": [
+    { "node": "class_declaration", "field": "name" },
+    { "node": "interface_declaration", "field": "name" },
+    { "node": "enum_declaration", "field": "name" },
+    { "node": "struct_declaration", "field": "name" },
+    { "node": "record_declaration", "field": "name" },
+    { "node": "namespace_declaration", "field": "name" },
+    { "node": "method_declaration", "field": "name" },
+    { "node": "constructor_declaration", "field": "name" },
+    { "node": "property_declaration", "field": "name" }
+  ],
+  "containers": ["compilation_unit", "declaration_list", "variable_declaration", "block", "type_declaration"],
+  "scopes": [
+    { "node": "class_declaration", "field": "name" },
+    { "node": "interface_declaration", "field": "name" },
+    { "node": "enum_declaration", "field": "name" },
+    { "node": "struct_declaration", "field": "name" },
+    { "node": "record_declaration", "field": "name" },
+    { "node": "namespace_declaration", "field": "name" }
+  ],
+  "namespace": { "node": "file_scoped_namespace_declaration", "field": "name" },
+  "receiver": null,
+  "parameters": {
+    "field": "parameters", "skip": ["comment"], "direct": [], "first": [],
+    "names": ["name"], "identifiers": ["identifier"], "type": "type"
+  },
+  "types": [
+    "identifier", "predefined_type", "generic_name", "type_argument_list", "qualified_name",
+    "nullable_type", "array_type", "array_rank_specifier"
+  ],
+  "imports": null
+}

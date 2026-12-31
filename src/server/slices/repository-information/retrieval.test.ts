@@ -1,14 +1,17 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { pairedRepositories } from '../../core/composition/repository-parity.test-helper.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
+import { cpuFixture, syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
-import { verifyInstalledNative } from './native-runtime.js';
 import { neighbors } from './neighbors.js';
-import { bulkCosine, exclusions, prepareCorpus, retrieve } from './retrieval.js';
+import { bulkCosine, defaultRetrievalPolicy, exclusions, prepareCorpus, retrieve } from './retrieval.js';
 import { validateSnapshot } from './snapshot.js';
-import type { EmbeddingModel, EvidenceCandidate, EvidenceQuery } from './types.js';
+import type { EmbeddingLease, EvidenceCandidate, EvidenceQuery, RetrievalPolicy } from './types.js';
 
 const signal = new AbortController().signal;
+const lexicalOnly = {
+  exact: false, lexical: true, semantic: false, graph: false, perChannel: 64, graphSeeds: 8, graphFanOut: 8,
+} as const;
 
 async function fixture(files: Map<string, string>, encoder = syntheticEncoder()) {
   const base = await evaluationFixture(files, syntheticEmbedding(encoder));
@@ -25,6 +28,75 @@ function channel(candidates: readonly EvidenceCandidate[], name: EvidenceCandida
   return candidates.flatMap(candidate => candidate.observations.filter(item => item.channel === name)
     .map(item => ({ ...item, candidate }))).sort((a, b) => a.rank - b.rank);
 }
+
+it('runs selected channels only', async () => {
+  const { service, owner, connectionId: id, deps, encoder, reads, state } = await fixture(new Map([
+    ['a.md', '# Relay\n[see](link.md#end)'], ['link.md', '# End'], ['relay.js', 'function Relay() {}'],
+  ]));
+  const run = (policy: RetrievalPolicy) => service.candidates(owner, id, { text: 'Relay' }, signal, policy);
+  const before = reads.mock.calls.length;
+  const infer = vi.spyOn(encoder, 'query');
+  const open = vi.spyOn(deps.embedding, 'open');
+  const release = vi.spyOn(encoder, 'release');
+  const policy = { ...lexicalOnly, perChannel: 1, semantic: false };
+  const pending = run(policy);
+  policy.semantic = true;
+  policy.perChannel = 64;
+  const lexical = await pending;
+  expect(lexical.reason).toBeNull();
+  expect(lexical.candidates).toMatchObject([{ observations: [{ channel: 'lexical', rank: 1 }] }]);
+  expect((await run({ ...lexicalOnly, exact: true, lexical: false })).candidates)
+    .toMatchObject([{ path: 'relay.js', observations: [{ channel: 'exact', score: 3 }] }]);
+  expect(open).not.toHaveBeenCalled();
+  expect(infer).not.toHaveBeenCalled();
+  await expect(run({ ...lexicalOnly, lexical: false, graph: true })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  infer.mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  expect(await run(policy)).toEqual({ candidates: [], reason: 'MODEL_UNAVAILABLE', snapshot: null });
+  expect(release).toHaveBeenCalledOnce();
+  expect(channel((await run(policy)).candidates, 'semantic')).toHaveLength(3);
+  expect(release).toHaveBeenCalledTimes(2);
+  expect(reads.mock.calls.length).toBe(before);
+  expect(state.writes).toBe(1);
+});
+
+it('rejects malformed policies before accessing the repository', async () => {
+  const { service, owner, connectionId: id, deps } = await fixture(new Map([['a.md', 'relay']]));
+  const access = vi.spyOn(deps, 'access');
+  for (const invalid of [
+    null, [], {}, { ...lexicalOnly, lexical: false }, { ...lexicalOnly, unknown: true },
+    ...['exact', 'lexical', 'semantic', 'graph'].map(key => ({ ...lexicalOnly, [key]: 1 })),
+    ...['perChannel', 'graphSeeds', 'graphFanOut'].flatMap(key =>
+      [0, 1.5, NaN, Infinity, '1', key === 'perChannel' ? 65 : 9].map(value => ({ ...lexicalOnly, [key]: value }))),
+  ]) {
+    await expect(service.candidates(owner, id, { text: 'relay' }, signal, invalid as RetrievalPolicy))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  expect(access).not.toHaveBeenCalled();
+});
+
+it('caps independent observations including graph origins, seeds and fan-out before issuing grants', async () => {
+  const links = '[a](target.md#a) [b](target.md#b) [c](target.md#c) [d](target.md#d)';
+  const { service, owner, connectionId: id } = await fixture(new Map([
+    ['guide.md', [1, 2, 3, 4].map(n => `# Relay ${n}\n${links}`).join('\n')],
+    ['target.md', '# A\n# B\n# C\n# D'],
+    ['code.js', 'class Unit { Relay() {} }\nfunction Relay() {}\nfunction relay() {}'],
+  ]));
+  const run = (policy: RetrievalPolicy) => service.candidates(owner, id, { text: 'Relay' }, signal, policy);
+  const hybrid = await run({ ...lexicalOnly, exact: true, semantic: true, graph: true, perChannel: 2 });
+  for (const name of ['exact', 'lexical', 'semantic', 'graph'] as const) {
+    expect(channel(hybrid.candidates, name).map(hit => hit.rank)).toEqual([1, 2]);
+  }
+  expect(channel(hybrid.candidates, 'exact').map(hit => hit.candidate.nameMatch)).toEqual(['literal', 'folded']);
+  const bounded = await run({ ...lexicalOnly, graph: true, graphSeeds: 2, graphFanOut: 3 });
+  const graph = channel(bounded.candidates, 'graph');
+  expect(graph.map(hit => hit.rank)).toEqual([1, 2, 3, 4, 5, 6]);
+  expect(new Set(graph.map(hit => hit.originId)).size).toBe(2);
+  expect(graph.slice(0, 3).map(hit => hit.candidate.id)).toEqual(graph.slice(3).map(hit => hit.candidate.id));
+  const narrow = await run({ ...lexicalOnly, graph: true, graphSeeds: 1, graphFanOut: 1 });
+  expect(channel(narrow.candidates, 'graph')).toHaveLength(1);
+  await expect(service.resolve(owner, id, { snapshot: narrow.snapshot!, id: graph[1]!.candidate.id }, signal))
+    .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+});
 
 it('finds a literal beyond the BM25 cap and a translation without shared words', async () => {
   const files = new Map([
@@ -124,6 +196,53 @@ it('excludes IDs, sources and identical spans before every cap, with stable ID t
     .toMatchObject({ candidates: [], reason: 'NO_MATCH' });
 });
 
+it('excludes copies before channel caps and revokes their graph path on narrowing', async () => {
+  const guide = '# Hinge\nlatch [ref](hub.md#rotor)';
+  const encoder = syntheticEncoder(2);
+  encoder.encode = async inputs => inputs.map(() => inputs.length === 1 ? Float32Array.of(1, 0) : Float32Array.of(0, 1));
+  encoder.query = async () => Float32Array.of(1, 0);
+  const pair = await pairedRepositories(new Map([
+    ['README.md', '# Beacon\n[left](guide.md#hinge) [right](copy.md#hinge)'],
+    ['guide.md', guide], ['copy.md', `# Intro\n${guide} \t\n`], ['hub.md', '# Rotor\n軸'],
+    ['spare.md', 'latch with a longer independent explanation and no link'],
+  ]), syntheticEmbedding(encoder));
+  for (const { module, owner, id, index, costs } of [pair.classic, pair.github]) {
+    await index();
+    const search = (text: string, excluded: string[] = [], perChannel = 64) =>
+      module.candidates(owner, id, { text, excluded }, signal, { ...lexicalOnly, graph: true, perChannel });
+    const full = await module.candidates(owner, id, { text: 'latch' }, signal);
+    const hits = channel(full.candidates, 'semantic').filter(hit => hit.candidate.title === 'Hinge');
+    expect(hits.map(hit => hit.score)).toEqual([1, 0]);
+    const copies = hits.map(hit => hit.candidate);
+    const before = costs();
+    const targets = async (excluded: string[]) => (await search('Beacon', excluded)).candidates.filter(item => item.title === 'Hinge');
+    const links = await targets([]);
+    const other = copies.find(item => item.id !== links[0]!.id)!;
+    const after = await targets([other.id]);
+    expect([links.length, after.length]).toEqual([1, 0]);
+    expect(new Set(copies.map(hit => hit.duplicateKey)).size).toBe(1);
+    const limited = await search('latch', [], 1);
+    const seed = channel(limited.candidates, 'lexical')[0]!.candidate;
+    const hub = limited.candidates.find(item => item.title === 'Rotor')!;
+    expect(hub.observations).toEqual([{ channel: 'graph', originId: seed.id, rank: 1, score: 1 }]);
+    const omitted = copies.find(item => item.id !== seed.id)!;
+    const resolve = (evidence: string, excluded: string[] = []) =>
+      module.resolve(owner, id, { snapshot: limited.snapshot!, id: evidence, excluded }, signal);
+    await expect(resolve(omitted.id)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+    await expect(resolve(seed.id, [omitted.id])).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+    await expect(resolve(hub.id, [omitted.sourceId])).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+    const remaining = await search('latch', [omitted.sourceId], 1);
+    const spare = channel(full.candidates, 'lexical').find(hit => hit.candidate.path === 'spare.md')!;
+    expect(spare.candidate.lexical).toMatchObject({ documents: 6, terms: [{ documents: 3 }] });
+    expect(remaining.candidates).toMatchObject([{ id: spare.candidate.id, lexical: spare.candidate.lexical,
+      observations: [{ channel: 'lexical', rank: 1, score: spare.score }] }]);
+    expect(costs().reads).toEqual(before.reads);
+    await expect(resolve(hub.id)).resolves.toMatchObject({ text: '# Rotor\n軸' });
+    expect(costs()).toMatchObject({ reads: [...before.reads, 1], blobGets: before.blobGets, individual: before.individual,
+      pushes: before.pushes, mutations: before.mutations, updates: before.updates });
+  }
+});
+
 it('never traverses a hidden, unresolved or two-hop intermediary', async () => {
   const guide = '# Hinge\nlatch [hub](hub.md#rotor) [doc](doc.md#keeper) [self](#hinge) ' +
     '[ambiguous](part.js#pair) [missing](part.js#gone) [file](part.js)\n';
@@ -176,6 +295,7 @@ it.each([
   const initial = await find([]);
   const copies = channel(initial, 'lexical').map(hit => hit.candidate);
   expect(copies.map(item => item.path).sort()).toEqual(['copy.md', 'guide.md']);
+  expect(copies[0]!.duplicateKey).toBe(copies[1]!.duplicateKey);
   expect(channel(initial, 'graph').some(hit => hit.candidate.title === 'Rotor')).toBe(true);
   for (const excluded of [copies[0]!.id, copies[1]!.sourceId]) {
     const filtered = await find([excluded]);
@@ -201,8 +321,8 @@ it('blocks shifted copies as results, seeds and link targets even when the batch
   expect(copies.map(hit => hit.score)).toEqual([1, 0]);
   const [original, copy] = copies.map(hit => hit.candidate);
   expect(copy!.start).not.toBe(original!.start);
-  expect(copy!.duplicateKey).not.toBe(original!.duplicateKey);
-  expect(channel(initial, 'graph').map(hit => hit.candidate.title).sort()).toEqual(['Hinge', 'Hinge', 'Rotor', 'Rotor']);
+  expect(copy!.duplicateKey).toBe(original!.duplicateKey);
+  expect(channel(initial, 'graph').map(hit => hit.candidate.title).sort()).toEqual(['Hinge', 'Rotor']);
   for (const excluded of [original!.id, copy!.sourceId]) {
     const filtered = await find([excluded]);
     expect(channel(filtered, 'graph')).toHaveLength(0);
@@ -211,9 +331,9 @@ it('blocks shifted copies as results, seeds and link targets even when the batch
   expect(reads.mock.calls.length).toBe(before);
 });
 
-it('distinguishes reordered passages for grouping but blocks ambiguous copies without excluding distinct spans or declarations', async () => {
+it('distinguishes reordered passages with identical projections without excluding distinct spans or declarations', async () => {
   const encoder = syntheticEncoder(2);
-  encoder.encode = async inputs => inputs.map(text => text.includes('amber amber') ? Float32Array.of(1, 0) : Float32Array.of(0, 1));
+  encoder.encode = async inputs => inputs.map(() => Float32Array.of(1, 0));
   const long = `# Long\n${'alpha '.repeat(800)}`;
   const { search, state } = await fixture(new Map([
     ['a.md', '# Mix\namber ash amber ash'], ['b.md', '# Mix\namber amber ash ash'],
@@ -229,12 +349,25 @@ it('distinguishes reordered passages for grouping but blocks ambiguous copies wi
   expect(mixes.map(item => item.path).sort()).toEqual(['a.md', 'b.md', 'c.md', 'f.md', 'g.md']);
   expect(new Set(mixes.map(item => item.duplicateKey)).size).toBe(5);
   const result = await find(excluded);
-  expect(result.filter(item => item.title === 'Mix').map(item => item.path).sort()).toEqual(['c.md', 'f.md', 'g.md']);
+  expect(result.filter(item => item.title === 'Mix').map(item => item.path).sort()).toEqual(['b.md', 'c.md', 'f.md', 'g.md']);
   expect(result.filter(item => item.title === 'pick').map(item => item.signature!).sort()).toEqual(['pick(x)', 'pick(y)']);
   const continuations = result.filter(item => item.title === 'Long');
   expect(continuations).toHaveLength(2);
   expect(continuations.every(item => item.start >= 4000)).toBe(true);
   expect((await find([first('d.md').sourceId])).some(item => item.title === 'Long')).toBe(false);
+});
+
+it('does not charge the graph seed limit for a seed whose only target is excluded', async () => {
+  const { service, owner, connectionId: id } = await fixture(new Map([
+    ['a.md', '# Latch\n[one](closed.md#closed)'], ['closed.md', '# Closed'],
+    ['b.md', '# Latch\nlonger independent guide [two](open.md#open)'], ['open.md', '# Open'],
+  ]));
+  const search = (excluded: string[]) => service.candidates(owner, id, { text: 'latch', excluded }, signal,
+    { ...lexicalOnly, graph: true, graphSeeds: 1 });
+  const [first] = channel((await search([])).candidates, 'graph');
+  expect(first!.candidate.title).toBe('Closed');
+  const narrowed = await search([first!.candidate.id]);
+  expect(channel(narrowed.candidates, 'graph')).toMatchObject([{ rank: 1, candidate: { title: 'Open' } }]);
 });
 
 it('caps eight distinct eligible seeds and eight eligible targets each, preserving every independent origin', async () => {
@@ -278,12 +411,12 @@ it('checks canonical seed eligibility, graph-only provenance and cancellation be
   const seed = candidates.find(item => item.path === 'a.md')!;
   const blocked = await exclusions(corpus, [seed.id], signal);
   const forged = { ...seed, duplicateKey: 'unknown' };
-  expect(neighbors(corpus, [forged], blocked, signal)).toHaveLength(0);
-  expect(neighbors(corpus, [{ ...seed, id: '0'.repeat(64) }], blocked, signal)).toHaveLength(0);
-  const next = neighbors(corpus, [seed], new Set(), signal);
+  expect(neighbors(corpus, [forged], blocked, signal, defaultRetrievalPolicy)).toHaveLength(0);
+  expect(neighbors(corpus, [{ ...seed, id: '0'.repeat(64) }], blocked, signal, defaultRetrievalPolicy)).toHaveLength(0);
+  const next = neighbors(corpus, [seed], new Set(), signal, defaultRetrievalPolicy);
   expect(next).toMatchObject([{ path: 'b.md', observations: [{ channel: 'graph', originId: seed.id }] }]);
-  expect(neighbors(corpus, next, new Set(), signal)).toHaveLength(0);
-  expect(() => neighbors(corpus, [seed], blocked, AbortSignal.abort())).toThrow();
+  expect(neighbors(corpus, next, new Set(), signal, defaultRetrievalPolicy)).toHaveLength(0);
+  expect(() => neighbors(corpus, [seed], blocked, AbortSignal.abort(), defaultRetrievalPolicy)).toThrow();
 });
 
 it('bounds exclusions before reading or copying oversized input and accepts 256 canonical IDs', async () => {
@@ -320,15 +453,15 @@ it('interrupts scoring from a timer while concurrent scans keep independent orde
   const vector = Float32Array.of(0, 1);
   let scored = 0;
   const interrupted = async () => {
-    await retrieve(corpus, query, vector, () => {
+    await retrieve(corpus, query, controller.signal, { model: { vector, similarity: () => {
       if (++scored === 1) setImmediate(() => controller.abort());
       return 1;
-    }, controller.signal);
+    } } });
   };
   const [, first, second] = await Promise.all([
     expect(interrupted()).rejects.toMatchObject({ name: 'AbortError' }),
-    retrieve(corpus, query, vector, () => -1, signal),
-    retrieve(corpus, { ...query, excluded: [ids[0]!] }, vector, () => -1, signal),
+    retrieve(corpus, query, signal, { model: { vector, similarity: () => -1 } }),
+    retrieve(corpus, { ...query, excluded: [ids[0]!] }, signal, { model: { vector, similarity: () => -1 } }),
   ]);
   expect(scored).toBeLessThan(ids.length);
   for (const name of ['exact', 'lexical', 'semantic'] as const) {
@@ -337,10 +470,12 @@ it('interrupts scoring from a timer while concurrent scans keep independent orde
   }
 });
 
-it('preserves unrounded Transformers cosine scores and ID ties without replacing custom similarities', async () => {
-  await verifyInstalledNative();
-  const name = '@huggingface/transformers';
-  const { cos_sim } = await import(name) as { cos_sim: EmbeddingModel['similarity'] };
+it('preserves unrounded CPU cosine scores and ID ties without replacing custom similarities', async () => {
+  const cpu = await cpuFixture();
+  onTestFinished(cpu.close);
+  const model = await cpu.open(signal);
+  onTestFinished(model.release);
+  const cos_sim = model.similarity;
   const encoder = syntheticEncoder(3);
   const passage = Float32Array.of(0.26726124, -0.53452248, 0.80178373);
   const other = Float32Array.of(-0.6, 0.8, 0);
@@ -350,8 +485,8 @@ it('preserves unrounded Transformers cosine scores and ID ties without replacing
   const { files } = validateSnapshot(state.tree);
   const corpus = prepareCorpus(files, 3);
   onTestFinished(corpus.close);
-  const dense = async (similarity: EmbeddingModel['similarity']) =>
-    channel(await retrieve(corpus, { text: 'delta' }, vector, similarity, signal), 'semantic');
+  const dense = async (similarity: EmbeddingLease['similarity']) =>
+    channel(await retrieve(corpus, { text: 'delta' }, signal, { model: { vector, similarity } }), 'semantic');
   const similarity = bulkCosine(cos_sim);
   expect(similarity(vector, passage)).toBe(cos_sim(vector, passage));
   const scores = await dense(similarity);
@@ -452,7 +587,8 @@ it('charges the FTS pages even when only frequency values grow and releases the 
     expect(large.bytes).toBeGreaterThan(small.bytes);
     const query = { text: 'guide' };
     const vector = await encoder.query(query.text, signal);
-    expect(channel(await retrieve(small, query, vector, encoder.similarity, signal), 'lexical')).toHaveLength(64);
+    const hits = await retrieve(small, query, signal, { model: { vector, similarity: encoder.similarity } });
+    expect(channel(hits, 'lexical')).toHaveLength(64);
   } finally {
     small.close();
     large.close();

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "declarations": [
+    { "node": "struct_item", "field": "name" },
+    { "node": "enum_item", "field": "name" },
+    { "node": "function_item", "field": "name" },
+    { "node": "trait_item", "field": "name" },
+    { "node": "function_signature_item", "field": "name" },
+    { "node": "mod_item", "field": "name" },
+    { "node": "type_item", "field": "name" }
+  ],
+  "containers": ["source_file", "declaration_list", "block"],
+  "scopes": [
+    { "node": "trait_item", "field": "name" },
+    { "node": "mod_item", "field": "name" },
+    { "node": "impl_item", "field": "type" }
+  ],
+  "namespace": null,
+  "receiver": null,
+  "parameters": {
+    "field": "parameters", "skip": ["line_comment", "block_comment"], "direct": ["identifier", "self"], "first": [],
+    "names": ["name", "pattern"], "identifiers": ["identifier"], "type": "type"
+  },
+  "types": ["type_identifier", "primitive_type", "generic_type", "type_arguments", "reference_type", "array_type"],
+  "imports": null
+}

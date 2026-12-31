@@ -5,6 +5,7 @@
     "tsBuildInfoFile": "./.tsbuildinfo/test.tsbuildinfo"
   },
   "include": [
+    "evals/**/*.ts",
     "src/server/**/*.test.ts",
     "src/server/**/*.test-helper.ts",
     "src/shared/**/*.test.ts",

@@ -8,7 +8,7 @@ import { canonicalJson } from '../../core/security/digest.js';
 import * as telemetry from '../../core/telemetry/logger.js';
 import { sanitizeAttributes } from '../../core/telemetry/sanitize.js';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
-import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
+import { cpuFixture, syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture, reviewAll } from './evaluation.test-helper.js';
 import { githubPublication } from './github-publication.js';
 import { githubSource } from './github-source.js';
@@ -368,8 +368,9 @@ it('requires an admitted unblocked graph origin after a batch-shifted bridge cop
   const bridge = first.candidates.find(hit => hit.path === 'guide.md')!;
   const copy = first.candidates.find(hit => hit.path === 'copy.md')!;
   const extra = first.candidates.find(hit => hit.path === 'extra.md')!;
-  expect(hub.observations.map(item => item.channel)).toEqual(['graph', 'graph', 'graph']);
-  expect(copy.duplicateKey).not.toBe(bridge.duplicateKey);
+  expect(hub.observations.map(item => item.channel)).toEqual(['graph', 'graph']);
+  expect(hub.observations.map(item => item.originId)).toContain(extra.id);
+  expect(copy.duplicateKey).toBe(bridge.duplicateKey);
   hub.observations = [{ channel: 'semantic', rank: 1, score: 1 }];
   const read = vi.spyOn((await deps.access(owner, id)).reader, 'read');
   const selection = { id: hub.id, snapshot: first.snapshot!, excluded: [copy.sourceId, extra.id] };
@@ -518,6 +519,27 @@ it('rejects substituted blobs, consent drift, revoked reads and deadlines withou
     [0, 1].includes(Number(call[2]!['count'])))).toBe(true);
 });
 
+it('retires the grant if the selected section digest disagrees with a verified blob', async () => {
+  const { service, owner, id, index, access } = await fixture(new Map([['note.md', '# First\n# Second']]));
+  onTestFinished(service.stop);
+  await index();
+  const prepare = retrieval.prepareCorpus;
+  using corrupt = vi.spyOn(retrieval, 'prepareCorpus').mockImplementationOnce((files, dimensions) => {
+    const [first, second] = files[0]!.records;
+    if (first?.kind !== 'section' || second?.kind !== 'section') throw new Error('Expected two sections');
+    first.digest = second.digest;
+    return prepare(files, dimensions);
+  });
+  const { snapshot, candidates } = await service.candidates(owner, id, { text: 'First' }, signal);
+  const read = vi.spyOn(access.reader, 'read');
+  const resolve = (title: string) =>
+    service.resolve(owner, id, { snapshot: snapshot!, id: candidates.find(hit => hit.title === title)!.id }, signal);
+  await expect(resolve('First')).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  await expect(resolve('Second')).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(read).toHaveBeenCalledOnce();
+  expect(corrupt).toHaveBeenCalledOnce();
+});
+
 it('distinguishes missing, building, unverified and incompatible snapshots before loading evidence', async () => {
   const { service, index, id, owner, deps, state, store } = await fixture();
   onTestFinished(service.stop);
@@ -597,6 +619,7 @@ it('rebuilds an adopted selection with the injected encoder only on cold verific
     .toMatchObject({ state: 'current' });
   const encoder = await deps.embedding.open(signal);
   const infer = vi.spyOn(encoder, 'encode');
+  const release = vi.spyOn(encoder, 'release');
   const reads = vi.spyOn(access.reader, 'read');
   using cold = await current();
   using warm = await current();
@@ -604,12 +627,113 @@ it('rebuilds an adopted selection with the injected encoder only on cold verific
   expect(warm.corpus).toBe(cold.corpus);
   expect(reads).toHaveBeenCalledTimes(3);
   expect(infer).toHaveBeenCalledTimes(3);
+  expect(release).toHaveBeenCalledOnce();
   reader.clear(id);
-  vi.spyOn(deps.embedding, 'open').mockResolvedValueOnce(syntheticEncoder(128));
+  const wrong = syntheticEncoder(128);
+  const discarded = vi.spyOn(wrong, 'release');
+  vi.spyOn(deps.embedding, 'open').mockResolvedValueOnce(wrong);
   await expect(current()).rejects.toThrow('MODEL_UNAVAILABLE');
+  expect(discarded).toHaveBeenCalledOnce();
   infer.mockImplementationOnce(async () => [Float32Array.of(1, ...Array<number>(383).fill(0))]);
-  await expect(current()).rejects.toThrow('FOREIGN_BRANCH');
+  await expect(current()).rejects.toThrow('INCOMPATIBLE');
+  expect(release).toHaveBeenCalledTimes(2);
   expect(state.writes).toBe(1);
+});
+
+it('still reproduces adopted v5 bytes for a cold lexical search and never opens an encoder for a warm one', async () => {
+  const { deps, service, owner, id, index, state, access } = await fixture();
+  onTestFinished(service.stop);
+  const encoder = syntheticEncoder(16);
+  const selected = syntheticEmbedding(encoder);
+  const fallback = syntheticEmbedding();
+  const wrong = vi.spyOn(fallback, 'open');
+  deps.embedding = { ...fallback, forConnection: connection => connection === id ? selected : fallback };
+  await index();
+  state.head = 'c'.repeat(40);
+  const page = await service.discover(owner, id, signal);
+  expect((await service.start(owner, id, { ...await reviewAll(service, owner, id), requestId: 'adopted',
+    action: 'adopt', expectedSource: page.source, expectedHead: page.head, generation: state.generation })).state).toBe('current');
+  const policy = { exact: false, lexical: true, semantic: false, graph: false, perChannel: 1, graphSeeds: 1, graphFanOut: 1 };
+  const search = () => service.candidates(owner, id, { text: 'mer' }, signal, policy);
+  const open = vi.spyOn(selected, 'open');
+  const query = vi.spyOn(encoder, 'query');
+  const release = vi.spyOn(encoder, 'release');
+  open.mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  expect(await search()).toEqual({ reason: 'MODEL_UNAVAILABLE', candidates: [], snapshot: null });
+  const cold = await search();
+  expect(cold.candidates).toMatchObject([{ observations: [{ channel: 'lexical' }] }]);
+  const read = vi.spyOn(access.reader, 'read');
+  open.mockRejectedValue(new Error('MODEL_UNAVAILABLE'));
+  expect((await search()).candidates).toEqual(cold.candidates);
+  expect(read).not.toHaveBeenCalled();
+  expect(query).not.toHaveBeenCalled();
+  expect(wrong).not.toHaveBeenCalled();
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(release).toHaveBeenCalledOnce();
+  expect(state.writes).toBe(1);
+});
+
+it('isolates encoder queue overflow from admitted queries, warm leases and lexical grants', async () => {
+  const { reader, owner, id, deps, current, index, state } = await fixture(new Map([['guide.md', 'guide']]));
+  const cpu = await cpuFixture();
+  onTestFinished(cpu.close);
+  deps.embedding = cpu;
+  await index();
+  const query = { text: 'guide' };
+  const lexical = { ...retrieval.defaultRetrievalPolicy, exact: false, semantic: false, graph: false };
+  const grant = await reader.candidates(owner, id, query, signal, lexical);
+  const selection = { snapshot: grant.snapshot!, id: grant.candidates[0]!.id };
+  using lease = await current();
+  const { reads } = state;
+  const blocker = await cpu.open(signal);
+  const pending = Array.from({ length: 10 }, () => reader.candidates(owner, id, query, signal));
+  const unavailable = { reason: 'MODEL_UNAVAILABLE', candidates: [], snapshot: null };
+  try {
+    expect(await Promise.race(pending)).toEqual(unavailable);
+    // Check before eight successful searches would normally evict the oldest grant.
+    await expect.soft(reader.resolve(owner, id, selection, signal)).resolves.toMatchObject({ text: 'guide' });
+  } finally {
+    await blocker.release();
+  }
+  const results = await Promise.all(pending);
+  expect.soft(results.filter(result => result.reason !== null)).toEqual([unavailable, unavailable]);
+  await expect.soft(lease.verify()).resolves.toBeUndefined();
+  expect((await reader.candidates(owner, id, query, signal, lexical)).reason).toBeNull();
+  expect(state.reads).toBe(reads);
+});
+
+it('refuses out-of-budget observations from a selected adapter instead of issuing an oversized grant', async () => {
+  const { deps, store, owner, id, index } = await fixture(new Map([
+    ['guide.md', '# Relay\n[x](target.md#x) [y](target.md#y)\n# Relay two\n[x](target.md#x) [y](target.md#y)'],
+    ['target.md', '# X\n# Y'],
+  ]));
+  await index();
+  const policy = { ...retrieval.defaultRetrievalPolicy, exact: false, semantic: false, perChannel: 1 };
+  const { lexical, graph } = retrieval.retrievalChannels;
+  const reader = evidenceReader(deps, store, {
+    ...retrieval.retrievalChannels,
+    async exact() { throw new Error('Exact disabled'); },
+    async semantic() { throw new Error('Semantic disabled'); },
+    lexical: input => lexical({ ...input, limit: 2 }),
+    graph: (corpus, seeds, blocked, signal) => graph(corpus, seeds, blocked, signal, retrieval.defaultRetrievalPolicy),
+  });
+  onTestFinished(reader.stop);
+  const over = { reason: 'LIMIT_EXCEEDED', candidates: [], snapshot: null };
+  expect(await reader.candidates(owner, id, { text: 'Relay' }, signal, policy)).toEqual(over);
+  expect(await reader.candidates(owner, id, { text: 'two' }, signal, policy)).toEqual(over);
+  expect.soft(await reader.candidates(owner, id, { text: 'two' }, signal,
+    { ...policy, perChannel: 4, graphFanOut: 1 })).toEqual(over);
+  expect.soft(await reader.candidates(owner, id, { text: 'Relay' }, signal,
+    { ...policy, perChannel: 4, graphSeeds: 1 })).toEqual(over);
+  const direct = await reader.candidates(owner, id, { text: 'two' }, signal, { ...policy, graph: false });
+  expect(direct.candidates).toMatchObject([{ title: 'Relay two', observations: [{ channel: 'lexical' }] }]);
+  const unproven = evidenceReader(deps, store, {
+    ...retrieval.retrievalChannels,
+    graph: (...args) => graph(...args).map(hit => ({ ...hit, observations: [] })),
+  });
+  onTestFinished(unproven.stop);
+  expect(await unproven.candidates(owner, id, { text: 'two' }, signal, policy))
+    .toEqual({ reason: 'UNVERIFIED', candidates: [], snapshot: null });
 });
 
 it('reuses the checked graph and statistics when only the selection changes', async () => {

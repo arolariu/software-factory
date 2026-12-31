@@ -48,7 +48,7 @@ async function digest(bytes: Buffer) {
 
 // Re-sealing the .app may replace the Mach-O signature. Pin everything before it,
 // except the signature size and the two __LINKEDIT sizes, at these exact build offsets.
-async function verifySigned(file: string, bytes: Buffer) {
+export async function verifySignedPayload(file: string, bytes: Buffer) {
   const [segment, signature, end, expected] = basename(file) === binding
     ? [1288, 1864, 264624, '22bf87cc4f26b7a77bd65cabccada8a2f2b4523fb1621c1326e1dc392d339394'] as const
     : [2088, 3744, 44244128, 'b846a11a7d87e7aec03c82e8e8597ec4d156c1b26401a8173b859b5cc0680795'] as const;
@@ -63,7 +63,6 @@ async function verifySigned(file: string, bytes: Buffer) {
   bytes.fill(0, segment + 48, segment + 56);
   bytes.fill(0, signature + 12, signature + 16);
   if (await digest(bytes.subarray(0, end)) !== expected) throw new Error('Native payload mismatch');
-  await promisify(execFile)('/usr/bin/codesign', ['--verify', '--strict', file], { env: {}, timeout: 10_000 });
 }
 
 async function verifyFile(file: string, [size, expected]: Pin) {
@@ -73,7 +72,8 @@ async function verifyFile(file: string, [size, expected]: Pin) {
   const bytes = await fs.readFile(file);
   if (await digest(bytes) === expected) return;
   if (!signed) throw new Error('Native file mismatch');
-  await verifySigned(file, bytes);
+  await verifySignedPayload(file, bytes);
+  await promisify(execFile)('/usr/bin/codesign', ['--verify', '--strict', file], { env: {}, timeout: 10_000 });
 }
 
 export async function verifyNative(folder: string) {
@@ -93,8 +93,8 @@ export async function verifyNative(folder: string) {
 
 export async function verifyInstalledNative() {
   const root = resolve(import.meta.dirname, '../../../../node_modules/onnxruntime-node');
-  const fromTransformers = createRequire(import.meta.resolve('@huggingface/transformers'));
-  if (relative(join(root, 'dist/index.js'), fromTransformers.resolve('onnxruntime-node'))) throw new Error('Unexpected native package');
+  const require = createRequire(import.meta.url);
+  if (relative(join(root, 'dist/index.js'), require.resolve('onnxruntime-node'))) throw new Error('Unexpected native package');
   const folder = join(root, 'bin/napi-v6', process.platform, process.arch);
   await verifyNative(folder);
   return folder;

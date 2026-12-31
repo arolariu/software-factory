@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
-import { afterAll, expect, it, onTestFinished } from 'vitest';
-import { extractDeclarations } from './declarations.js';
+import { expect, it, onTestFinished } from 'vitest';
+import { recipeFor } from '../../../../evals/experiments/embedding.js';
+import { launch } from '../../../../evals/runners/embedding.js';
+import { encoder as openModel } from '../../../../evals/runners/encoder.js';
+import { extractDeclarations } from './syntax.test-helper.js';
 import { extractDocument, referenceKeys } from './documents.js';
 import legacy from './evaluation.test-data/v3.test.json' with { type: 'json' };
 import { resolveGraph } from './graph.js';
-import { localEmbedding } from './module.js';
 import { rank } from './ranking.js';
 import { prepareCorpus, retrieve } from './retrieval.js';
 import type { EvidenceCandidate, EvidenceQuery } from './types.js';
@@ -12,10 +14,12 @@ import { encodeFile } from './vectors.js';
 
 const { controls, answers } = legacy;
 const signal = new AbortController().signal;
-afterAll(async () => localEmbedding.close?.());
+const diagnostic = it.runIf(process.env['SF_EVAL_BGE']);
 
 async function replay(files: Record<string, string>) {
-  const encoder = await localEmbedding.open(signal);
+  const child = launch('bge');
+  onTestFinished(() => { if (child.connected) child.kill(); });
+  const { passage: encoder, query: embed } = await openModel(child, recipeFor('bge'));
   const analyzed = [];
   for (const path of Object.keys(files).sort()) {
     const text = files[path]!;
@@ -30,7 +34,10 @@ async function replay(files: Record<string, string>) {
   onTestFinished(corpus.close);
   return async (text: string, options: Omit<EvidenceQuery, 'text'> = {}) => {
     const query = { text, ...options };
-    const candidates = await retrieve(corpus, query, await encoder.query(text, signal), encoder.similarity, signal);
+    const candidates = await retrieve(corpus, query, signal, { model: {
+      vector: await embed(text, signal), similarity: (a, b) =>
+        a.reduce((sum, x, i) => sum + x * b[i]!, 0) / (Math.hypot(...a) * Math.hypot(...b)),
+    } });
     return { candidates, ...rank(query, candidates) };
   };
 }
@@ -98,7 +105,7 @@ it('extracts both v3 overload targets as separately addressable declarations', a
 // These are regression probes, not calibration data. V3's English action, direction
 // and vendor inferences are not evidence of identity. Keep the targets and check
 // discovery separately from selection so a miss cannot masquerade as abstention.
-it('preserves original v3 answer targets without treating natural language requests as proof', async () => {
+diagnostic('preserves original v3 answer targets without treating natural language requests as proof', async () => {
   const search = await replay(legacy.files);
   for (const group of [answers.development, answers.prose, answers.code]) {
     let retrieved = 0, selected = 0;
@@ -114,7 +121,7 @@ it('preserves original v3 answer targets without treating natural language reque
   }
 });
 
-it('measures v3 abstention misses separately from false proof and partial importer answers', async () => {
+diagnostic('measures v3 abstention misses separately from false proof and partial importer answers', async () => {
   const search = await replay(legacy.files);
   for (const group of ['negatives', 'unrelated'] as const) {
     const results = [];
@@ -148,7 +155,7 @@ it('measures v3 abstention misses separately from false proof and partial import
   }
 });
 
-it('distinguishes exact identifiers from expansions, quoted pieces and either direction of a mapping', async () => {
+diagnostic('distinguishes exact identifiers from expansions, quoted pieces and either direction of a mapping', async () => {
   const { identifiers, direction } = controls;
   const search = await replay(identifiers.files);
   expect((await search(identifiers.whole)).support).toBe('direct');
@@ -163,7 +170,7 @@ it('distinguishes exact identifiers from expansions, quoted pieces and either di
   for (const text of [direction.reversed, direction.forward]) expect((await mapping(text)).support).toBe('related');
 });
 
-it('keeps overloads and exact precedence under real channel caps', async () => {
+diagnostic('keeps overloads and exact precedence under real channel caps', async () => {
   const { overloads } = controls;
   const search = await replay({ [overloads.path]: overloads.source });
   const result = await search(overloads.text);
@@ -176,7 +183,7 @@ it('keeps overloads and exact precedence under real channel caps', async () => {
   expect((await search(overloads.limitQuery, { limit: 100 })).hits.length).toBe(20);
 });
 
-it('keeps v3 action and noise targets distinct from unsupported claims', async () => {
+diagnostic('keeps v3 action and noise targets distinct from unsupported claims', async () => {
   const { actions, noise, declarations } = controls;
   const files = { ...legacy.files, ...actions.additionalFiles };
   const search = await replay(files);
@@ -195,7 +202,7 @@ it('keeps v3 action and noise targets distinct from unsupported claims', async (
   expect(result.support).toBe('related');
 });
 
-it('never derives support or gaps from excluded copies of a v3 passage', async () => {
+diagnostic('never derives support or gaps from excluded copies of a v3 passage', async () => {
   const { files, text, remainingPath } = controls.exclusions;
   const search = await replay(files);
   const all = await search(text);
@@ -212,10 +219,9 @@ it('never derives support or gaps from excluded copies of a v3 passage', async (
   expect(partial.hits.some(hit => hit.duplicateKey === copied.duplicateKey)).toBe(false);
   expectNoFalseProof(partial);
   expect(partial.gaps).toHaveLength(0);
-  // V3 also contains the passage with a trailing newline. That is a distinct
-  // byte span under #212. Exclude both without requiring both to be selected.
+  // Unlike original #212, v5 groups the trailing-newline variant too.
   const variants = new Map(all.candidates.filter(isCopy).map(hit => [hit.duplicateKey, hit.sourceId]));
-  expect(variants.size).toBe(2);
+  expect(variants.size).toBe(1);
   const remaining = await search(text, { excluded: [...variants.values()] });
   expect(reportTargets('both exclusions', [remainingPath], remaining.hits.map(hit => hit.path)).extra).toBe(0);
   expect(remaining.candidates.some(hit => hit.path === remainingPath)).toBe(true);

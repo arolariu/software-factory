@@ -23,16 +23,21 @@ function defaultRef(name: unknown) {
   // Git excludes ASCII spaces and control bytes, not Unicode whitespace.
   if (/[\x00-\x20\x7f\\~^:?*[]/u.test(name) || name.includes('..') || name.includes('@{') || name.endsWith('.') ||
     parts.some(part => !part || part.startsWith('.') || part.endsWith('.lock'))) {
-    throw new SourceFailure('STALE', 'Invalid source ref');
+    return false as const;
   }
   return { ref: `refs/heads/${name}`, path: `/git/ref/heads/${parts.map(encodeURIComponent).join('/')}` };
 }
 
 export function githubSourceMetadata(value: unknown) {
   const { id, default_branch, permissions } = payload(repositorySchema, value);
-  const pushAllowed = typeof permissions === 'object' && permissions !== null && !Array.isArray(permissions) &&
-    'push' in permissions && permissions.push === true;
-  return { repositoryId: String(id), source: defaultRef(default_branch), pushAllowed };
+  const push = permissions && typeof permissions === 'object' && !Array.isArray(permissions) &&
+    'push' in permissions ? permissions.push : undefined;
+  const source = defaultRef(default_branch);
+  const observation = {
+    ...(typeof push === 'boolean' && { writable: push }),
+    ...(source && { ref: source.ref }),
+  };
+  return { repositoryId: String(id), observation, source };
 }
 
 export function githubSource(repositoryId: string, get: (path: string, signal: AbortSignal) => Promise<unknown>, objects?: {
@@ -49,13 +54,14 @@ export function githubSource(repositoryId: string, get: (path: string, signal: A
       if (data.length !== files.length) throw new Error('CACHE_UNAVAILABLE');
       files.forEach((file, i) => blobs.set(file.blob, data[i]!));
     },
-    async pin(signal, observedRef) {
+    async pin(signal, observed) {
       signal.throwIfAborted();
       const repo = verified ?? githubSourceMetadata(await get('', signal));
       if (repo.repositoryId !== repositoryId) throw new SourceFailure('STALE', 'Repository binding changed');
+      if (!verified) observed?.(repo.observation);
+      if (repo.source === false) throw new SourceFailure('STALE', 'Invalid source ref');
       if (!repo.source) throw new ApiFailure('PROVIDER_ERROR');
       const { ref, path } = repo.source;
-      if (!verified) observedRef?.(ref);
       signal.throwIfAborted();
       const target = payload(Type.Object({ ref: Type.String(), object: Type.Object({ type: Type.Literal('commit'), sha }) }),
         await get(path, signal));

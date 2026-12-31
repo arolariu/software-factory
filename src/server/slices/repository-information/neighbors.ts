@@ -1,17 +1,15 @@
 import type { IndexedFile } from './shards.js';
-import type { Corpus, EvidenceCandidate } from './types.js';
+import type { Corpus, EvidenceCandidate, RetrievalPolicy } from './types.js';
 
 type Entry = Corpus['entries'][number];
-const maxSeeds = 8;
-const maxTargets = 8;
 
 export function linkIndex(files: readonly IndexedFile[], entries: readonly Entry[]) {
   const records = new Map(entries.map(entry => [entry.record.id, entry]));
   const outgoing = new Map<Entry, Map<string, Entry>>();
   for (const { file, edges } of files) {
     for (const edge of edges) {
-      // Only explicit fragments join two records. File links, imports,
-      // calls and containment have at least one file endpoint in v3.
+      // Only explicit fragments join two records. File links, imports
+      // and containment have at least one file endpoint.
       if (edge.kind !== 'link' || edge.state !== 'resolved' || !edge.target) continue;
       const source = records.get(edge.source);
       const target = records.get(edge.target);
@@ -60,24 +58,23 @@ function origins(seeds: readonly EvidenceCandidate[]) {
 }
 
 export function neighbors(corpus: Corpus, seeds: readonly EvidenceCandidate[], blocked: ReadonlySet<string>,
-  signal: AbortSignal): readonly EvidenceCandidate[] {
+  signal: AbortSignal, policy: RetrievalPolicy): readonly EvidenceCandidate[] {
   signal.throwIfAborted();
   const selected = new Set<string>();
   const results: EvidenceCandidate[] = [];
   for (const { id } of origins(seeds)) {
     const source = corpus.lookup(id);
     if (!source || blocked.has(source.exclusionKey) || selected.has(source.duplicateKey)) continue;
-    const targets = corpus.targets(source);
-    if (!targets.length) continue;
-    selected.add(source.duplicateKey);
     let count = 0;
-    for (const target of targets) {
+    for (const target of corpus.targets(source)) {
       signal.throwIfAborted();
       if (blocked.has(target.exclusionKey)) continue;
       results.push(candidate(corpus, target, [{ channel: 'graph', rank: results.length + 1, score: 1, originId: id }]));
-      if (++count === maxTargets) break;
+      if (results.length === policy.perChannel) return results;
+      if (++count === policy.graphFanOut) break;
     }
-    if (selected.size === maxSeeds) break;
+    if (count) selected.add(source.duplicateKey);
+    if (selected.size === policy.graphSeeds) break;
   }
   return results;
 }
