@@ -100,15 +100,16 @@ it('reviews missing and reused files, cancels a transfer and retries with fresh 
   expect(calls.filter(item => item.url.endsWith('/packs'))).toHaveLength(3);
 });
 
-it('removes only present files after an explicit shared-impact review and refreshes partial removal on conflict', async () => {
+it.each(['conflict', 'interruption'])('reviews shared files again after a partial removal due to %s', async cause => {
   const removal = { ...review, action: 'remove', packId: 'typescript',
     plan: { ...plan, packs: [{ id: 'typescript', label: 'TypeScript', version: 1 }],
       files: plan.files.map((item, i) => ({ ...item, packIds: ['typescript'], name: i ? 'rules.json' : 'missing.wasm' })) } };
   let attempted = false;
   const calls = await show(url => {
-    if (url.endsWith('/plan')) return Response.json(removal);
+    if (url.endsWith('/plan')) return Response.json(attempted ? { ...removal, digest: 'b'.repeat(64) } : removal);
     if (url.endsWith('/operations') && !attempted) {
       attempted = true;
+      if (cause === 'interruption') return Response.json({ reason: 'CANCELLED' });
       return Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 409 });
     }
     if (attempted && url.endsWith('/packs')) return Response.json({ ...storage, packs: [{ ...storage.packs[0], state: 'partial' }] });
@@ -125,10 +126,16 @@ it('removes only present files after an explicit shared-impact review and refres
   await remove.click();
   await button('Remove installed files').click();
   await expect.element(page.getByText(/Partial/)).toBeVisible();
+  if (cause === 'interruption') {
+    await expect.element(page.getByRole('status')).toMatchTextContent(/Removal interrupted.*deleted.*storage.*review/i);
+    expect(root.textContent).not.toContain('Download cancelled');
+  }
+  expect(button('Remove installed files').query()).toBeNull();
   await button('Retry pack review').click();
+  expect(calls.filter(item => item.url.endsWith('/operations'))).toHaveLength(1);
   await button('Remove installed files').click();
   await expect.element(page.getByText(/Removal complete/)).toBeVisible();
-  expect(calls.filter(item => item.url.endsWith('/operations'))).toHaveLength(2);
+  expect(calls.filter(item => item.url.endsWith('/operations')).map(item => item.body['digest'])).toEqual([review.digest, 'b'.repeat(64)]);
 });
 
 it.each(['expired', 'changed', 'problem', 'interrupted'])('requires a fresh plan after a %s review', async scenario => {

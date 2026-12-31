@@ -132,8 +132,12 @@
     try {
       const result = await startPack({ version: current.version, requestId, digest: current.digest }, signal);
       if (signal.aborted) return;
-      if ('reason' in result) failed(result.reason === 'CANCELLED' ? 'Download cancelled. Verified files are kept.' : packProblems[result.reason]);
-      else if (result.requestId !== requestId || result.state !== 'confirmed') failed(packProblems.PACK_REVIEW_CHANGED);
+      if ('reason' in result) {
+        const interrupted = removing
+          ? 'Removal interrupted. Some files may already be deleted. Check the refreshed storage and review removal again.'
+          : 'Download cancelled. Verified files are kept.';
+        failed(result.reason === 'CANCELLED' ? interrupted : packProblems[result.reason]);
+      } else if (result.requestId !== requestId || result.state !== 'confirmed') failed(packProblems.PACK_REVIEW_CHANGED);
       else message = removing ? 'Removal complete.' : 'Download complete.';
     } catch {
       if (!signal.aborted) failed('Operation unconfirmed. Check access and review the refreshed storage before retrying.');
