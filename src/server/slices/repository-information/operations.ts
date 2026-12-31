@@ -323,7 +323,7 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
   return result.kind === 'unchanged' ? { verifiedDigest: treeDigest(previous) } : { tree: result.tree, previous };
 }
 
-function retryBuffer(reader: Reader) {
+function retryBuffer(reader: Reader, reviews: ReturnType<typeof discoveryCache>) {
   type Staged = Extract<Awaited<ReturnType<typeof stage>>, { tree: SnapshotTree }>;
   let item: { id: string; key: string; value: Staged; timer: NodeJS.Timeout } | undefined;
   const failures = new Map<string, FailureNotice>();
@@ -343,7 +343,10 @@ function retryBuffer(reader: Reader) {
       return {
         observed: watch.observed,
         rejected(error: unknown) {
-          if (failure(error) === 'ACCESS_DENIED') clear(id);
+          if (failure(error) === 'ACCESS_DENIED') {
+            clear(id);
+            if (error instanceof ProviderFailure || error instanceof BeforeDispatchFailure) reviews.retire(owner, id);
+          }
           if (!(error instanceof WriteDenied)) watch.rejected(error);
         },
       };
@@ -540,8 +543,8 @@ async function describe(deps: InformationDeps, store: Store, ctx: Context, job?:
 }
 
 export function observationState(store: Store, reader: Reader) {
-  const retry = retryBuffer(reader);
   const reviews = discoveryCache(ctx => scopeOf(store, ctx));
+  const retry = retryBuffer(reader, reviews);
   return { store, retry, reviews, watch: retry.watch, clear: retry.clear };
 }
 

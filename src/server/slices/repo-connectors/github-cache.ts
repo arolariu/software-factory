@@ -151,7 +151,7 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
       try {
         const token = await authorize(owner, id);
         const url = guard(owner, id, entry);
-        await openCache(root, entry.dir);
+        await openCache(root, entry.dir, entry.status.state === 'failed');
         await checkSpace(root, entry.dir);
         const { information, hit } = await refresh(entry, url, token);
         await checkSpace(root, entry.dir);

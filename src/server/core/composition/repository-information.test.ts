@@ -612,7 +612,20 @@ it.each([
   expect(costs().pushes).toBe(changed ? 0 : 1);
 });
 
-it('requires a new review after observing a replacement GitHub repository even if the original returns', async () => {
+it('revokes the cache and reports a denied repository probe but preserves access on rate limiting', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# First']]));
+  const { module, owner, id, review } = pair.github;
+  await review('probe');
+  const repo = '/repos/fixture/catalog';
+  pair.respondOnce(repo, async () => Response.json({}, { status: 403, headers: { 'x-ratelimit-remaining': '0' } }));
+  await expect(module.status(owner, id)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+  expect(pair.cacheStatus().state).toBe('ready');
+  pair.respondOnce(repo, async () => Response.json({}, { status: 403 }));
+  await expect(module.status(owner, id)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  expect(() => pair.cacheStatus()).toThrow('ACCESS_DENIED');
+});
+
+it('requires renewed access after observing a replacement GitHub repository even if the original returns', async () => {
   const pair = await pairedRepositories(new Map([['README.md', '# First']]));
   const { module, owner, id, review, costs } = pair.github;
   const command = await review('replacement');
@@ -620,7 +633,8 @@ it('requires a new review after observing a replacement GitHub repository even i
   if ('reason' in plan) throw new Error(plan.reason);
   pair.respondOnce('/repos/fixture/catalog', async () => Response.json({ id: 92, permissions: { push: true } }));
   await expect(module.status(owner, id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
-  await expect(module.start(owner, id, { ...command, planDigest: plan.digest })).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(() => pair.cacheStatus()).toThrow('ACCESS_DENIED');
+  await expect(module.start(owner, id, { ...command, planDigest: plan.digest })).rejects.toThrow('ACCESS_DENIED');
   expect(costs().pushes).toBe(0);
 });
 
