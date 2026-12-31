@@ -115,7 +115,7 @@
   $effect(() => { address = shell.url; });
   $effect(() => {
     const request = transfer;
-    if (request) return shell.guardLeave?.(() => request.message, undefined, mayLeave);
+    return request && shell.guardLeave?.(() => request.message, undefined, mayLeave);
   });
   onMount(() => {
     // Kit handles native hash links and their shallow history without beforeNavigate.
@@ -127,8 +127,8 @@
   function fragmentLink(target: EventTarget | null) {
     const link = target instanceof Element && target.closest('a[href]');
     if (!(link instanceof HTMLAnchorElement) || (link.target && link.target !== '_self') || link.hasAttribute('download')) return;
-    if (link.origin === address.origin && link.pathname === address.pathname && link.search === address.search &&
-      link.href.includes('#')) return link;
+    return link.origin === address.origin && link.pathname === address.pathname && link.search === address.search &&
+      link.href.includes('#') ? link : undefined;
   }
 
   function followFragment(event: MouseEvent) {
