@@ -60,10 +60,12 @@
   const defaults = $derived(address.hash === '#defaults');
   const connecting = $derived(address.hash === '#connect' || connections?.length === 0);
   let accessAtRead = shell.accessVersion;
+  let connectionsRead = false;
   const lifetime = bindRouteRead('factory:repositories', () => {
     accessAtRead = untrack(() => shell.accessVersion);
     return read;
   }, (outcome) => {
+    connectionsRead = outcome.ok && !!outcome.value.owner && !!outcome.value.connections;
     if (!outcome.ok) { unavailable = ['repositories']; return; }
     apply(outcome.value);
   });
@@ -239,9 +241,10 @@
   async function localConnected(id: string) {
     disconnectReview = undefined;
     const adding = connecting;
+    connectionsRead = false;
     await refresh();
     if (lifetime.signal.aborted) return;
-    if (!owner || !connections) throw new Error('Repository connections unavailable');
+    if (!connectionsRead || !connections) throw new Error('Repository connections unavailable');
     if (adding && connections.some(item => item.id === id)) {
       repo = '';
       choose(id, 'connection');
