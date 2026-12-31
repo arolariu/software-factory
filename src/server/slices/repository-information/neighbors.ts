@@ -14,6 +14,8 @@ export function linkIndex(files: readonly IndexedFile[], entries: readonly Entry
       const source = records.get(edge.source);
       const target = records.get(edge.target);
       if (source?.file !== file || !target || source.duplicateKey === target.duplicateKey) continue;
+      // A split link cannot be attributed to its first passage alone.
+      if (edge.start < source.record.start || edge.end > source.record.end) continue;
       const targets = outgoing.get(source) ?? new Map<string, Entry>();
       const previous = targets.get(target.duplicateKey);
       if (!previous || target.record.id < previous.record.id) targets.set(target.duplicateKey, target);
@@ -57,7 +59,7 @@ function origins(seeds: readonly EvidenceCandidate[]) {
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
-export function neighbors(corpus: Corpus, seeds: readonly EvidenceCandidate[], blocked: ReadonlySet<string>,
+export function neighbors(corpus: Corpus, seeds: readonly EvidenceCandidate[], blocked: Pick<ReadonlySet<number>, 'has'>,
   signal: AbortSignal, policy: RetrievalPolicy): readonly EvidenceCandidate[] {
   signal.throwIfAborted();
   const selected = new Set<string>();

@@ -9,6 +9,7 @@ import type { IndexedFile } from './shards.js';
 import type { Corpus, EmbeddingLease, EvidenceCandidate, EvidenceQuery, EvidenceRecord, RetrievalPolicy } from './types.js';
 
 export const maxCorpusBytes = 80 * 1024 ** 2;
+export const maxReaders = 16;
 export const defaultRetrievalPolicy: RetrievalPolicy = Object.freeze({
   exact: true, lexical: true, semantic: true, graph: true, perChannel: 64, graphSeeds: 8, graphFanOut: 8,
 });
@@ -162,6 +163,7 @@ function equivalence(file: IndexedFile['file'], record: EvidenceRecord) {
 
 export function prepareCorpus(files: readonly IndexedFile[], dimensions: number): Corpus {
   const entries: Entry[] = [];
+  const groups = new Map<string, number>();
   const vectors: Float32Array[] = [];
   // Only these projections survive hydration, not the tree or base64 vectors.
   let bytes = 1024;
@@ -175,9 +177,12 @@ export function prepareCorpus(files: readonly IndexedFile[], dimensions: number)
       Object.freeze(record);
       const { data } = encoded[i]!;
       const duplicateKey = equivalence(file, record);
+      const exclusionKey = groups.get(duplicateKey) ?? groups.size;
+      groups.set(duplicateKey, exclusionKey);
       const vector = decode(data, dimensions);
-      bytes += vector.byteLength + textBytes(duplicateKey) + recordBytes(record) + 16; // shared key, two slots
-      entries.push(Object.freeze({ file, record, duplicateKey, exclusionKey: duplicateKey }));
+      // Reserve one exclusion byte per record for every possible simultaneous reader.
+      bytes += vector.byteLength + textBytes(duplicateKey) + recordBytes(record) + 16 + maxReaders;
+      entries.push(Object.freeze({ file, record, duplicateKey, exclusionKey }));
       vectors.push(vector);
     }
   }
@@ -225,18 +230,18 @@ export function checkedExclusions(ids: readonly string[] = []) {
   return checked;
 }
 
-export async function exclusions(corpus: Corpus, ids: readonly string[] | undefined, signal: AbortSignal): Promise<ReadonlySet<string>> {
+export async function exclusions(corpus: Corpus, ids: readonly string[] | undefined, signal: AbortSignal) {
   signal.throwIfAborted();
   const checked = checkedExclusions(ids);
-  const blocked = new Set<string>();
-  if (!checked.length) return blocked;
+  if (!checked.length) return new Set<number>();
+  const blocked = new Uint8Array(corpus.entries.length);
   const excluded = new Set(checked);
   for (let i = 0; i < corpus.entries.length; i++) {
     if (i && i % batchSize === 0) await checkpoint(signal);
     const { record, exclusionKey } = corpus.entries[i]!;
-    if (excluded.has(record.id) || excluded.has(record.sourceId)) blocked.add(exclusionKey);
+    if (excluded.has(record.id) || excluded.has(record.sourceId)) blocked[exclusionKey] = 1;
   }
-  return blocked;
+  return { has: (key: number) => blocked[key] === 1 };
 }
 
 function names(text: string) {
@@ -318,7 +323,7 @@ function channel(channelSize: number) {
 interface ChannelInput {
   corpus: Corpus;
   facts: Awaited<ReturnType<typeof queryFacts>>;
-  blocked: ReadonlySet<string>;
+  blocked: Pick<ReadonlySet<number>, 'has'>;
   signal: AbortSignal;
   limit: number;
 }
