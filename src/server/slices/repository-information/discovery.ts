@@ -19,9 +19,12 @@ interface Binding {
   writable?: boolean | undefined;
   session?: string | undefined;
   recipe?: string;
+  settingsDigest?: string;
+  formats?: readonly string[] | null;
 }
 
-type Observation = Pick<Binding, 'generation' | 'host' | 'author' | 'writable' | 'recipe'> & Partial<Pick<Binding, 'key' | 'pin' | 'head'>>;
+type Observation = Pick<Binding, 'generation' | 'host' | 'author' | 'writable' | 'recipe' | 'settingsDigest'> &
+  Partial<Pick<Binding, 'key' | 'pin' | 'head'>>;
 
 interface Review {
   ownerId: string;
@@ -39,9 +42,10 @@ interface Review {
   approval?: { selection: string; digest: string; view: PackPlanDto };
 }
 
-function identity({ host, generation, author, writable, key, pin, head, recipe, ref = pin?.ref }: Partial<Observation> & SourceObservation) {
+function identity({ host, generation, author, writable, key, pin, head, recipe, settingsDigest,
+  ref = pin?.ref }: Partial<Observation> & SourceObservation) {
   const access = generation === undefined ? undefined : sha256Hex(canonicalJson([host ?? 'local', generation, author ?? '', policyVersion]));
-  return { access, writable, ref: ref && sha256Hex(ref), source: pin && sha256Hex(canonicalJson([key, pin])), head, recipe };
+  return { access, writable, ref: ref && sha256Hex(ref), source: pin && sha256Hex(canonicalJson([key, pin])), head, recipe, settingsDigest };
 }
 
 export function bindingDigest(ctx: Binding) {
@@ -52,6 +56,7 @@ function matches({ binding }: Review, observed: Review['binding']) {
   // An unread ref is unknown, not the same as an observed missing branch.
   return (observed.access === undefined || binding.access === observed.access) &&
     (observed.recipe === undefined || binding.recipe === observed.recipe) &&
+    (observed.settingsDigest === undefined || binding.settingsDigest === observed.settingsDigest) &&
     (observed.writable === undefined || binding.writable === observed.writable) &&
     (observed.ref === undefined || binding.ref === observed.ref) &&
     (observed.source === undefined || binding.source === observed.source) &&
@@ -80,7 +85,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
   async function create(ctx: Binding & { reader: SourceReader }, signal: AbortSignal) {
     const binding = identity(ctx);
     const { digest: scopeDigest, groups } = readScope(ctx);
-    const inventory = await collectInventory(ctx.reader, ctx.pin, signal);
+    const inventory = await collectInventory(ctx.reader, ctx.pin, signal, undefined, ctx.formats);
     signal.throwIfAborted();
     if (scopeDigest !== readScope(ctx).digest) throw new ApiFailure('ACTION_UNAVAILABLE');
     const approved = new Set(groups);
@@ -104,6 +109,9 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
 
   return {
     clear: () => reviews.clear(),
+    invalidate(id: string) {
+      for (const review of reviews.values()) if (review.connectionId === id) reviews.delete(review.fingerprint);
+    },
     localFiles(owner: Requester, id: string, session: string | undefined, { discovery, selected }: InformationSelectionDto) {
       const review = reviews.get(discovery);
       if (!review || review.ownerId !== owner.id || review.connectionId !== id || review.session !== sha256Hex(session ?? '') ||
@@ -132,7 +140,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
     async discover(ctx: Binding & { reader: SourceReader; requiresModel?: boolean },
       signal: AbortSignal, page?: InformationPageDto): Promise<InformationDiscoveryDto> {
       const review = page ? current(ctx, page.fingerprint) : await create(ctx, signal);
-      const { groups, skipped, oversized } = review.inventory;
+      const { groups, skipped, oversized, detected } = review.inventory;
       const offset = page?.offset ?? 0;
       if (page && (!Number.isInteger(offset) || offset < 0 || offset % 100 || offset >= groups.length || offset > review.shown)) {
         throw new ApiFailure('ACTION_UNAVAILABLE');
@@ -141,7 +149,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
       review.shown = Math.max(end, review.shown);
       const { generation, head, pin: { ref, commit } } = ctx;
       return {
-        generation, head, source: { ref, commit }, fingerprint: review.fingerprint, skipped,
+        generation, head, source: { ref, commit }, fingerprint: review.fingerprint, skipped, detected,
         ...(oversized.count > 0 && { oversized: { ...oversized } }),
         nextOffset: end < groups.length ? end : null, groups: groups.slice(offset, end).map(group => {
           const pack = review.inventory.catalog.find(pack => pack.id === group.format)!;

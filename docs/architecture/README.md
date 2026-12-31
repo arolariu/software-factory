@@ -365,6 +365,26 @@ before the first layout and route reads. Navigation events use route templates, 
 
 ### Repository information
 
+Owner-only `GET /api/repository-information/defaults` and
+`GET /api/connections/:id/repository-information/configuration` expose the
+[versioned settings](../../src/shared/slices/repository-information/configuration.ts)
+and release bounds. Preview a factory replacement with `POST /api/repository-information/defaults/preview`.
+It checks every effective policy and lists affected connection IDs and rebuilds.
+`PUT` requires the preview digest and expected revision; the connection `PUT` instead
+replaces a sparse override with the binding token and both expected revisions. Both
+require CSRF and a request ID. Reload after a conflict. Repeating the same confirmed
+request returns current settings without applying it again.
+
+Automatic detection counts eligible files by format before applying the optional
+format filter. Only enabled groups get review positions. Settings never lower the
+source, passage, tokenizer or safety limits. A direct channel is mandatory, its
+weight must be positive exactly when enabled, and corroboration cannot exceed the
+threshold. The existing retrieval and ranking validators enforce the release bounds
+and model floors. Only Granite 97M Multilingual R2 passed the end-to-end gate;
+the three other recipes remain visible as held, not owner-selectable alternatives.
+Changes retire affected reviews and staged work. See the separate
+[processing and query revisions](data-model.md#repository-information-branch).
+
 The [repository information slice](../../src/server/slices/repository-information/module.ts)
 owns [manual publication](../operations.md#index-a-repository), status and recovery.
 Its owner-only discovery route groups eligible committed entries by exact

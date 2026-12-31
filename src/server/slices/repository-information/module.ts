@@ -1,3 +1,4 @@
+import { configurationService } from './configuration.js';
 import { createEmbeddingRuntime } from './embeddings.js';
 import { defaultRecipe, selectedRecipe } from './model-catalog.js';
 import { operations } from './operations.js';
@@ -23,11 +24,13 @@ export function localEmbedding(packs: InformationDeps['packs'], select?: (id: st
     } };
   }
   return { ...bind(defaultRecipe), close: runtime.close,
-    forConnection: id => bind(select ? selectedRecipe(select(id)) : defaultRecipe) };
+    forConnection: (id, model = defaultRecipe.id) => bind(selectedRecipe(select ? select(id) : model)) };
 }
 
 export function createRepositoryInformationModule(deps: InformationDeps) {
   const store = informationStore(deps.db);
   const reader = evidenceReader(deps, store);
-  return { ...operations(deps, store, reader), candidates: reader.candidates, search: reader.search, resolve: reader.resolve };
+  const { settingsChanged, ...indexing } = operations(deps, store, reader);
+  const settings = configurationService(deps, store.configuration, settingsChanged);
+  return { ...indexing, ...settings, candidates: reader.candidates, search: reader.search, resolve: reader.resolve };
 }

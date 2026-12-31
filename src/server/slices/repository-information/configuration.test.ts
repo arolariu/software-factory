@@ -1,0 +1,170 @@
+import { expect, it, onTestFinished, vi } from 'vitest';
+import type { InformationOverrideDto, InformationSettingsDto } from '../../../shared/slices/repository-information/configuration.js';
+import { evaluationFixture } from './evaluation.test-helper.js';
+import { createRepositoryInformationModule } from './module.js';
+import * as ranking from './ranking.js';
+
+const signal = new AbortController().signal;
+
+async function fixture() {
+  const base = await evaluationFixture();
+  const { deps, service, connectionId: a, owner, state } = base;
+  const b = 'second';
+  deps.db.exec(`INSERT INTO repositories VALUES ('two','github','github.com','fixture','42','fixture','fixture');
+    INSERT INTO repo_connections(id,repo_id,user_id,identity_id,connected_at) VALUES ('second','two','owner','actor',1)`);
+  deps.bindings = () => [{ id: a, generation: state.generation, host: 'local', repositoryId: '42' },
+    { id: b, generation: 1, host: 'github.com', repositoryId: '42' }];
+  onTestFinished(service.stop);
+  let request = 0;
+  const read = (id = a) => service.configuration(owner, id);
+  function save(override: InformationOverrideDto, id = a) {
+    const { binding, revision, defaultsRevision } = read(id);
+    return service.saveConfiguration(owner, id, { version: 1, requestId: `override-${++request}`,
+      expectedRevision: revision, defaultsRevision, binding, override });
+  }
+  function propose(settings: InformationSettingsDto) {
+    const proposal = { version: 1 as const, expectedRevision: service.defaults().revision, settings };
+    const preview = service.previewDefaults(owner, proposal);
+    return { ...preview, save: () => service.saveDefaults(owner, { ...proposal,
+      requestId: `defaults-${++request}`, previewDigest: preview.digest }) };
+  }
+  return { ...base, a, b, read, save, propose };
+}
+
+it('inherits individual weights and fields across restarts without changing another repository', async () => {
+  const { a, b, owner, deps, read, save, propose } = await fixture();
+  const original = read(b);
+  const override = { retrieval: { graphSeeds: 2 }, ranking: { weights: { lexical: 4 }, limit: 1 } };
+  const custom = save(override);
+  expect(read(b)).toEqual(original);
+  expect(custom.effective).toMatchObject({ retrieval: { graph: true, graphSeeds: 2 }, ranking: {
+    weights: { exact: 1, lexical: 4, semantic: 1 }, limit: 1 } });
+  const { effective } = original;
+  const proposal = propose({ ...effective, ranking: { ...effective.ranking, limit: 6 } });
+  expect(proposal.affected).toEqual([{ connectionId: b, rebuild: false }]);
+  save({ ...override, formats: ['markdown'] });
+  expect(() => proposal.save()).toThrow('ACTION_UNAVAILABLE');
+  const next = propose({ ...effective, ranking: { ...effective.ranking, limit: 6,
+    weights: { exact: 3, lexical: 2, semantic: 1 } } });
+  expect(next.affected).toHaveLength(2);
+  next.save();
+  const restarted = createRepositoryInformationModule(deps);
+  onTestFinished(restarted.stop);
+  expect(restarted.configuration(owner, a).effective).toMatchObject({ formats: ['markdown'],
+    ranking: { limit: 1, weights: { exact: 3, lexical: 4, semantic: 1 } } });
+  expect(save({ ranking: { weights: { lexical: 4 } } }).effective).toMatchObject({
+    formats: null, retrieval: { graphSeeds: 8 }, ranking: { limit: 6, weights: { exact: 3, lexical: 4 } } });
+  expect(save({}).effective).toEqual(read(b).effective);
+  save({ ranking: { limit: 2 } });
+  deps.db.prepare('UPDATE repo_connections SET generation=generation+1 WHERE id=?').run(a);
+  expect(read().override).toEqual({});
+});
+
+it('refuses incompatible inherited channel weights and never silently substitutes a held recipe', async () => {
+  const { save, read, propose } = await fixture();
+  const { effective } = read();
+  save({ ranking: { weights: { semantic: 2 } } });
+  const settings = { ...effective, retrieval: { ...effective.retrieval, semantic: false },
+    ranking: { ...effective.ranking, weights: { ...effective.ranking.weights, semantic: 0 } } };
+  expect(() => propose(settings)).toThrow('INVALID_REQUEST');
+  expect(() => propose({ ...effective, model: 'bekko8' })).toThrow('INVALID_REQUEST');
+  expect(() => save({ retrieval: { graph: false, lexical: false, exact: false, semantic: false } })).toThrow('INVALID_REQUEST');
+  expect(() => save({ ranking: { corroboration: 0.9 } })).toThrow('INVALID_REQUEST');
+  expect(read().effective.retrieval.semantic).toBe(true);
+});
+
+it('does not revive evidence or reviews on processing A-B-A, even after restart', async () => {
+  const { a, b, owner, service, deps, index, save, state } = await fixture();
+  expect((await index()).state).toBe('current');
+  const first = await service.discover(owner, a, signal);
+  const other = await service.discover(owner, b, signal);
+  const prior = await service.candidates(owner, a, { text: 'cancel' }, signal);
+  expect(prior.snapshot).toBeTruthy();
+  save({ formats: ['markdown'] });
+  expect((await service.status(owner, a)).state).toBe('stale');
+  expect((await service.discover(owner, a, signal)).groups.map(item => item.format)).toEqual(['markdown', 'markdown']);
+  expect((await service.discover(owner, b, signal, { fingerprint: other.fingerprint, offset: 0 })).fingerprint).toBe(other.fingerprint);
+  save({});
+  await expect(service.plan(owner, a, { discovery: first.fingerprint, selected: [0], action: 'reindex' }))
+    .rejects.toThrow('ACTION_UNAVAILABLE');
+  expect((await service.candidates(owner, a, { text: 'cancel' }, signal)).snapshot).toBeNull();
+  const restarted = createRepositoryInformationModule(deps);
+  onTestFinished(restarted.stop);
+  expect((await restarted.status(owner, a)).state).toBe('stale');
+  expect(state.writes).toBe(1);
+  expect((await index()).state).toBe('current');
+  await expect(service.resolve(owner, a, { id: prior.candidates[0]!.id, snapshot: prior.snapshot! }, signal))
+    .rejects.toMatchObject({ code: 'UNVERIFIED' });
+});
+
+it('applies query-only edits without reading source, reopening the encoder or refreshing the index', async () => {
+  const { a, service, owner, index, save, deps, state } = await fixture();
+  await index();
+  const prior = await service.candidates(owner, a, { text: 'cancel' }, signal);
+  const review = await service.discover(owner, a, signal);
+  const { reader } = await deps.access(owner, a);
+  const read = vi.spyOn(reader, 'read');
+  const open = vi.spyOn(deps.embedding, 'open');
+  const before = { ...state };
+  save({ retrieval: { semantic: false }, ranking: { weights: { semantic: 0 }, limit: 1 } });
+  expect(state).toEqual(before);
+  await expect(service.plan(owner, a, { action: 'reindex', discovery: review.fingerprint, selected: [0] }))
+    .rejects.toThrow('ACTION_UNAVAILABLE');
+  await expect(service.resolve(owner, a, { snapshot: prior.snapshot!, id: prior.candidates[0]!.id }, signal))
+    .rejects.toMatchObject({ code: 'UNVERIFIED' });
+  const result = await service.search(owner, a, { text: 'ReconcileWriter' }, signal);
+  expect(result.hits).toHaveLength(1);
+  expect((await service.candidates(owner, a, { text: 'cancel' }, signal)).snapshot).toBeTruthy();
+  expect(open).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+  expect(state.reads).toBe(before.reads);
+  expect((await service.status(owner, a)).state).toBe('current');
+  expect(state.writes).toBe(1);
+});
+
+it('uses the saved ranking policy for repositories connected after a defaults change', async () => {
+  const { a, owner, service, deps, index, read, propose } = await fixture();
+  const { effective } = read();
+  const bindings = deps.bindings!;
+  deps.bindings = () => [];
+  propose({ ...effective, ranking: { ...effective.ranking, constant: 37, limit: 2 } }).save();
+  deps.bindings = bindings;
+  await index();
+  const rank = vi.spyOn(ranking, 'rank');
+  expect((await service.search(owner, a, { text: 'ReconcileWriter' }, signal)).hits).toHaveLength(1);
+  expect(rank.mock.calls[0]![2]).toMatchObject({ constant: 37, limit: 2 });
+});
+
+it('never reads disabled formats or treats enabling one as source approval', async () => {
+  const { a, owner, service, index, save, deps } = await fixture();
+  const { reader } = await deps.access(owner, a);
+  const read = vi.spyOn(reader, 'read');
+  save({ formats: ['typescript'] });
+  const review = await service.discover(owner, a, signal);
+  expect(review.groups).toMatchObject([{ format: 'typescript', approved: false }]);
+  expect(review.detected).toEqual([{ format: 'markdown', files: 3 }, { format: 'typescript', files: 1 }]);
+  expect((await index()).counts).toMatchObject({ files: 1, sections: 0 });
+  expect(read.mock.calls.map(([, file]) => file.path)).toEqual(['Writer.ts']);
+  save({});
+  const page = await service.discover(owner, a, signal);
+  expect(page.groups.filter(item => item.approved).map(item => item.format)).toEqual(['typescript']);
+});
+
+it('rejects dispatch if effective defaults change and are restored while publishing', async () => {
+  const { a, deps, owner, state, read, propose } = await fixture();
+  const indexing = createRepositoryInformationModule(deps);
+  onTestFinished(indexing.stop);
+  const page = await indexing.discover(owner, a, signal);
+  const { git } = await deps.access(owner, a);
+  const write = git.write.bind(git);
+  vi.spyOn(git, 'write').mockImplementationOnce((...args) => {
+    const original = read().effective;
+    propose({ ...original, formats: ['markdown'] }).save();
+    propose(original).save();
+    return write(...args);
+  });
+  const result = await indexing.start(owner, a, { action: 'index', discovery: page.fingerprint,
+    generation: state.generation, expectedHead: null, expectedSource: page.source, selected: [0], requestId: 'dispatch' });
+  expect(result.reason).toBe('PACK_REVIEW_CHANGED');
+  expect(state.writes).toBe(0);
+});

@@ -7,6 +7,7 @@ import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { BeforeDispatchFailure, ProviderFailure } from '../artifacts/module.js';
 import { inspectTree, rebuildImported } from './adoption.js';
+import { configured } from './configuration.js';
 import { bindingDigest, discoveryCache } from './discovery.js';
 import { IndexLimit, selectionDigest, selectInventory } from './inventory.js';
 import { policyVersion } from './policy.js';
@@ -52,13 +53,27 @@ function advance(job: Job, phase: Progress['phase']) {
   job.phase = phase;
 }
 
-export function selectionFor(deps: InformationDeps, id: string) {
-  const embedding = deps.embedding.forConnection?.(id) ?? deps.embedding;
-  return { embedding, requiresModel: !!embedding.pack, recipe: sha256Hex(canonicalJson(embedding.descriptor)) };
+export function selectionFor(deps: InformationDeps, store: Store, { id, generation, key }: {
+  id: string; generation: number; key: string;
+}) {
+  const { settings, processingRevision, queryRevision } = configured(store.configuration, { id, generation, key });
+  const embedding = deps.embedding.forConnection?.(id, settings.model) ?? deps.embedding;
+  const settingsDigest = sha256Hex(canonicalJson([processingRevision, queryRevision, settings]));
+  return { embedding, requiresModel: !!embedding.pack, recipe: sha256Hex(canonicalJson(embedding.descriptor)),
+    settings, formats: settings.formats, processingRevision, queryRevision, settingsDigest };
+}
+
+function currentSettings(deps: InformationDeps, store: Store, ctx: Context) {
+  const current = selectionFor(deps, store, ctx);
+  return current.recipe === ctx.recipe && current.settingsDigest === ctx.settingsDigest;
+}
+
+function requireSettings(deps: InformationDeps, store: Store, ctx: Context) {
+  if (!currentSettings(deps, store, ctx)) throw new Error('PACK_REVIEW_CHANGED');
 }
 
 export async function observe(deps: InformationDeps, observer: Pick<Reader, 'watch'> & {
-  reviews: ReturnType<typeof discoveryCache>; clear(id: string): void;
+  reviews: ReturnType<typeof discoveryCache>; clear(id: string): void; store: Store;
 }, owner: Requester, id: string, signal = AbortSignal.timeout(30_000), session?: string) {
   signal.throwIfAborted();
   const watch = observer.watch(owner, id);
@@ -88,7 +103,8 @@ export async function observe(deps: InformationDeps, observer: Pick<Reader, 'wat
     const source = { ref: pin.ref, commit: pin.commit };
     const binding = { ...authority, ...revision, head };
     const ctx = { ...access, git, pin, head, key, source, binding, id, owner, reviews, packs: deps.packs,
-      session: deps.sessionOwner && session, ...selectionFor(deps, id), rejected: watch.rejected };
+      session: deps.sessionOwner && session, ...selectionFor(deps, observer.store, { id, key, generation: access.generation }),
+      rejected: watch.rejected };
     reviews.retire(owner, id, { fresh: ctx });
     signal.throwIfAborted();
     return ctx;
@@ -129,7 +145,9 @@ export function failure(error: unknown): InformationStatusDto['reason'] {
 }
 
 function operationFailure(job: Job, error: unknown) {
-  const reason = job.sent ? 'UNVERIFIED' : job.controller.signal.aborted ? 'CANCELLED' : failure(error);
+  const signal = job.controller.signal;
+  const reason = job.sent ? 'UNVERIFIED' : signal.aborted && signal.reason?.message !== 'PACK_REVIEW_CHANGED' ?
+    'CANCELLED' : failure(signal.aborted ? signal.reason : error);
   const limit = reason === 'LIMIT_EXCEEDED' && error instanceof IndexLimit ? error.limit : undefined;
   logEvent('warn', 'INFORMATION_OPERATION_FAILED', { 'reason.code': reason, 'index.phase': job.phase,
     'limit.resource': limit?.resource, 'limit.actual': limit?.actual, 'limit.maximum': limit?.maximum }, error);
@@ -169,7 +187,8 @@ function denied(ctx: Context): InformationStatusDto {
 }
 
 function operationChange(ctx: Context, fresh: Context): InformationStatusDto['reason'] {
-  return contextChange(ctx.binding, fresh.binding) ?? (ctx.recipe !== fresh.recipe ? 'PACK_REVIEW_CHANGED' : null);
+  return contextChange(ctx.binding, fresh.binding) ??
+    (ctx.recipe !== fresh.recipe || ctx.settingsDigest !== fresh.settingsDigest ? 'PACK_REVIEW_CHANGED' : null);
 }
 
 // A verified parent permits a guarded rebuild, not necessarily admission of its contents.
@@ -197,7 +216,7 @@ export function inspectSnapshot(store: Store, ctx: Context, tree: SnapshotTree, 
   if (receipt && (receipt.scopeDigest || receipt.digest) && receipt.digest !== treeDigest(tree)) throw new Error('FOREIGN_BRANCH');
   let admitted = false;
   const supported = prior ?? structure;
-  if (supported && receipt?.scopeDigest) {
+  if (supported && receipt?.scopeDigest && receipt.processingRevision === ctx.processingRevision) {
     const scope = scopeOf(store, ctx);
     admitted = receipt.scopeDigest === scope.digest && supported.manifest.selectionDigest === selectionDigest(scope.groups);
   }
@@ -217,7 +236,8 @@ function requireMatch(ctx: Context, command: InformationCommandDto) {
 function requireAction(store: Store, ctx: Context, action: InformationSelectionDto['action'], reviewed: Reviewed) {
   if (!ctx.writable && action !== 'adopt') throw new WriteDenied('ACCESS_DENIED');
   const prior = knownHead(store, ctx);
-  const verify = !prior || (!ctx.writable && prior.scopeDigest !== reviewed.scopeDigest);
+  const verify = !prior || (!ctx.writable &&
+    (prior.scopeDigest !== reviewed.scopeDigest || prior.processingRevision !== ctx.processingRevision));
   const expected = ctx.head ? (verify ? 'adopt' : 'reindex') : store.published(ctx.key) ? null : 'index';
   if (action !== expected || store.pending(ctx.key)) throw new ApiFailure('ACTION_UNAVAILABLE');
   return prior;
@@ -232,6 +252,7 @@ function reserve(store: Store, ctx: Context, command: InformationCommandDto, fin
   };
   const receipt = store.reserve(row, {
     ref: ctx.pin.ref, policy: policyVersion, expected: reviewed.scopeDigest, groups: reviewed.groups,
+    processingRevision: ctx.processingRevision,
   });
   return { ...row, ...receipt };
 }
@@ -422,7 +443,7 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
     job.controller.signal.throwIfAborted();
     requireBinding(deps, ctx);
     if (store.pending(ctx.key)?.sequence !== row.sequence || scopeOf(store, ctx).digest !== row.scopeDigest ||
-      selectionFor(deps, ctx.id).recipe !== ctx.recipe) {
+      !currentSettings(deps, store, ctx)) {
       throw new Error('PACK_REVIEW_CHANGED');
     }
   }
@@ -493,6 +514,7 @@ async function describe(deps: InformationDeps, store: Store, ctx: Context, job?:
     const tree = await ctx.git.readTree(head);
     const { author } = await ctx.git.commit(head);
     requireBinding(deps, ctx);
+    requireSettings(deps, store, ctx);
     const { manifest, verify, admitted } = inspectSnapshot(store, ctx, tree, author);
     const { lastIndexedAt, lastIndexedBy, indexMetadata } = manifest;
     status.audit = { lastIndexedAt, lastIndexedBy, source: manifest.source };
@@ -516,7 +538,7 @@ async function describe(deps: InformationDeps, store: Store, ctx: Context, job?:
 export function observationState(store: Store, reader: Reader) {
   const retry = retryBuffer(reader);
   const reviews = discoveryCache(ctx => scopeOf(store, ctx));
-  return { retry, reviews, watch: retry.watch, clear: retry.clear };
+  return { store, retry, reviews, watch: retry.watch, clear: retry.clear };
 }
 
 export function operations(deps: InformationDeps, store: Store, reader: ReturnType<typeof evidenceReader>) {
@@ -547,6 +569,10 @@ export function operations(deps: InformationDeps, store: Store, reader: ReturnTy
     const result = await reviews.discover(ctx, combined, page);
     combined.throwIfAborted();
     requireBinding(deps, ctx);
+    if (!currentSettings(deps, store, ctx)) {
+      reviews.retire(owner, id, { fresh: { ...ctx, ...selectionFor(deps, store, ctx) } });
+      throw new ApiFailure('ACTION_UNAVAILABLE');
+    }
     return result;
   }
   async function plan(owner: Requester, id: string, selection: InformationSelectionDto,
@@ -671,6 +697,7 @@ export function operations(deps: InformationDeps, store: Store, reader: ReturnTy
       reviewed.confirm(ctx);
     } else inspected?.confirm();
     if (approved && 'reason' in approved) return { ...baseStatus(ctx), ...approved };
+    if (!currentSettings(deps, store, ctx)) throw new ApiFailure('ACTION_UNAVAILABLE');
     const row = reserve(store, ctx, command, fingerprint, reviewed);
     retry.clearFailure(id);
     if (row.scopeDigest !== reviewed.scopeDigest) retry.invalidate(id);
@@ -700,6 +727,14 @@ export function operations(deps: InformationDeps, store: Store, reader: ReturnTy
     }
     return outcome(ctx, command.action, failed, notice);
   }
+  function settingsChanged(id: string, rebuild: boolean) {
+    reviews.invalidate(id);
+    retry.clear(id);
+    reader.settingsChanged(id, rebuild);
+    for (const job of active.values()) {
+      if (job.context.id === id && !job.sent) job.controller.abort(new Error('PACK_REVIEW_CHANGED'));
+    }
+  }
   function clearRetry(id?: string) {
     if (id) retry.invalidate(id);
     else {
@@ -716,5 +751,5 @@ export function operations(deps: InformationDeps, store: Store, reader: ReturnTy
     for (const job of active.values()) if (!job.sent) job.controller.abort();
   }
   return { status: guarded(status), discover: guarded(discover), plan: guarded(plan), start: guarded(start),
-    cancel: guarded(cancel), recheck: guarded(recheck), stop, clearRetry };
+    cancel: guarded(cancel), recheck: guarded(recheck), stop, clearRetry, settingsChanged };
 }

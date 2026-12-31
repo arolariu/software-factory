@@ -1,3 +1,4 @@
+import { informationLimits as limits } from '../../../shared/slices/repository-information/configuration.js';
 import { canonicalJson } from '../../core/security/digest.js';
 import { classify, nameGaps } from './admission.js';
 import type { EvidenceCandidate, EvidenceQuery, PassageEncoder, RankingAdapter, RankingPolicy, RetrievalPolicy } from './types.js';
@@ -45,7 +46,8 @@ function checkedWeights(input: RankingPolicy['weights'], channels?: RetrievalPol
   if (!(exact || lexical || semantic)) throw new RangeError('INVALID_REQUEST');
   for (const channel of names) {
     const weight = weights[channel];
-    if ((weight !== 0 && !bounded(weight, 0.01, 100)) || (channels && channels[channel] !== (weight > 0))) {
+    if ((weight !== 0 && !bounded(weight, limits.weight.minimum, limits.weight.maximum)) ||
+      (channels && channels[channel] !== (weight > 0))) {
       throw new RangeError('INVALID_REQUEST');
     }
   }
@@ -58,9 +60,12 @@ function checked(input: RankingPolicy, channels: RetrievalPolicy | undefined, pr
   }
   const { version, model, constant, limit, threshold, corroboration, corroborationRank } = input;
   const floor = profiles.get(model);
-  if (version !== queryPolicyVersion || !floor || !bounded(threshold, floor.threshold, 1) || !bounded(corroboration, floor.corroboration, threshold) ||
-    !Number.isInteger(constant) || !bounded(constant, 1, 1000) || !Number.isInteger(limit) || !bounded(limit, 1, 20) ||
-    !Number.isInteger(corroborationRank) || !bounded(corroborationRank, 1, 8)) throw new RangeError('INVALID_REQUEST');
+  if (version !== queryPolicyVersion || !floor || !bounded(threshold, floor.threshold, limits.scoreMaximum) ||
+    !bounded(corroboration, floor.corroboration, threshold) ||
+    !Number.isInteger(constant) || !bounded(constant, limits.constant.minimum, limits.constant.maximum) ||
+    !Number.isInteger(limit) || !bounded(limit, limits.limit.minimum, limits.limit.maximum) ||
+    !Number.isInteger(corroborationRank) || !bounded(corroborationRank, limits.corroborationRank.minimum,
+      limits.corroborationRank.maximum)) throw new RangeError('INVALID_REQUEST');
   const weights = checkedWeights(input.weights, channels);
   return Object.freeze({ version, model, weights, constant, limit, threshold, corroboration, corroborationRank });
 }

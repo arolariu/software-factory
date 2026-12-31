@@ -35,6 +35,9 @@ export const informationDiscovery = strictObject({
   fingerprint,
   nextOffset: nullable(offset),
   skipped: Type.Integer({ minimum: 0, maximum: 100_000 }),
+  detected: Type.Optional(Type.Array(strictObject({
+    format: formatId, files: Type.Integer({ minimum: 1, maximum: 100_000 }),
+  }), { maxItems: 64 })),
   oversized: Type.Optional(strictObject({
     count: Type.Integer({ minimum: 1, maximum: 100_000 }),
     largestBytes: Type.Integer({ minimum: maxSourceBytes + 1 }),

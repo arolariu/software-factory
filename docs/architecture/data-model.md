@@ -231,6 +231,20 @@ transaction. A verified takeover cancels the previous owner's update.
 
 ## Repository information branch
 
+Information settings are local, never branch inputs. The factory default document starts
+at the release settings. A missing override field inherits the current default, including
+individual channel weights. An explicit null format list means automatic detection.
+Overrides bind the connection ID and generation to a digest of host and immutable
+provider repository ID, not a URL, author or display name. Disconnect retires them.
+
+A change in effective formats or recipe assigns a new processing revision in the same
+transaction as the settings save. Each new index receipt pins that revision **separately**
+from the approved folder/format scope. A previous head is still known for guarded
+rebuild, but changing back cannot readmit it. Query changes get a separate revision:
+new searches use the new policy, previous grants expire immediately, and the warm
+corpus and index stay usable. Neither kind of edit approves a folder. No edit fetches
+assets, reads source blobs or writes Git.
+
 `software-factory-information` has an independent root. The
 [manifest](../../src/shared/slices/repository-information/manifest.ts) binds
 the repository, ref and source commit to build time, Git author, parser,

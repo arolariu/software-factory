@@ -92,3 +92,10 @@ export function selectedRecipe(id: string) {
   if (!selected) throw new Error('MODEL_UNAVAILABLE');
   return selected;
 }
+
+// Owner qualification is release metadata, separate from benchmark availability and recipe identity.
+const qualified = new Set([defaultRecipe]);
+
+export function ownerReady(recipe: EmbeddingRecipe) {
+  return qualified.has(recipe);
+}

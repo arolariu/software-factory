@@ -6,6 +6,7 @@ import gfm from 'remark-gfm';
 import parse from 'remark-parse';
 import { unified } from 'unified';
 import { visit } from 'unist-util-visit';
+import { informationLimits } from '../../../shared/slices/repository-information/configuration.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { formatFor, languagePacks } from './catalog.js';
 import { bound, IndexLimit } from './inventory.js';
@@ -109,7 +110,7 @@ function splitAt(bytes: Buffer, masked: Buffer, start: number, end: number, maxi
 }
 
 function citationEnd(bytes: Buffer, start: number, stop: number) {
-  let end = Math.min(stop, start + 4096);
+  let end = Math.min(stop, start + informationLimits.passageBytes);
   while (end < stop && (bytes[end]! & 0xc0) === 0x80) end--;
   return end;
 }
@@ -119,7 +120,8 @@ function passage(bytes: Buffer, masked: Buffer, start: number, stop: number, bud
     const end = citationEnd(bytes, start, stop);
     return { text: masked.toString('utf8', start, end), end };
   }
-  let end = stop - start <= 4096 ? stop : splitAt(bytes, masked, start, start + 4096, start + 4096);
+  const ceiling = start + informationLimits.passageBytes;
+  let end = stop <= ceiling ? stop : splitAt(bytes, masked, start, ceiling, ceiling);
   for (;;) {
     const text = masked.toString('utf8', start, end);
     if (!budget) return { text, end };
