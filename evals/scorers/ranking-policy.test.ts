@@ -22,3 +22,11 @@ it('orders both control passages but admits only the one above the English contr
   expect(admitted('fixture', query, candidates).hits).toEqual([]);
   expect(() => admitted('unknown', query, candidates)).toThrow('INVALID_REQUEST');
 });
+
+it('uses the control maximum only with an explicit policy, not a large query limit', () => {
+  const query = { text: 'unload the cargo', limit: 100 };
+  const candidates = Array.from({ length: 24 }, (_, i) => passage(String(i), 1));
+  expect(admitted('bge', query, candidates).hits).toHaveLength(8);
+  expect(admitted('bge', query, candidates, { limit: 20 }).hits).toHaveLength(20);
+  expect(admitted('bge', query, candidates).hits).toHaveLength(8);
+});

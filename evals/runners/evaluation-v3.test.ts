@@ -9,7 +9,7 @@ import legacy from '../datasets/historical/v3.test.json' with { type: 'json' };
 import { resolveGraph } from '../../src/server/slices/repository-information/graph.js';
 import { admitted } from './ranking-policy.js';
 import { prepareCorpus, retrieve } from '../../src/server/slices/repository-information/retrieval.js';
-import type { EvidenceCandidate, EvidenceQuery } from '../../src/server/slices/repository-information/types.js';
+import type { EvidenceCandidate, EvidenceQuery, RankingPolicy } from '../../src/server/slices/repository-information/types.js';
 import { encodeFile } from '../../src/server/slices/repository-information/vectors.js';
 
 const { controls, answers } = legacy;
@@ -32,13 +32,13 @@ async function replay(files: Record<string, string>) {
   const graph = resolveGraph(analyzed);
   const corpus = prepareCorpus(analyzed.map((file, i) => ({ ...file, ...graph.entries[i]! })), encoder.descriptor.dimensions);
   onTestFinished(corpus.close);
-  return async (text: string, options: Omit<EvidenceQuery, 'text'> = {}) => {
+  return async (text: string, options: Omit<EvidenceQuery, 'text'> = {}, policy?: Pick<RankingPolicy, 'limit'>) => {
     const query = { text, ...options };
     const candidates = await retrieve(corpus, query, signal, { model: {
       vector: await embed(text, signal), similarity: (a, b) =>
         a.reduce((sum, x, i) => sum + x * b[i]!, 0) / (Math.hypot(...a) * Math.hypot(...b)),
     } });
-    return { candidates, ...admitted('bge', query, candidates) };
+    return { candidates, ...admitted('bge', query, candidates, policy) };
   };
 }
 
@@ -180,7 +180,7 @@ it('keeps overloads and exact precedence under real channel caps', async () => {
     const { hits } = await search(title, { limit: 1 });
     expect(hits[0]?.title === title && hits[0]?.support === 'direct').toBe(true);
   }
-  expect((await search(overloads.limitQuery, { limit: 100 })).hits.length).toBe(20);
+  expect((await search(overloads.limitQuery, { limit: 100 }, { limit: 20 })).hits.length).toBe(20);
 });
 
 it('keeps v3 action and noise targets distinct from unsupported claims', async () => {

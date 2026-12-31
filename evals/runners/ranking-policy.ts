@@ -1,6 +1,6 @@
 import { defaultRankingPolicy, rank, selectCandidates } from '../../src/server/slices/repository-information/ranking.js';
 import { fixtureRanking } from '../../src/server/slices/repository-information/ranking.test-helper.js';
-import type { EvidenceCandidate, EvidenceQuery } from '../../src/server/slices/repository-information/types.js';
+import type { EvidenceCandidate, EvidenceQuery, RankingPolicy } from '../../src/server/slices/repository-information/types.js';
 import { control } from './control.js';
 
 const adapters = new Map([control.ranking, fixtureRanking()].map(adapter => [adapter.model, adapter]));
@@ -11,7 +11,8 @@ export function ordered(recipe: string, query: EvidenceQuery, candidates: readon
   return selectCandidates(query, candidates, adapter ? adapter.defaults() : defaultRankingPolicy(recipe), adapter);
 }
 
-export function admitted(recipe: string, query: EvidenceQuery, candidates: readonly EvidenceCandidate[]) {
+export function admitted(recipe: string, query: EvidenceQuery, candidates: readonly EvidenceCandidate[], settings?: Pick<RankingPolicy, 'limit'>) {
   const adapter = adapters.get(recipe);
-  return rank(query, candidates, adapter ? adapter.defaults() : defaultRankingPolicy(recipe), adapter);
+  const policy = adapter ? adapter.defaults() : defaultRankingPolicy(recipe);
+  return rank(query, candidates, settings ? { ...policy, limit: settings.limit } : policy, adapter);
 }
