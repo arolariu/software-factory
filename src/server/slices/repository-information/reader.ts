@@ -8,7 +8,7 @@ import { bindingDigest } from './discovery.js';
 import { recipes } from './model-catalog.js';
 import { contextChange, failure, knownHead, observationState, observe, requireBinding, scopeOf, selectionFor, withEncoder } from './operations.js';
 import { checkedRankingPolicy, defaultRankingPolicy, queryPolicyVersion, rank } from './ranking.js';
-import { checkedExclusions, checkedRetrievalPolicy, defaultRetrievalPolicy, retrievalChannels, retrieve } from './retrieval.js';
+import { checkedExclusions, checkedRetrievalPolicy, retrievalChannels, retrieve } from './retrieval.js';
 import { EvidenceFailure, readSelection, selected } from './selection.js';
 import type { informationStore } from './store.js';
 import {
@@ -103,13 +103,15 @@ function rankingModel(embedding: InformationDeps['embedding'], descriptor: strin
   return selected.id;
 }
 
-function checkedRanking(input: RankingPolicy | undefined, policy: RetrievalPolicy, adapter?: RankingAdapter) {
+class InvalidRanking extends ApiFailure {}
+
+function checkedRanking(input: RankingPolicy | undefined, policy: RetrievalPolicy | undefined, adapter?: RankingAdapter) {
   if (input === undefined) return;
   try {
     if (adapter && input.model === adapter.model) return adapter.checked(input, policy);
     return checkedRankingPolicy(input, policy);
   } catch {
-    throw new ApiFailure('INVALID_REQUEST');
+    throw new InvalidRanking('INVALID_REQUEST');
   }
 }
 
@@ -122,7 +124,7 @@ async function rankedDiscovery(ctx: Awaited<ReturnType<typeof checked>>, corpus:
   // A trusted evaluation adapter supplies its own calibration, not the owner's release model's floors.
   const saved: RankingPolicy | undefined = configured ? { ...ctx.settings.ranking, version: queryPolicyVersion, model,
     ...(model !== ctx.settings.model && { threshold: defaults.threshold, corroboration: defaults.corroboration }) } : undefined;
-  const ranking = input ?? checkedRanking(saved, policy, adapter) ?? defaults;
+  const ranking = checkedRanking(input ?? saved, policy, adapter) ?? defaults;
   const matches = await discover(ctx, corpus, query, signal, policy, channels);
   return { matches, model, adapter, ranked: rank(query, matches, ranking, adapter) };
 }
@@ -319,7 +321,8 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
     selection?: RetrievalPolicy, settings?: RankingPolicy): Promise<EvidenceResult> {
     const query = checkedQuery(input);
     const policy = selection === undefined ? undefined : checkedRetrievalPolicy(selection);
-    const ranking = checkedRanking(settings, policy ?? defaultRetrievalPolicy, deps.embedding.ranking);
+    // Copy explicit inputs before access. Omitted channels are known only on the verified lease.
+    const ranking = checkedRanking(settings, policy, deps.embedding.ranking);
     const start = performance.now();
     try {
       using lease = await current(owner, id, signal, 'search');
@@ -342,6 +345,7 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
       const snapshot = ranked.hits.length ? lease.grants.issue(ranked.hits, query.excluded) : null;
       return reportSearch(start, matches, { ...ranked, reason, snapshot });
     } catch (error) {
+      if (error instanceof InvalidRanking) throw error;
       return reportSearch(start, [], {
         reason: queryFailure(error, signal), snapshot: null, hits: [], support: 'none',
         warning: null, gaps: [], rejected: 0, queryPolicyVersion,

@@ -553,8 +553,10 @@ are not read failures. None of these results or a failure grants resolution.
 
 `search` accepts the same optional `RetrievalPolicy` as `candidates`, followed
 by an optional `RankingPolicy`. The reader copies and checks explicit settings
-before the first read. It matches the ranking model to the verified encoder
-recipe, or chooses that recipe's defaults if no ranking policy was supplied.
+before the first read. With no explicit retrieval policy it checks ranking weights
+against the verified connection's saved channels before retrieval. It matches the
+ranking model to the verified encoder recipe. An explicit retrieval policy alone
+uses that recipe's default ranking for those channels; omitting both uses saved settings.
 Production accepts only complete release catalog descriptors. A supplied
 pack must agree with the descriptor and catalog ID, including at the final
 recheck. Test and offline evaluation encoders bind separate profiles to

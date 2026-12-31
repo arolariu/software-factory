@@ -4,6 +4,7 @@ import { effective } from './configuration.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
 import { createRepositoryInformationModule } from './module.js';
 import * as ranking from './ranking.js';
+import { fixtureRanking } from './ranking.test-helper.js';
 
 const signal = new AbortController().signal;
 
@@ -143,6 +144,27 @@ it('uses the saved ranking policy for repositories connected after a defaults ch
   const rank = vi.spyOn(ranking, 'rank');
   expect((await service.search(owner, a, { text: 'ReconcileWriter' }, signal)).hits).toHaveLength(1);
   expect(rank.mock.calls[0]![2]).toMatchObject({ constant: 37, limit: 2 });
+});
+
+it('checks explicit ranking weights against saved retrieval when channels are omitted', async () => {
+  const { a, owner, service, index, save, deps } = await fixture();
+  await index();
+  const { effective } = save({ retrieval: { semantic: false }, ranking: { weights: { semantic: 0 } } });
+  const adapter = fixtureRanking();
+  const compatible = adapter.defaults(effective.retrieval);
+  const search = (policy: typeof compatible) => service.search(owner, a, { text: 'ReconcileWriter' }, signal, undefined, policy);
+  using access = vi.spyOn(deps, 'access');
+  using open = vi.spyOn(deps.embedding, 'open');
+  await expect(search({ ...compatible, limit: 0 })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(access).not.toHaveBeenCalled();
+  await expect(search(adapter.defaults())).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(search({ ...compatible, weights: { ...compatible.weights, lexical: 0 } }))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  const policy = { ...compatible, weights: { ...compatible.weights } };
+  const pending = search(policy);
+  policy.weights.semantic = 1;
+  expect((await pending).hits.map(hit => hit.title)).toEqual(['ReconcileWriter']);
+  expect(open).not.toHaveBeenCalled();
 });
 
 it('never reads disabled formats or treats enabling one as source approval', async () => {
