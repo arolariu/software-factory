@@ -73,6 +73,33 @@ export const informationCommand = strictObject({
 const packProblems = ['PACK_REVIEW_CHANGED', 'PACK_MISSING', 'PACK_BUSY', 'PACK_FULL', 'INVALID_PACK',
   'PACK_DOWNLOAD_FAILED', 'PACK_STORAGE_FAILED', 'PACK_TIMEOUT'] as const;
 
+const version = Type.Literal(1);
+export const packStorage = strictObject({
+  version, storageBytes: Type.Integer({ minimum: 0 }), languageBytes: Type.Integer({ minimum: 0 }),
+  maxStorageBytes: packCost, maxLanguageBytes: packCost,
+  packs: Type.Array(strictObject({
+    id, state: names('missing', 'partial', 'installed', 'invalid'), busy: Type.Boolean(),
+    installedBytes: Type.Integer({ minimum: 0 }), affected: Type.Array(id),
+  }), { maxItems: 64 }),
+});
+export const packSelection = strictObject({ version, packId: id, action: names('download', 'remove') });
+export const packReview = strictObject({
+  ...packSelection.properties, digest: fingerprint, plan: packPlan, affected: Type.Array(id),
+  sharedWith: Type.Array(id, { maxItems: 64 }), expiresAt: Type.Integer({ minimum: 0 }),
+});
+export const packCommand = strictObject({ version, digest: fingerprint, requestId: id });
+export const packProgress = strictObject({
+  version, requestId: id, state: names('downloading', 'removing', 'confirmed'),
+  done: Type.Integer({ minimum: 0, maximum: 128 }), total: Type.Integer({ minimum: 0, maximum: 128 }),
+});
+export const packProblem = strictObject({ reason: names(...packProblems, 'CANCELLED') });
+export type PackStorageDto = Static<typeof packStorage>;
+export type PackSelectionDto = Static<typeof packSelection>;
+export type PackReviewDto = Static<typeof packReview>;
+export type PackCommandDto = Static<typeof packCommand>;
+export type PackProgressDto = Static<typeof packProgress>;
+export type PackProblemDto = Static<typeof packProblem>;
+
 export const informationStatus = strictObject({
   generation: Type.Integer({ minimum: 1 }),
   state: names('not_indexed', 'current', 'stale', 'blocked', 'empty'),

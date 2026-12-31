@@ -64,7 +64,7 @@ function catalog(release: readonly Pack[]) {
 }
 
 async function inspect(packs: readonly Pack[], current: Awaited<ReturnType<typeof inventory>>, signal?: AbortSignal,
-  supplied?: (sha256: string) => boolean) {
+  supplied?: (sha256: string) => boolean, removal = false) {
   const unique = new Map<string, PackFile>();
   for (const pack of packs) for (const file of pack.files) unique.set(file.sha256, file);
   if ([...unique.values()].reduce((sum, file) => sum + file.bytes, 0) > maxPackStorageBytes) throw new Error('PACK_FULL');
@@ -74,7 +74,7 @@ async function inspect(packs: readonly Pack[], current: Awaited<ReturnType<typeo
   for (const file of unique.values()) {
     const { name, source, license, bytes, revision, sha256 } = file;
     const path = current.paths.get(sha256);
-    if (path) await verified(path, file, signal);
+    if (path && !removal) await verified(path, file, signal);
     // A concurrent approved transfer may have supplied this file after we joined the queue.
     const installed = !!path && !supplied?.(sha256);
     if (!installed) missingBytes += bytes;
@@ -248,8 +248,28 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
     return view;
   }
 
+  async function storage() {
+    const current = await scan('remove');
+    const valid = new Set<string>();
+    for (const [key, path] of current.paths) {
+      try {
+        await verified(path, authority.pins.get(key)!);
+        valid.add(key);
+      } catch (error) {
+        if (!(error instanceof Error && error.message === 'INVALID_PACK')) throw error;
+      }
+    }
+    return { bytes: current.bytes, language: current.language, valid, present: current.sizes,
+      busy: (key: string) => queue.busy() || removing || live.has(key) };
+  }
+
+  async function removalPlan(pack: Pack) {
+    const { view } = await inspect(authority.select([pack]), await scan('remove'), undefined, undefined, true);
+    return view;
+  }
+
   async function install(view: PackPlanDto, signal: AbortSignal, beforeFile?: (completed: number) => Promise<void>,
-    checkOwner?: () => void) {
+    checkOwner?: (phase: 'request' | 'publish') => void) {
     const review = reviews.get(view);
     requireApproval(review, view);
     if (removing) throw new Error('PACK_BUSY');
@@ -270,9 +290,9 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
         }
         function check() {
           requireApproval(review, view);
-          checkOwner?.();
+          checkOwner?.('request');
         }
-        await publishBatch(root, { async acquire(file) {
+        await publishBatch(root, { check: () => checkOwner?.('publish'), async acquire(file) {
           const bytes = await files.acquire(file, revalidate, check);
           completed++;
           return bytes;
@@ -301,6 +321,7 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
         }
       }
       await publishBatch(root, { source, extras }, files, current, bounded);
+      sequence++;
     });
   }
 
@@ -330,20 +351,36 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
     }
   }
 
-  async function remove(file: PackFile) {
-    const key = authority.resolve(file).sha256;
-    if (queue.busy() || removing || live.has(key)) throw new Error('PACK_BUSY');
+  async function removeIdle(keys: string[], authorize?: (current: Awaited<ReturnType<typeof inventory>>) => Promise<void>) {
+    if (queue.busy() || removing || keys.some(key => live.has(key))) throw new Error('PACK_BUSY');
     removing = true;
     try {
-      const { paths } = await scan('remove');
-      const path = paths.get(key);
-      if (!path) return;
-      await unlink(path);
-      paths.delete(key);
-      const folder = dirname(path);
-      if (![...paths.values()].some(entry => dirname(entry) === folder)) await rmdir(folder);
+      const current = await scan('remove');
+      if (authorize) await authorize(current);
+      const { paths } = current;
+      for (const key of keys) {
+        const path = paths.get(key);
+        if (!path) continue;
+        await unlink(path);
+        sequence++;
+        paths.delete(key);
+        const folder = dirname(path);
+        if (![...paths.values()].some(entry => dirname(entry) === folder)) await rmdir(folder);
+      }
     } finally { removing = false; }
   }
 
-  return { plan, install, seed, lease, remove };
+  async function remove(file: PackFile) {
+    await removeIdle([authority.resolve(file).sha256]);
+  }
+  async function removeReviewed(pack: Pack, digest: string, check: () => void) {
+    const packs = authority.select([pack]);
+    await removeIdle(packs[0]!.files.map(file => file.sha256), async current => {
+      const { view } = await inspect(packs, current, undefined, undefined, true);
+      if (view.digest !== digest) throw new Error('PACK_REVIEW_CHANGED');
+      check();
+    });
+  }
+
+  return { plan, install, seed, lease, remove, storage, removalPlan, removeReviewed, revision: () => sequence };
 }

@@ -121,7 +121,7 @@ export async function observe(deps: InformationDeps, observer: Pick<Reader, 'wat
 const packReasons = ['PACK_MISSING', 'PACK_REVIEW_CHANGED', 'PACK_BUSY', 'PACK_FULL', 'INVALID_PACK',
   'PACK_DOWNLOAD_FAILED', 'PACK_STORAGE_FAILED', 'PACK_TIMEOUT'] as const;
 
-function packFailure(error: unknown) {
+export function packFailure(error: unknown) {
   if (error instanceof Error && error.name === 'TimeoutError') return 'PACK_TIMEOUT';
   if (error instanceof Error && 'code' in error && error.code === 'ENOSPC') return 'PACK_FULL';
   return packReasons.find(reason => error instanceof Error && reason === error.message) ?? 'PACK_STORAGE_FAILED';
@@ -405,7 +405,8 @@ async function planModel(store: Store, ctx: Context, action: InformationSelectio
   }
 }
 
-async function install(job: Job, approved: PackPlanDto, revalidate: () => Promise<Context>, checkOwner: () => void) {
+async function install(job: Job, approved: PackPlanDto, revalidate: () => Promise<Context>,
+  checkOwner: (phase: 'request' | 'publish') => void) {
   const { packs } = job.context;
   if (!packs) throw new Error('PACK_MISSING');
   advance(job, 'downloading');
@@ -423,7 +424,7 @@ async function install(job: Job, approved: PackPlanDto, revalidate: () => Promis
 }
 
 async function checkPacks(job: Job, command: InformationCommandDto, reviewed: Reviewed, approved: PackPlanDto,
-  revalidate: () => Promise<Context>, checkReview: () => void) {
+  revalidate: () => Promise<Context>, checkReview: (phase: 'request' | 'publish') => void) {
   if (approved.missingBytes) await install(job, approved, revalidate, checkReview);
   const model = job.context.embedding.pack;
   const live = await localPlan(job.context, reviewed, command,
@@ -447,9 +448,10 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
       throw new Error('PACK_REVIEW_CHANGED');
     }
   }
-  function checkReview() {
+  function checkReview(phase?: 'request' | 'publish') {
     check();
-    reviewed.check();
+    // The last approved transfer may finish after folder expiry, never the subsequent source processing.
+    if (phase !== 'publish') reviewed.check();
   }
   async function revalidate() {
     const fresh = await observe(ctx.owner, ctx.id);

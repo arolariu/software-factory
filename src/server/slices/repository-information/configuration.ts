@@ -79,12 +79,12 @@ function connection(deps: InformationDeps, owner: Requester, id: string) {
   return target;
 }
 
-function factory(store: Store) {
+export function factorySettings(store: Store) {
   const row = store.defaults();
   return row ? { revision: row.revision, settings: validate(row.settings) } : { revision: 0, settings: releaseSettings() };
 }
 
-export function configured(store: Store, target: Binding, defaults = factory(store)) {
+export function configured(store: Store, target: Binding, defaults = factorySettings(store)) {
   const local = store.read(target.id, target.generation, target.key);
   const settings = effective(defaults.settings, local.override);
   return { ...target, ...local, settings, defaults, binding: sha256Hex(canonicalJson(target)) };
@@ -97,7 +97,7 @@ function change(before: ReturnType<typeof configured>, after: InformationSetting
 }
 
 function impact(deps: InformationDeps, store: Store, owner: Requester, proposal: InformationProposalDto) {
-  const current = factory(store);
+  const current = factorySettings(store);
   if (current.revision !== proposal.expectedRevision) throw new ApiFailure('ACTION_UNAVAILABLE');
   const settings = effective(proposal.settings, {});
   const compared = bindings(deps, owner).map(target => {
@@ -116,7 +116,7 @@ function persist(store: Store, { before, rebuild, query }: Change, override?: In
 
 export function configurationService(deps: InformationDeps, store: Store, invalidate: (id: string, rebuild: boolean) => void) {
   function defaults(): InformationDefaultsDto {
-    return { version: 1, ...factory(store), catalog: catalog() };
+    return { version: 1, ...factorySettings(store), catalog: catalog() };
   }
   function configuration(owner: Requester, id: string): InformationConfigurationDto {
     const current = configured(store, connection(deps, owner, id));
