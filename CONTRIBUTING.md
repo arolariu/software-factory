@@ -26,6 +26,11 @@ npm run check
 npm test
 ```
 
+For indexing changes, `node scripts/verify-language-packs.mjs` checks the
+grammar and capture-rule fixtures against the release catalog offline.
+The [tests](src/server/slices/repository-information/syntax.test-helper.ts)
+provision isolated stores; they do not read an installed factory’s packs.
+
 For browser work, install Chromium once with `npm exec -- playwright install chromium`.
 To use the portal, run `npm run build` and then `npm start`. It serves the compiled application and
 does not watch for changes, so build again after an edit. In Copilot,
@@ -219,7 +224,7 @@ both full suites before you submit, because that selection can miss files read a
   line is right as it is, say why above it: `// oxlint-disable-next-line <rule> -- <reason>`. A comment
   that no longer hides anything fails too. In Svelte files the linter skips every rule that needs types,
   so it misses a forgotten `await` or a missing `switch` case.
-- **Server tests.** `npm test` uses [its own TypeScript project](tsconfig.test.json) and needs neither a build
+- **Server tests.** `npm test` uses [its own TypeScript project](tsconfig.test.json) and needs neither an app build
   nor generated SvelteKit types. The [timer setup](src/server/core/test-timers.test-helper.ts) replaces
   promise-based delays with one event-loop turn. Use `vi.unmock('node:timers/promises')` in suites that
   need real deadlines.

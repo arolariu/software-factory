@@ -20,6 +20,17 @@ function cleanServerBuildOutputs(rootDir = resolve(import.meta.dirname, '..')) {
   }
 }
 
+// A normal install includes every grammar. Give the built server a nearer, runtime-only copy.
+function stageParser(root) {
+  const name = 'node_modules/@vscode/tree-sitter-wasm';
+  const folder = join(root, 'dist', name);
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(join(folder, 'wasm'), { recursive: true });
+  for (const file of ['LICENSE', 'package.json', 'wasm/tree-sitter.js', 'wasm/tree-sitter.wasm']) {
+    copyFileSync(join(root, name, file), join(folder, file));
+  }
+}
+
 export function buildArtifacts(options = {}) {
   const rootDir = options.rootDir ? resolve(options.rootDir) : resolve(import.meta.dirname, '..');
   const env = options.env ?? process.env;
@@ -83,6 +94,7 @@ export function buildArtifacts(options = {}) {
   const distAgentsDir = join(rootDir, 'dist', 'agents');
   rmSync(distAgentsDir, { recursive: true, force: true });
   cpSync(join(rootDir, 'agents'), distAgentsDir, { recursive: true });
+  stageParser(rootDir);
 
   const metadata = {
     version,

@@ -1,0 +1,120 @@
+import { expect, it } from 'vitest';
+import { extractDeclarations } from './syntax.test-helper.js';
+import { extractDocument, referenceKeys, sectionDigest } from './documents.js';
+import { resolveGraph } from './graph.js';
+import { proseTerms, tokens } from './lexical.js';
+
+function extract(path: string, text: string) {
+  return extractDocument({ path, size: Buffer.byteLength(text), blob: 'a'.repeat(40) }, text);
+}
+
+it('groups exact screened copies across files and batches without changing citation spans', () => {
+  expect(sectionDigest('x\n')).toBe(sectionDigest('x'));
+  expect(sectionDigest('one two')).not.toBe(sectionDigest('two one'));
+  expect(sectionDigest(' one two')).not.toBe(sectionDigest('one two'));
+  const text = '# 水\none two';
+  const first = extract('guide.md', text).records[0]!;
+  const copy = `${text} \t\r\n`;
+  const second = extract('another.md', `# Other\n\n${copy}`).records[1]!;
+  expect(first).toMatchObject({ digest: sectionDigest(text), start: 0, end: Buffer.byteLength(text) });
+  expect(second).toMatchObject({ digest: sectionDigest(text), start: 9, end: 9 + Buffer.byteLength(copy) });
+  expect(second.id).not.toBe(first.id);
+  for (const edit of ['# 水\n two one', '# 水\r\none two', '# 山\none two']) {
+    expect(extract('guide.md', edit).records[0]).not.toMatchObject({ digest: sectionDigest(text) });
+  }
+});
+
+it('keeps unspaced Han, mixed identifiers and original byte spans', () => {
+  expect(proseTerms('测量'.repeat(34)).length).toBeGreaterThan(0);
+  expect(tokens('readHTTP_测量42')).toEqual(expect.arrayContaining(['readHTTP_测量42', 'read', 'http', '测量', '42']));
+  expect(proseTerms('測量温度を記録する การวัดอุณหภูมิ')).toEqual(expect.arrayContaining(['測量', '記録', 'วัด']));
+  expect(proseTerms('가'.repeat(90))).toContain('가가');
+  const meta = '\uFEFF---\r\nmeta: excludedCanary\r\n---\r\n';
+  const first = '# Café 🚀\r\n测量测量\r\n';
+  const next = '# Déjà\r\n[Label](a.md)\r\n';
+  const text = meta + first + next;
+  const { records } = extract('doc.md', text);
+  expect(records.map(({ start, end }) => Buffer.from(text).subarray(start, end).toString())).toEqual([first, next]);
+  expect(records[0]).toMatchObject({ terms: ['café', '测量'], frequencies: [1, 2], length: 3 });
+  expect(JSON.stringify(records)).not.toMatch(/excludedcanary|meta/iu);
+  expect(extract('empty.md', '+++\nkey="not evidence"\n+++\n').records).toEqual([]);
+  expect(extract('empty.md', '[ref]: private.md').records).toEqual([]);
+});
+
+it('keeps exact identifiers even when Unicode compatibility expansion contains spaces', () => {
+  const terms = tokens('ﷺ_Value');
+  expect(terms).toContain('ﷺ_Value');
+  expect(terms.some(term => /\s/u.test(term))).toBe(false);
+});
+
+it('keeps long identifier spellings without extending the alias or prose budget', () => {
+  for (const name of ['X'.repeat(65), 'É'.repeat(256), '𐐀'.repeat(256), '_'.repeat(256)]) {
+    expect(tokens(name).filter(term => term.length > 64)).toEqual([name]);
+    expect(proseTerms(name).every(term => term.length <= 64)).toBe(true);
+  }
+});
+
+it('never indexes autolinks, URL titles, HTML attributes, unused definitions or malformed paths', () => {
+  const text = '# Start <https://hidden.example.org>\n[Visible](a.md "hidden") <img src="hidden">\n' +
+    '[Invalid](a%GG.md) [Absolute](%2Fa.md) [Query](a%3Fb.md)\n\n[unused]: hidden.md';
+  const doc = extract('index.md', text);
+  expect(doc.records[0]).toMatchObject({ title: 'Start', terms: ['start', 'visible', 'invalid', 'absolute', 'query'] });
+  expect(referenceKeys(doc, () => true)).toHaveLength(1);
+});
+
+it('keeps link labels and original spans but excludes destination names from lexical evidence', () => {
+  const first = '# [Guide](<資料/)hidden.md>)\r\n[Details](\nelsewhere/\\)hidden.md) after\r\n';
+  const text = first + '# Next\r\n[Note]:\r\n  elsewhere/hidden.md';
+  const { records } = extract('guide.md', text);
+  expect(records[0]).toMatchObject({ title: 'Guide', terms: ['guide', 'details', 'after'], end: Buffer.byteLength(first) });
+  expect(records[1]).toMatchObject({ title: 'Next', terms: ['next'], start: Buffer.byteLength(first) });
+});
+
+it('masks nested definitions and destinations without hiding visible prose or literal examples', () => {
+  const first = '\uFEFFCafé 🚀\r\n\r\n> [ref]: omitted/privatecanary.md\r\n\r\n- > [other]:\r\n  >   <資料/hidden.md>\r\n\r\n';
+  const next = '# [Read][ref]\r\n[More][other] and [![diagram](imagecanary.md)](linkcanary.md) after\r\n' +
+    '`[visible](example.md)`\r\n\r\n    [literal]: sample.md\r\n';
+  const doc = extract('guide.md', first + next);
+  expect(doc.records.map(r => r.terms)).toEqual([['café'], ['read', 'more', 'and', 'diagram',
+    'after', 'visible', 'example', 'md', 'literal', 'sample']]);
+  expect(doc.records.map(r => Buffer.from(first + next).subarray(r.start, r.end).toString())).toEqual([first, next]);
+  expect(doc.links.map(link => link.url)).toContain('omitted/privatecanary.md');
+  expect(referenceKeys(doc, () => false)).toEqual([]);
+});
+
+it('pins duplicate headings and resolves only repository links', () => {
+  const first = '# Intro\r\n\r\nCafé \u{1F680}\r\n```\r\n# Not a section\r\n```\r\n';
+  const text = first + '# Intro\r\nSecond';
+  const guide = extract('docs/a.md', text);
+  const home = extract('README.md', '[guide](docs/a.md) [missing](docs/b.md) [intro](docs/a.md#intro) [external](https://example.org)');
+  expect(new Set(guide.records.map(r => r.id)).size).toBe(2);
+  expect(new Set(guide.records.map(r => r.sourceId)).size).toBe(2);
+  expect(guide.records.map(r => Buffer.from(text).subarray(r.start, r.end).toString())).toEqual([first, '# Intro\r\nSecond']);
+  const graph = resolveGraph([home, guide].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) })));
+  expect(graph.entries[0]!.edges.slice(1).map(edge => edge.state)).toEqual(['resolved', 'missing', 'resolved']);
+  expect(extract('docs/a.md', text)).toEqual(guide);
+});
+
+it('splits long Unicode evidence without breaking characters or repeating source spans', () => {
+  const text = '# Guide\r\n' + '\u{1F680}'.repeat(3000);
+  const result = extract('docs/guide.md', text);
+  expect(result.records.length).toBeGreaterThan(1);
+  expect(new Set(result.records.map(r => r.sourceId)).size).toBe(1);
+  expect(new Set(result.records.map(r => r.id)).size).toBe(result.records.length);
+  expect(result.records.map(r => Buffer.from(text).subarray(r.start, r.end).toString()).join('')).toBe(text);
+  expect(result.records.every(r => r.end - r.start <= 4096)).toBe(true);
+  const changed = extractDocument({ ...result.file, blob: 'b'.repeat(40) }, text.replace('\u{1F680}', '\u{1F681}'));
+  expect(changed.records[0]!.sourceId).toBe(result.records[0]!.sourceId);
+  expect(changed.records[0]!.id).not.toBe(result.records[0]!.id);
+  const home = extract('README.md', '[guide](docs/guide.md#guide)');
+  const [links] = resolveGraph([home, result].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) }))).entries;
+  expect(links!.edges.slice(1)).toMatchObject([{ state: 'resolved', target: result.records[0]!.id }]);
+});
+
+it('does not mistake distinct declarations for continuations of one section', async () => {
+  const text = 'declare function run(): string;\ndeclare function run(): number;';
+  const api = await extractDeclarations({ path: 'Api.ts', blob: 'f'.repeat(40), size: text.length }, text);
+  const home = extract('README.md', '[run](Api.ts#run)');
+  const [links] = resolveGraph([home, api].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) }))).entries;
+  expect(links!.edges.slice(1)).toMatchObject([{ state: 'ambiguous', target: null }]);
+});

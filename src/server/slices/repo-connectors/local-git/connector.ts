@@ -19,6 +19,8 @@ import { localWorkItems } from './work-items.js';
 import { localStandalone } from './standalone.js';
 import { createLocalMedia } from './media.js';
 import { createLocalSource } from './source.js';
+import { informationSource } from './information-source.js';
+import { informationPublication } from './information-publication.js';
 import { createLocalRunHost } from './pulls.js';
 import { localCheckpoints } from './checkpoints.js';
 import type { RunRecord } from '../../runs/types.js';
@@ -212,9 +214,20 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     return localCheckpoints(binding, tracker(binding));
   }
 
+  function informationGuard(binding: LocalBinding) {
+    return () => {
+      const current = store.binding(binding.ownerId, binding.connectionId);
+      if (!current || current.generation !== binding.generation || current.repositoryId !== binding.repositoryId ||
+        current.identity !== binding.identity || current.targetBranch !== binding.targetBranch) throw new ApiFailure('ACCESS_DENIED');
+      checkRepository(binding);
+    };
+  }
+
   return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems,
     standalone: (binding: LocalBinding) => localStandalone(binding, tracker(binding)),
     media, image, documentation, runHost, checkpoints,
+    informationSource: (binding: LocalBinding) => informationSource(binding, informationGuard(binding)),
+    informationPublication: (binding: LocalBinding) => informationPublication(binding, informationGuard(binding)),
     bindRunHistory(handler: NonNullable<typeof importer>) { importer = handler; },
   };
 }

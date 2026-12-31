@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "declarations": [
+    { "node": "class_declaration", "field": "name" },
+    { "node": "method_definition", "field": "name" },
+    { "node": "function_declaration", "field": "name" },
+    { "node": "generator_function_declaration", "field": "name" },
+    { "node": "variable_declarator", "field": "name" }
+  ],
+  "containers": ["program", "export_statement", "class_body", "lexical_declaration", "variable_declaration"],
+  "scopes": [{ "node": "class_declaration", "field": "name" }],
+  "namespace": null,
+  "receiver": null,
+  "parameters": {
+    "field": "parameters", "skip": ["comment"], "direct": ["identifier"], "first": [],
+    "names": ["name", "pattern"], "identifiers": ["identifier"], "type": null
+  },
+  "types": [],
+  "imports": {
+    "root": "program", "statements": ["import_statement", "export_statement"],
+    "field": "source", "literal": "string", "fragment": "string_fragment"
+  }
+}

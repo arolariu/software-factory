@@ -60,6 +60,30 @@ The query schema supports `signal`, `source`, `traceId`, `level`, `namePrefix`,
 `GET /api/telemetry/config` and submits browser batches to
 `POST /api/telemetry/ingest`. The browser never needs collector credentials.
 
+## Repository indexing
+
+`REPOSITORY_CACHE_READY` reports elapsed time (`duration_ms`) and whether
+the default branch was already at the advertised tip (`cache.hit`).
+`REPOSITORY_CACHE_FAILED` and `INFORMATION_FETCH_FAILED` distinguish a
+cache failure from a failed optional information-branch fetch.
+`INFORMATION_STAGED` reports `files.count`, `files.reused` and `bytes.count`.
+These measure published shard candidates, matching prior shard digests and
+UTF-8 shard bytes, not source reads or compressed network traffic.
+`INFORMATION_STAGE_REUSED` indicates an explicit retry reused staged files.
+`INFORMATION_PHASE` aggregates `duration_ms` by `index.phase` across files,
+not one event per file. Index failures include `index.phase` and, for measured
+limits, `limit.resource`, `limit.actual` and `limit.maximum`. Active progress
+reads use local authorization only.
+`INFORMATION_OPERATION` reports elapsed milliseconds and the outcome.
+Look for `INFORMATION_OPERATION_FAILED` and `INFORMATION_INSPECTION_FAILED`
+when a check fails. Do not attach paths, Git authors or excerpts to logs.
+The [synthetic evaluation](../src/server/slices/repository-information/evaluation.test.ts)
+checks which shards change on refresh and what remains after deletion.
+The [paired connector tests](../src/server/core/composition/repository-information.test.ts)
+count source batches, conditional writes, pack pushes and progress requests
+against a file-only fixture. No repository identifiers, source, section
+digests, parser diagnostics or per-file timing belong in these measurements.
+
 ## Configure export
 
 Supply settings to the server at startup. For a trusted local HTTP receiver:

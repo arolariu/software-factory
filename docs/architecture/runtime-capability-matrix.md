@@ -16,6 +16,11 @@ nor the artifact branch may be checked out in any worktree. Manual merges requir
 exact ancestry.
 Local repositories do not dispatch scheduled jobs.
 
+[Manual repository indexing](../operations.md#index-a-repository) is a
+connection operation, not an issue run. GitHub.com and Classic Git both
+support it without a Copilot session or a runtime selection. It does not
+enable a drafting mode or change the available run options.
+
 ## Issue runs
 
 | | GitHub-managed | Factory-managed |
@@ -33,6 +38,9 @@ Local repositories do not dispatch scheduled jobs.
 | Source and sequence | [GitHub phases](../../src/server/slices/runs/runtimes/github-managed/) · [S5](diagrams/s5-github-managed-run.md) | [Local phases](../../src/server/slices/runs/runtimes/factory-managed/) · [S6](diagrams/s6-factory-managed-run.md) |
 
 Both modes use a single branch and draft PR for the run.
+For GitHub.com, a new factory-managed workspace can start from the
+[local copy](../operations.md#local-github-copy). Its Git objects are
+independent, and its origin remains GitHub. The cache is not a workspace.
 Review documents live beside the plan in
 `docs/plans/issue-<number>/reviews/`. A run never silently changes runtimes.
 

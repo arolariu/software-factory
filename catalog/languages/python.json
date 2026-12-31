@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "declarations": [
+    { "node": "function_definition", "field": "name" },
+    { "node": "class_definition", "field": "name" }
+  ],
+  "containers": ["module", "block", "decorated_definition"],
+  "scopes": [{ "node": "class_definition", "field": "name" }],
+  "namespace": null,
+  "receiver": null,
+  "parameters": {
+    "field": "parameters", "skip": ["comment"], "direct": ["identifier"], "first": ["typed_parameter"],
+    "names": ["name"], "identifiers": ["identifier"], "type": "type"
+  },
+  "types": ["type", "identifier", "attribute", "generic_type", "type_parameter"],
+  "imports": null
+}

@@ -229,6 +229,74 @@ head without making the branch writable. Only verification of every held
 path at that head clears the holds and advances the watermark in one
 transaction. A verified takeover cancels the previous owner's update.
 
+## Repository information branch
+
+`software-factory-information` has an independent root. The
+[manifest](../../src/shared/slices/repository-information/manifest.ts) binds
+the repository, ref and source commit to build time, Git author, parser,
+chunking and policy versions, selection, counts and shard digests. Version 4
+records `selectionDigest`: SHA-256 of the UTF-8 JSON array of sorted lowercase
+hex group digests. Each group digest is SHA-256 of the JSON pair
+`[directory, format]`. This includes groups with no usable records. It does
+not include a list of paths, a connection identifier or a consent revision.
+`schema.json` describes the version 4 manifest and records. Each numbered JSON shard
+represents one approved file with blob-relative UTF-8 ranges, compact parallel
+term and frequency arrays, lexical length, and typed edges with source spans.
+The index stores sanitized signatures, not method bodies or document passages.
+File identities hash repository-relative paths; explicit anchor lookups stay
+within the target file. Graph version 5 records containment, declarations,
+explicit Markdown links and supported relative imports, never call targets.
+Readers check those IDs and recompute the graph, inbound counts and profile
+from the shards. Adoption reproduces the published records from source.
+
+Alongside the lexical recipe, ICU, chunker and graph versions, `packs` records
+the selected formats in unique ID order. Each pins an adapter and version.
+Syntax packs also pin the grammar ABI and separate grammar and rule SHA-256
+digests. Profile format keys match those IDs, including zero-count formats.
+Unknown IDs and incompatible pins prevent adoption and reuse.
+ICU segments prose; words longer than 64 UTF-16 units
+fall back to overlapping Unicode code-point bigrams. Lexical version 2 retains
+exact declaration identifiers up to 256 Unicode code points. Only a spelling
+present in the signature can exceed the 64-unit cap for aliases and prose.
+These terms are not model tokens. The profile counts approved files by format, identifier styles, passages,
+total and distinct terms, and letters by script in the weighted lexical terms
+(including aliases). It contains no vocabulary list or source text.
+During extraction the factory counts at most 262,144 pending references,
+including structural links to selected paths. Removed or
+unselected paths do not contribute structural links even on reuse.
+It prunes links to skipped targets before counting publication bytes.
+Before publication and when reading version 4, the factory checks that
+`schema.json`, `manifest.json` and all record shards together occupy at most
+64 MiB of UTF-8 text. The version 1 recognizer retains its original
+shard-only byte limit.
+Parts of a long Markdown section share its logical source ID but have
+distinct evidence IDs bound to the blob and exact UTF-8 byte span.
+Each section record's `digest` hashes the screened UTF-8 span after `trimEnd()`
+with SHA-256. It preserves headings and internal line endings and changes
+neither IDs nor offsets. This sensitive derived field is for copy grouping,
+not a public identifier or telemetry.
+Git supplies the information commit ID. Neither Git nor the manifest grants consent.
+
+The [local scope](database.md#repository-information) holds one digest per approved
+directory and format for this connection generation, repository, source ref and
+policy. It covers future eligible files directly in the directory. A changed
+selection gets a new revision, even if it restores an earlier set. The private scope
+digest covers the binding, revision and ordered group digests, not the source tip.
+Disconnecting clears the approvals. Neither a migrated v62 receipt nor a new
+connection starts with any approved groups.
+
+The owner’s confirmation replaces the scope and reserves an operation in one
+transaction before staging. Failure or cancellation does not undo that choice.
+A receipt deduplicates a request; a staging or sent receipt excludes another
+writer but does not verify a head. Only the latest confirmed head on this binding
+can be a known parent. Reusing its records also requires a matching scope digest,
+the verified tree digest and a compatible snapshot. After failed narrowing, the previous head remains known
+for an explicit clean rebuild but is out of date even if the source did not move.
+A compatible version 4 head without current consent can be verified again
+on a read-only connection. Locally verified version 1–3 heads allow only
+a clean rebuild. Unknown layouts are never adopted or overwritten.
+Reconciliation can settle an earlier generation’s write without transferring its trust or scope.
+
 ## Files and backups
 
 | Location in the data directory | Handling |
@@ -238,6 +306,7 @@ transaction. A verified takeover cancels the previous owner's update.
 | `backups/pre-migration-v<from>-to-v<to>-<timestamp>/` | Automatic SQLite backups before upgrading an existing schema. Includes the vault if present, never the key. No built-in three-backup rotation. |
 | `.factory-instance.sqlite` | Instance lock, not application data. |
 | `workspaces/<run-id>/` | Local Git workspace. Deleted when the run ends, or 24 hours after it needs attention. Not a source for restoring run state. |
+| `repositories/<opaque-key>.git/` | Disposable GitHub default and optional information branch histories. Protect as source, exclude from backup and retire on disconnect. No working tree or stored token. See [ADR 0044](../adr/0044-github-repository-cache.md). |
 | `agents-git/` | [Local agent Git history](../../src/server/slices/agents/git-mirror.ts). Protect it as repository content. |
 | `telemetry/otel.ndjson` | Rolling diagnostic output. Treat it as private even after sanitization. |
 | `telemetry/desktop.log` | The desktop app's own log. It says when and why the server stopped and, up to a limit, when a run or job ended. It holds no titles or tokens. |

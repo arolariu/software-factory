@@ -360,6 +360,126 @@ registration still finishes before Fastify loads ([T2](diagrams/t2-telemetry-flo
 The [client entry hook](../../src/web/hooks.client.ts) initializes browser telemetry
 before the first layout and route reads. Navigation events use route templates, not raw URLs.
 
+### Repository information
+
+The [repository information slice](../../src/server/slices/repository-information/module.ts)
+owns [manual publication](../operations.md#index-a-repository), status and recovery.
+Its owner-only discovery route groups eligible committed entries by exact
+directory and format in UTF-8 byte order. Each page and command checks the
+connection and both revisions. The server keeps at most eight reviews and
+100,000 eligible entries in memory for up to five minutes. Each review has
+its own fingerprint, expiry and paging progress. A separate digest binds
+the owner, connection and generation, repository, source ref and commit,
+information head, policy, ignore files and ordered inventory. Commands
+identify groups by sorted, unique positions already shown in that review.
+No paths or wildcard approvals come from the browser. The review also pins
+the local [scope revision](data-model.md#repository-information). Confirmation
+records the exact choices with the receipt before staging. Only those groups
+start checked on a later review of the same binding, ref and policy.
+
+`POST /api/connections/:id/repository-information/plan` takes the discovery
+fingerprint, action and selected positions. It checks language files locally. Each
+review keeps one current pack plan, bound to the session, selection and action.
+Starting another inspection of that review supersedes an earlier confirmation
+even while it checks local files. An observed change in access, repository
+identity, author or either revision retires affected reviews immediately,
+even if a later read times out. GitHub's repository response can confirm a
+change in push permission or default branch before the identity or commit
+lookup finishes. An unreported permission blocks writes but does not prove
+revocation. A timeout alone does not retire a review.
+Restoring the earlier value does not restore consent.
+The browser sends the plan's `digest` as `planDigest` on the operation, never
+a file, URL or version. A missing digest cannot authorize a transfer. Changed
+requirements need a new decision. The server rechecks authority and both tips
+before requesting each file and after installation. A verified file can
+serve another repository, but its download approval cannot.
+
+The [build](../../scripts/build-artifacts.mjs) copies just the generic parser
+JavaScript, WASM, package metadata and license to `dist/node_modules`. The
+grammar package is a development input only. The production npm install omits
+it, and the web updater prunes build dependencies before swapping directories.
+Desktop packaging copies the same isolated runtime. The
+[runtime check](../../scripts/verify-parser-runtime.mjs) rejects extra grammars;
+`--fixture` exercises real structural captures using pinned inputs from the
+development tree, not from the shipped runtime.
+
+The slice builds a structural snapshot from selected Markdown and declarations,
+checks the resulting shards and verifies both revisions before publication.
+GitHub pins the exact default branch through the Git ref endpoint, checking
+the ref name and commit object ID without requesting commit patches.
+Selection precedes blob batching, record reuse and link resolution. During
+extraction, the server yields between files after 16 ms of work so progress
+and cancellation requests can run even when all reads resolve from memory.
+One remark parse supplies headings, links and positions for masking Markdown
+destinations, reference definitions, HTML and autolinks before extracting terms.
+YAML and TOML front matter are not evidence. Adding eligible paths can require
+re-reading unchanged documents and modules: omitted links have no stored target.
+The factory recomputes the profile and graph from approved facts on every build.
+When a prior build skipped files, a moved tip can require listing the old
+pinned tree and applying its committed ignore rules to the same selection.
+If an omitted input changed, a previously missing link may now resolve.
+Otherwise the factory reuses those omissions, including the malformed count,
+without re-reading their contents. When selected links were pruned, the version
+4 manifest keeps only their counts in approved inventory order, not omitted
+paths or target hashes. Reuse charges these counts alongside retained links
+against the same extraction limits as a fresh build. Changed sources replace
+their counts. Record reuse requires matching processing versions and pack identities.
+Adoption checks the manifest’s selection digest against the confirmed groups
+before reading source content. At an older source commit, the factory applies
+the same group digests to that tree’s eligible files, not the current page
+positions. It requires the same paths, blobs and sizes in both directions,
+including files that yielded no shard. Only then does it rebuild from the
+original source and compare processing versions, counts and shard digests.
+This verification needs no Git write access. After a definite refusal,
+a fresh review can reuse staging only for the same inventory, scope revision,
+selection and author. Losing access, even during status inspection or discovery,
+discards the refused stage. A new scope immediately makes the previous snapshot
+ineligible for reuse, even if publication fails.
+Neither the issue composer nor its drafting sessions depend on this index.
+
+#### Structural index capabilities
+
+The [release catalog](../../src/server/slices/repository-information/catalog.ts)
+maps a suffix to a stable format ID and a Markdown or Tree-sitter adapter.
+Before reading selected blobs, the [adapter](../../src/server/slices/repository-information/declarations.ts)
+leases each required grammar and capture document from the verified pack
+store. It checks the grammar ABI and turns closed JSON mappings into fixed
+queries. Extraction runs offline, without builds, project plugins, repository
+code execution or inferred calls. Markdown requires no external assets.
+Records identify declarations by their original identifier byte span, not a body.
+File-scoped names use validated identifier components, not intervening text.
+If a scope is unrecognized, its declarations cannot become unqualified targets.
+Grouped parameters keep each name with its shared, screened annotation.
+Parameter annotations are kept only when every named node belongs to the
+grammar's supported type syntax. A literal, expression, comment or unknown
+node drops the annotation from both the signature and its lexical terms.
+The table gives representative supported forms, not exhaustive language coverage.
+
+| Format | Records | Outgoing references beyond containment or definition |
+|---|---|---|
+| Markdown | GFM headings, duplicate GitHub slugs, preamble and section passages | Inline links and uses of reference definitions to exact relative files and fragments |
+| TypeScript, TSX | Named classes, interfaces, methods, function signatures, type aliases and variables | Exact relative imports and re-exports |
+| JavaScript | Named classes, methods, functions and variables | Same static relative paths as TypeScript |
+| C# | Namespaces, classes, structs, records, interfaces, methods, constructors and properties | None |
+| Python | Classes and functions, including methods | None |
+| Go | Named types, functions and methods with simple receivers | None |
+| Rust | Named types, modules, traits, functions and methods in simple `impl` blocks | None |
+| Java | Classes, records, interfaces, constructors and methods | None |
+
+The [graph](../../src/server/slices/repository-information/graph.ts) keeps one edge per
+explicit relationship. Each Markdown passage has its own containment edge, so
+links from continuations remain reachable. A section slug points only to its first
+passage. A file link or import points to that file alone, never all
+its declarations. A Markdown fragment may identify a section slug or one exact,
+case-sensitive qualified declaration title in the named file. Duplicate declarations
+stay ambiguous. Missing or ambiguous fragments have no target. Omitted files
+have no links or inbound counts.
+
+Version 4 stores exact [processing identities and section digests](data-model.md#repository-information).
+Versions 1–3 are recognized only for an explicit rebuild of a locally
+verified parent. They cannot supply evidence, trigger a download or authorize
+an adoption. See [ADR 0046](../adr/0046-verify-release-pinned-index-packs.md).
+
 ## Deployment
 
 | Entry point | Process and storage |

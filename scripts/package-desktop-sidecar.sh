@@ -249,6 +249,7 @@ cp -- "$repo/package.json" "$repo/package-lock.json" "$repo/.npmrc" "$stage/"
   rm -f package-lock.json .npmrc node_modules/.package-lock.json
 )
 "$packaged_node" "$repo/scripts/bundle-desktop-server.mjs" "$stage"
+"$packaged_node" "$repo/scripts/verify-parser-runtime.mjs" "$stage/dist" --fixture
 
 rm -rf -- "$stage/node_modules/.bin" \
   "$stage/node_modules/better-sqlite3/deps" \

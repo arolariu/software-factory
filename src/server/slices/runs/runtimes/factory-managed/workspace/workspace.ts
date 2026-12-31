@@ -178,6 +178,19 @@ export function createGitWorkspacePort(options: {
     snapshotGitConfig(workspacePath);
   }
 
+  async function refreshBase(path: string, remote: string, branch: string, auth: GitAuth, signal?: AbortSignal) {
+    if (auth.seed) {
+      for (const flags of [[], ['--push']]) {
+        const { stdout } = await git(path, ['remote', 'get-url', ...flags, '--all', 'origin'], { signal });
+        const url = stdout.trimEnd();
+        if (url !== remote && !(allowLocalRemotes && normalizeForCompare(url) === normalizeForCompare(remote))) {
+          throw new Error('Workspace origin does not match the connection.');
+        }
+      }
+    }
+    await git(path, ['fetch', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { auth, signal });
+  }
+
   async function lookupRemoteBranchSha(
     cwd: string,
     branchName: string,
@@ -288,12 +301,14 @@ export function createGitWorkspacePort(options: {
     assertValidRemoteUrl(input.remoteUrl, allowLocalRemotes);
     if (!hasGitDir) {
       if (existsSync(workspacePath)) await rm(workspacePath, { recursive: true, force: true });
-      await git(
+      const seeded = await input.auth.seed?.(workspacePath, input.defaultBranch, input.remoteUrl, input.signal);
+      if (!seeded) await git(
         rootCanonical,
         ['clone', '--branch', input.defaultBranch, '--single-branch', '--no-tags', '--', input.remoteUrl, workspacePath],
         { auth: input.auth, signal: input.signal },
       );
       await configureWorkspaceGit(workspacePath, input.signal);
+      if (seeded) await refreshBase(workspacePath, input.remoteUrl, input.defaultBranch, input.auth, input.signal);
 
       const baseSha = (
         await git(workspacePath, ['rev-parse', `refs/remotes/origin/${input.defaultBranch}`], { signal: input.signal })
@@ -329,11 +344,7 @@ export function createGitWorkspacePort(options: {
     }
 
     await configureWorkspaceGit(workspacePath, input.signal);
-    await git(
-      workspacePath,
-      ['fetch', '--no-tags', 'origin', `+refs/heads/${input.defaultBranch}:refs/remotes/origin/${input.defaultBranch}`],
-      { auth: input.auth, signal: input.signal },
-    );
+    await refreshBase(workspacePath, input.remoteUrl, input.defaultBranch, input.auth, input.signal);
 
     const baseSha = (
       await git(workspacePath, ['rev-parse', `refs/remotes/origin/${input.defaultBranch}`], { signal: input.signal })

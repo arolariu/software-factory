@@ -152,7 +152,8 @@ export function openManagementRuntime(
     const configured = githubClientId
       ? createConfiguredPortal(
           db,
-          { origin, registry, localSelections: createLocalSelections(db, dataDir), keepSignedIn: options.keepSignedIn },
+          { origin, registry, repositoriesRoot: join(dataDir, 'repositories'), packsRoot: join(dataDir, 'packs'),
+            localSelections: createLocalSelections(db, dataDir), keepSignedIn: options.keepSignedIn },
           vault,
           cursorKey,
           fetchWhileOpen,

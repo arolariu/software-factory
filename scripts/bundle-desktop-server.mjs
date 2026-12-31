@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { rolldown } from 'rolldown';
 
 // Native packages have files of their own. Telemetry loads its packages by name, where a bundler can't see it.
-const OUTSIDE = /^(better-sqlite3|koffi|sharp|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
+const OUTSIDE = /^(better-sqlite3|koffi|sharp|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
 // Leaves out scripts, such as cytoscape's license-update.mjs.
 const LICENSE_FILE = /^(?:licen[cs]e|copying|notice)(?!.*\.(?:[cm]?[jt]s|json)$)/i;
 export const RULE = '='.repeat(80);
@@ -103,7 +103,10 @@ export function standardText(name) {
 }
 
 /** Returns the texts of a package's license files. Without any, its manifest has to name a license that we have the text of. */
-export function licenseTexts(folder, { name, version, license, author, authors = [author?.name ?? author ?? ''] }) {
+export function licenseTexts(folder, {
+  name, version, licenses, license = licenses?.length === 1 ? licenses[0]?.type : undefined,
+  author, authors = [author?.name ?? author ?? ''],
+}) {
   const texts = readdirSync(folder, { withFileTypes: true })
     .filter((entry) => entry.isFile() && LICENSE_FILE.test(entry.name))
     .map((entry) => readText(join(folder, entry.name)));
@@ -131,11 +134,16 @@ if (import.meta.main) {
   const stage = resolve(process.argv[2]);
   const server = resolve(import.meta.dirname, '../dist/server');
   const nodeModules = join(stage, 'node_modules');
-  const names = await bundleDesktopServer({
+  const outside = await bundleDesktopServer({
     input: join(server, 'core/composition/desktop-sidecar.js'),
     outDir: join(stage, 'dist/server/core/composition'),
     sql: ['schema', 'migrations'].map((folder) => join(server, 'core/persistence', folder)),
   });
+  // The isolated runtime lives beside dist/server, never in the production npm install.
+  const parser = '@vscode/tree-sitter-wasm';
+  if (!outside.includes(parser)) throw new Error('Missing external Tree-sitter runtime');
+  cpSync(join(server, '../node_modules', parser), join(stage, 'dist/node_modules', parser), { recursive: true });
+  const names = outside.filter(name => name !== parser);
   // The code of what goes may be in the server's bundle or the portal's, so its license stays.
   mkdirSync(join(stage, 'licenses'), { recursive: true });
   writeFileSync(join(stage, 'licenses/THIRD-PARTY.txt'), thirdPartyLicenses(nodeModules, names));

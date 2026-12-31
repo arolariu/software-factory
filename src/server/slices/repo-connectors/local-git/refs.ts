@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { ApiFailure } from '../../../core/http/problems.js';
@@ -8,9 +9,11 @@ export type GitRoot = Pick<LocalRepository, 'root' | 'gitDir' | 'identity'>;
 export interface RefChange { ref: string; expected: string | null; next?: string }
 const zero = '0'.repeat(40);
 export const objectId = /^[a-f0-9]{40}$/;
+export const blobId = (bytes: Uint8Array) =>
+  createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 
 export function branchRef(branch: string): string {
-  if (!branch || /[\s\0\\~^:?*[\x7f]/u.test(branch) || branch.includes('..') ||
+  if (!branch || /[\x00-\x20\\~^:?*[\x7f]/u.test(branch) || branch.includes('..') ||
     branch.includes('@{') || branch.startsWith('-') || branch.endsWith('.') ||
     branch.split('/').some((part) => !part || part.startsWith('.') || part.endsWith('.lock'))) {
     throw new ApiFailure('INVALID_REQUEST');
@@ -23,6 +26,7 @@ export async function branchHead(repo: GitRoot, branch: string): Promise<string 
   checkRepository(repo);
   const ref = branchRef(branch);
   const result = await gitText(repo.root, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', ref]);
+  checkRepository(repo);
   const row = result.split('\n').find((line) => line.startsWith(`${ref}\0`));
   if (!row) return null;
   const [, sha, symbolic] = row.split('\0');
@@ -74,7 +78,7 @@ export async function assertUnoccupied(repo: GitRoot, branches: readonly string[
 }
 
 /** Compare all old values before publishing any update. Only direct, fast-forward branch writes are allowed. */
-export async function commitRefs(repo: GitRoot, changes: readonly RefChange[]): Promise<void> {
+export async function commitRefs(repo: GitRoot, changes: readonly RefChange[], beforeCommit?: () => void): Promise<void> {
   checkRepository(repo);
   const commands: string[] = [];
   for (const { ref, expected, next } of changes) {
@@ -114,6 +118,7 @@ export async function commitRefs(repo: GitRoot, changes: readonly RefChange[]): 
         const current = worktreeDirs(repo);
         if (current.length !== dirs.length || current.some((dir, i) => dirs[i] !== dir) ||
           locks.some((lock) => !existsSync(lock))) throw new ApiFailure('LOCAL_GIT_CHECKED_OUT');
+        beforeCommit?.();
       },
     });
   } finally {

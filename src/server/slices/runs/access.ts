@@ -39,6 +39,7 @@ async function token(read: () => Promise<string>): Promise<string> {
 /** Opens repository, agent-task, and local ports bound to the run's identity and generation. */
 export function createRunAccess(deps: {
   identity: AccessIdentity;
+  seedWorkspace?: ((owner: Requester, id: string, generation: number) => NonNullable<GitAuth['seed']>) | undefined;
   fetcher: typeof fetch;
   localGit?: LocalGitPort | undefined;
 }): RunAccessService {
@@ -142,7 +143,8 @@ export function createRunAccess(deps: {
         const latest = verifyRunConnection(requester, run);
         if (latest.grantId === null) throw new RunAccessLost('ACCOUNT_CHANGED');
         const accessToken = await token(async () => (await identity.readTokens(latest.grantId, requester)).accessToken);
-        return { username: 'x-access-token', token: accessToken };
+        return { username: 'x-access-token', token: accessToken,
+          ...(deps.seedWorkspace && { seed: deps.seedWorkspace(requester, latest.id, latest.generation) }) };
       };
       const copilotToken = async (): Promise<string> => {
         const latest = verifyRunConnection(requester, run);

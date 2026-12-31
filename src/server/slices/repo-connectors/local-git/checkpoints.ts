@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   LocalBranch, LocalCheckpoint, LocalComment, LocalIssue, LocalPull, TrackerPull, type LocalEntry, type LocalRunArchive,
 } from '../../../../shared/slices/artifacts/local-records.js';
@@ -6,13 +5,10 @@ import { RUN_SNAPSHOT_MAX_BYTES } from '../../../../shared/slices/artifacts/cons
 import { ApiFailure } from '../../../core/http/problems.js';
 import type { RunRecord } from '../../runs/types.js';
 import { gitBytes } from './git.js';
-import { branchHead } from './refs.js';
+import { blobId, branchHead } from './refs.js';
 import { validateStandalone } from './standalone.js';
 import type { LocalBinding } from './store.js';
 import { jsonEntry, readRecord, trackerPaths, type LocalTracker } from './tracker.js';
-
-const blobId = (bytes: Uint8Array) =>
-  createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 
 export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
   async function write(run: RunRecord, build: (source: { issueRevision: number; baseSha: string }) => {

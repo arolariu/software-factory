@@ -22,7 +22,8 @@ ARG BUILD_RUN_URL=
 # Nothing else would notice a stray file or a secret in src/. Stop at one before the slow checks.
 RUN --network=none npm test -- src/server/core/source-files.test.ts
 # Bound parallel database and server startups on shared build VMs without relaxing test deadlines.
-RUN --network=none npm run check && npm test -- --maxWorkers=2 && npm run build
+RUN --network=none npm run check && npm test -- --maxWorkers=2 && npm run build \
+    && node scripts/verify-parser-runtime.mjs dist --fixture
 RUN rm dist/server/slices/identity/copilot-access.js dist/server/core/composition/desktop-sidecar.js dist/server/slices/runs/proofs/prove-team-runs.js dist/server/slices/runs/proofs/proof-steps.js
 
 FROM npm-base AS prod-deps
@@ -41,6 +42,8 @@ ENV NODE_ENV=production PORT=3000 FACTORY_DATA_DIR=/data
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/dist ./dist
+RUN --network=none --mount=type=bind,from=build,source=/app/scripts,target=/build-scripts \
+    node /build-scripts/verify-parser-runtime.mjs dist
 COPY scripts/healthcheck.sh ./healthcheck.sh
 USER node
 EXPOSE 3000

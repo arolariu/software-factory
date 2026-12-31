@@ -1,4 +1,4 @@
 {
   "tags": ["web/repo-connectors"],
-  "exports": ["LocalGitConnect.svelte"]
+  "exports": ["LocalGitConnect.svelte", "GitHubCache.svelte"]
 }
