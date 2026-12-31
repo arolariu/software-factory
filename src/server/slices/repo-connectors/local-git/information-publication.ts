@@ -75,9 +75,10 @@ export function informationPublication(binding: LocalBinding, verifyBinding: () 
       if (!author || !message) throw new ApiFailure('LOCAL_GIT_DRIFT');
       return { author, parents: parents ? parents.split(' ') : [], message: message.trimEnd() };
     },
-    async readTree(oid: string) {
+    async readTree(oid: string, signal?: AbortSignal) {
       check(oid);
-      const files = await readInformation(binding.root, oid, AbortSignal.timeout(60_000), binding.bare);
+      const timeout = AbortSignal.timeout(60_000);
+      const files = await readInformation(binding.root, oid, signal ? AbortSignal.any([signal, timeout]) : timeout, binding.bare);
       verifyBinding();
       return files;
     },

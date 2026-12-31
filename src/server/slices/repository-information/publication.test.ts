@@ -38,6 +38,26 @@ it('rejects unlisted, duplicate, oversized or substituted GitHub information blo
   await expect(git.readTree(head)).rejects.toThrow('Invalid information blob');
 });
 
+it('stops GitHub tree hydration before requesting another blob after cancellation', async () => {
+  const controller = new AbortController();
+  const sha = 'a'.repeat(40);
+  let reads = 0;
+  const git = githubPublication({
+    ref: async () => 'not_modified',
+    async request(path) {
+      if (path.startsWith('/git/commits/')) return { sha, tree: { sha } };
+      if (path.startsWith('/git/trees/')) return { truncated: false, tree:
+        ['manifest.json', 'schema.json'].map(path => ({ sha, path, size: 2, type: 'blob', mode: '100644' })) };
+      reads++;
+      controller.abort();
+      return { sha, content: 'e30=', encoding: 'base64' };
+    },
+    async createCommitOnBranch() { throw new Error('unexpected write'); },
+  });
+  await expect(git.readTree(sha, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(reads).toBe(1);
+});
+
 it('sends only changed paths on GitHub and refuses an oversized diff before dispatch', async () => {
   const parent = 'b'.repeat(40), next = 'c'.repeat(40);
   const changes: unknown[] = [];
