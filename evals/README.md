@@ -91,6 +91,47 @@ plus the eight-grant reserve, not JS heap. RSS includes the test process and
 worker; model bytes include the notice. See the separate embedding checks
 for CPU qualification and real connector costs.
 
+### First ranking-v1 comparison (policy 3)
+
+**Hold.** `npm run eval -- ranking` exited 1 on `df7366feb`. All four
+encoders passed the separate embedding experiment. Only Granite 97M passed
+end-to-end among the four. Granite 311M, Bekko A8M and Bekko A25M each
+returned evidence on two unsupported controls. Keep those three out of
+owner selection. Do not calibrate on this comparison.
+
+On the six frozen repositories every current reader found all 78 target
+candidates. Columns show equally weighted repository MRR@8 before and
+after admission, then the raw number of answers in the first eight.
+The original readers have no comparable intermediate observations.
+
+| Reader | English (24) | Multilingual (54) | Final MRR change vs original #213 (EN / multi) |
+| --- | --- | --- | --- |
+| Original #212 | - / .4528 / 14 | - / .1019 / 6 | -.0917 / -.0671 |
+| Original #213 | - / .5445 / 21 | - / .1690 / 14 | - |
+| BGE control | .7302 / .5278 / 14 | .3075 / .2429 / 17 | -.0167 / +.0739 |
+| Granite 97M | .7944 / .7861 / 22 | .4896 / .5485 / 39 | +.2416 / +.3795 |
+| Granite 311M | .7727 / .8060 / 23 | .5545 / .7213 / 51 | +.2615 / +.5523 |
+| Bekko A8M | .8410 / .8389 / 22 | .5050 / .5826 / 39 | +.2944 / +.4136 |
+| Bekko A25M | .8160 / .8111 / 22 | .5473 / .6543 / 42 | +.2666 / +.4853 |
+
+No current reader returned excluded copies, missed literal controls,
+made a false direct claim or failed exact resolution. BGE multilingual
+results are diagnostic. `npm run eval -- historical` also exited 1:
+one v3 answer-target check returned five of six, with 14 other tests
+passing. The earlier v4 failures remain recorded separately.
+
+Windows x64, Node 24.22.3, isolated CPU runs. Ranges below span the six
+repositories, not six percentiles of pooled queries. Each index was at
+most 115,860 bytes and the largest retained charge was 1,275,204 bytes.
+
+| Recipe | Warm search p50 / p95 (ms) | Resolve p95 (ms) | Cold model (ms) | Peak RSS (KiB) |
+| --- | --- | --- | ---: | ---: |
+| BGE | 8–13 / 10–25 | 1.7–3.7 | 426 | 369,276 |
+| Granite 97M | 156–173 / 171–277 | 1.7–2.6 | 1,710 | 728,200 |
+| Granite 311M | 371–381 / 388–512 | 1.8–2.7 | 3,108 | 1,221,008 |
+| Bekko A8M | 188–198 / 206–290 | 1.6–2.4 | 1,754 | 863,284 |
+| Bekko A25M | 252–262 / 278–334 | 1.5–2.5 | 2,310 | 974,012 |
+
 ## Encoder qualification
 
 Run from the repository root with the project's pinned Node and npm:
