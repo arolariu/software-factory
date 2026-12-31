@@ -600,10 +600,11 @@ and can miss relevant evidence; no result proves a name is absent.
 Let an active build finish, recheck access and both branch tips,
 and review the selection before refreshing a
 stale index. A new folder needs explicit approval and re-indexing.
-Query exclusions do not change your approved folders. They
-also exclude copies of a Markdown section, even under a different path
-or with different trailing whitespace.
-The in-memory search cache holds up to four snapshots within 80 MiB.
+Query exclusions do not change your approved folders. Markdown
+copies are excluded together when their verified passage digests match.
+Trailing whitespace is ignored, but word order matters.
+The in-memory search cache holds up to four snapshots within 80 MiB,
+including exclusion masks for up to 16 simultaneous readers.
 If one snapshot alone exceeds that budget, review fewer groups and
 confirm a smaller index. A busy cache can be retried after other reads finish.
 

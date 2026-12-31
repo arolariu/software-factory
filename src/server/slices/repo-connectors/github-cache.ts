@@ -221,7 +221,11 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
       },
       list: (commit: string, signal: AbortSignal) => read(dir => listTree(dir, commit, signal), signal, commit),
       batch: (files: Parameters<typeof readBatch>[1], signal: AbortSignal) => read(dir => readBatch(dir, files, signal), signal),
-      readTree: (head: string) => read(dir => readInformation(dir, head, entry.controller.signal), entry.controller.signal, undefined, head),
+      readTree(head: string, signal?: AbortSignal) {
+        const abort = signal ? AbortSignal.any([signal, entry.controller.signal]) : entry.controller.signal;
+        abort.throwIfAborted();
+        return read(dir => readInformation(dir, head, abort), abort, undefined, head);
+      },
       publish: (candidate: Parameters<typeof pushInformation>[1]) =>
         use(dir => pushInformation(dir, candidate, () => authorize(owner, id), () => guard(owner, id, entry),
           entry.ref, entry.controller.signal),

@@ -8,7 +8,7 @@ import { bindingDigest } from './discovery.js';
 import { recipes } from './model-catalog.js';
 import { contextChange, failure, knownHead, observationState, observe, requireBinding, scopeOf, selectionFor, withEncoder } from './operations.js';
 import { checkedRankingPolicy, defaultRankingPolicy, queryPolicyVersion, rank } from './ranking.js';
-import { checkedExclusions, checkedRetrievalPolicy, defaultRetrievalPolicy, retrievalChannels, retrieve } from './retrieval.js';
+import { checkedExclusions, checkedRetrievalPolicy, defaultRetrievalPolicy, maxReaders, retrievalChannels, retrieve } from './retrieval.js';
 import { EvidenceFailure, readSelection, selected } from './selection.js';
 import type { informationStore } from './store.js';
 import {
@@ -145,8 +145,8 @@ async function checked(deps: InformationDeps, store: Store, read: () => Promise<
   const ctx = { ...observed, ...trust, descriptor, store, check, verify };
   function check() {
     signal.throwIfAborted();
-    const selected = selectionFor(deps, observed.id);
-    if (observed.recipe !== selected.recipe) throw new Error('INCOMPATIBLE');
+    const selected = selectionFor(deps, ctx.id);
+    if (ctx.recipe !== selected.recipe) throw new Error('INCOMPATIBLE');
     if (admission(deps, store, ctx).cacheKey !== trust.cacheKey) throw new Error('UNVERIFIED');
     return selected.embedding;
   }
@@ -211,6 +211,7 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
   const stop = () => clear();
   const observer = observationState(store, { watch, clear, stop });
   async function current(owner: Requester, id: string, signal: AbortSignal, purpose: 'candidates' | 'search' | 'resolve' = 'candidates') {
+    if (active.size >= maxReaders) throw new Error('CACHE_UNAVAILABLE');
     // Capture identities, not just digests: an old observation must not
     // retire a new incarnation of the same binding after restoration.
     const previous = knownKeys(owner, id);
@@ -231,6 +232,10 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
     function failed(error: unknown): never {
       // A caller cancellation must not mask a distinct, definitive provider denial.
       if (request.controller.signal.aborted || (signal.aborted && signal.reason === error)) throw signal.reason;
+      if (denied(error)) {
+        observer.reviews.retire(owner, id);
+        observer.clear(id);
+      }
       if (!(error instanceof EvidenceFailure)) {
         request.controller.abort(error);
         if (request.cacheKey) watchKeys([request.cacheKey]).rejected(error);

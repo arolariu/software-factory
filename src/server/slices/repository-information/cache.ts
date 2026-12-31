@@ -32,7 +32,7 @@ async function verifyAdoption(ctx: Context, prior: NonNullable<ReturnType<typeof
 }
 
 async function hydrate(ctx: Context, head: string, adopted: boolean, signal: AbortSignal) {
-  const tree = await ctx.git.readTree(head);
+  const tree = await ctx.git.readTree(head, signal);
   ctx.check();
   const { author } = await ctx.git.commit(head);
   ctx.check();
@@ -71,14 +71,18 @@ function pool() {
     entry.retired = true;
     dispose(entry);
   }
-  function makeRoom(bytes: number) {
+  function victims(bytes: number) {
     if (bytes > maxCorpusBytes) throw new Error('LIMIT_EXCEEDED');
-    const fits = () => count < maxSnapshots && used + bytes <= maxCorpusBytes;
+    const idle: [SnapshotKey, Entry][] = [];
+    let projected = used + bytes;
     for (const [key, entry] of available) {
-      if (fits()) return;
-      if (!entry.borrowers) retire(key, entry);
+      if (count - idle.length < maxSnapshots && projected <= maxCorpusBytes) break;
+      if (entry.borrowers) continue;
+      idle.push([key, entry]);
+      projected -= entry.corpus.bytes + grantBytes;
     }
-    if (!fits()) throw new Error('CACHE_UNAVAILABLE');
+    if (count - idle.length >= maxSnapshots || projected > maxCorpusBytes) throw new Error('CACHE_UNAVAILABLE');
+    return idle;
   }
   function borrow(key: SnapshotKey, entry: Entry) {
     available.delete(key);
@@ -106,10 +110,10 @@ function pool() {
       const entry = available.get(key);
       return entry && borrow(key, entry);
     },
-    makeRoom,
+    victims,
     put(key: SnapshotKey, ctx: Context, corpus: Corpus) {
       ctx.check();
-      makeRoom(corpus.bytes + grantBytes);
+      for (const [victim, entry] of victims(corpus.bytes + grantBytes)) retire(victim, entry);
       // A cleared handle must not spring back to life if the same grant is restored.
       const snapshot = randomUUID();
       count++;
@@ -151,7 +155,8 @@ export function snapshotCache() {
       if (queued) await ctx.verify();
       const existing = cache.get(key);
       if (existing) return existing;
-      cache.makeRoom(0);
+      // Do not revoke idle grants until the new corpus has passed verification.
+      cache.victims(0);
       const corpus = await hydrate(ctx, ctx.head, ctx.adopted, signal);
       try {
         await ctx.verify();

@@ -469,8 +469,10 @@ alone does not revoke trusted reads.
 Classic Git uses the approved root and committed target, never working files.
 
 Up to four verified snapshots share an 80 MiB in-memory budget for retained
-records, decoded vectors, SQLite pages, graph and query permissions. This is
-an accounting limit, not process RSS. Cold loads check the published tree;
+records, decoded vectors, SQLite pages, graph, query permissions and exclusion
+masks. At most 16 concurrent readers share the cache. Each mask reserves one
+byte per record, with copies sharing a slot. This is an accounting limit,
+not process RSS. Cold loads check the published tree;
 adopted snapshots also require a local rebuild and comparison. One hydration
 runs at a time with up to eight waiting readers. Warm discovery still verifies
 access and both tips but reads no source blobs.
@@ -484,7 +486,8 @@ At least one direct channel must be enabled. The per-channel limit is 1–64
 observations (default 64, at most 256 total), not a final result count.
 Only eligible direct hits seed one hop, with 1–8 distinct seeds and 1–8
 targets per seed (both default 8). Only an explicit link between verified
-records qualifies; a file link never identifies a declaration.
+records qualifies. The entire link must fit in the origin passage; a file
+link never identifies a declaration.
 
 Changing the policy reuses the same verified corpus. Disabling semantic
 search skips query inference and opens no model on a warm read. A cold
