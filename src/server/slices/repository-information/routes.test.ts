@@ -17,6 +17,7 @@ vi.setConfig({ testTimeout: 300_000 });
 async function authenticatedRoutes(texts?: Map<string, string>) {
   const { service, owner, connectionId, state, deps } = await evaluationFixture(texts);
   deps.bindings = () => [{ id: connectionId, generation: state.generation, host: 'local', repositoryId: '42' }];
+  deps.localGeneration = () => state.generation;
   const app = Fastify({ ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } } });
   app.setErrorHandler(problemHandler);
   const origin = 'https://factory.example';

@@ -75,7 +75,7 @@ export function bindings(deps: InformationDeps, owner: Requester): Binding[] {
 function connection(deps: InformationDeps, owner: Requester, id: string) {
   const target = bindings(deps, owner).find(item => item.id === id);
   if (!target) throw new ApiFailure('NOT_FOUND');
-  if (deps.localGeneration && deps.localGeneration(owner, id) !== target.generation) throw new ApiFailure('ACCESS_DENIED');
+  if (deps.localGeneration?.(owner, id) !== target.generation) throw new ApiFailure('ACCESS_DENIED');
   return target;
 }
 

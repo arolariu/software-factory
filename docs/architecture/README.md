@@ -380,6 +380,9 @@ Owner-only `GET /api/repository-information/defaults` and
 [versioned settings](../../src/shared/slices/repository-information/configuration.ts)
 and release bounds. Preview a factory replacement with `POST /api/repository-information/defaults/preview`.
 It checks every effective policy and lists affected connection IDs and rebuilds.
+Defaults and pack reviews use stored repository identities, including those awaiting
+reauthorization, so narrowing still retires their disabled folder approvals.
+Reading or saving an override requires current access to that connection only.
 `PUT` requires the preview digest and expected revision; the connection `PUT` instead
 replaces a sparse override with the binding token and both expected revisions. Both
 require CSRF and a request ID. Reload after a conflict. Repeating the same confirmed

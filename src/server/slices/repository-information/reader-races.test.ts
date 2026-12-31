@@ -10,6 +10,7 @@ const signal = new AbortController().signal;
 it('rejects in-flight retrieval across a saved query policy A-B-A', async () => {
   const { owner, id, deps, service, state, search } = await fixture();
   deps.bindings = () => [{ id, generation: state.generation, repositoryId: '42', host: 'local' }];
+  deps.localGeneration = () => state.generation;
   const other = createRepositoryInformationModule(deps);
   onTestFinished(other.stop);
   const encoder = await deps.embedding.open(signal);

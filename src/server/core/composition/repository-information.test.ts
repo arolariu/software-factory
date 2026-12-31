@@ -16,6 +16,44 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('isolates an unbound GitHub grant without reviving narrowed approvals after app replacement', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Keel'], ['helm.js', 'export class Rudder {}']]));
+  const { owner, id, index, costs } = pair.github;
+  const signal = new AbortController().signal;
+  await index();
+  const original = pair.github.module.configuration(owner, id);
+  const review = await pair.github.module.discover(owner, id, signal);
+  expect(review.groups.find(group => group.format === 'javascript')?.approved).toBe(true);
+  const service = await pair.restart('replacement');
+  const session = pair.signIn();
+  const before = costs();
+  expect(() => service.configuration(owner, id)).toThrow('ACCESS_DENIED');
+  expect(() => service.saveConfiguration(owner, id, { version: 1, requestId: 'denied', binding: original.binding,
+    expectedRevision: 0, defaultsRevision: 0, override: {} })).toThrow('ACCESS_DENIED');
+  const classic = service.configuration(owner, pair.classic.id);
+  expect(service.saveConfiguration(owner, classic.connectionId, { version: 1, requestId: 'classic', binding: classic.binding,
+    expectedRevision: 0, defaultsRevision: 0, override: { formats: ['markdown'] } }).effective.formats).toEqual(['markdown']);
+  const pack = { version: 1, packId: 'javascript', action: 'remove' } as const;
+  await expect(service.packs.storage(owner, session)).resolves.toMatchObject({
+    packs: expect.arrayContaining([expect.objectContaining({ id: 'javascript', affected: [id] })]),
+  });
+  await expect(service.packs.plan(owner, session, pack)).resolves.toMatchObject({ affected: [id] });
+  for (const formats of [['markdown'], null]) {
+    const { revision, settings } = service.defaults();
+    const proposal = { version: 1 as const, expectedRevision: revision, settings: { ...settings, formats } };
+    const preview = service.previewDefaults(owner, proposal);
+    expect(preview.affected).toEqual([{ connectionId: id, rebuild: true }]);
+    service.saveDefaults(owner, { ...proposal, requestId: `change-${revision}`, previewDigest: preview.digest });
+  }
+  expect(costs()).toEqual(before);
+  const restored = await pair.restart();
+  expect(restored.configuration(owner, id).binding).toBe(original.binding);
+  const groups = (await restored.discover(owner, id, signal)).groups;
+  expect(groups.find(group => group.format === 'javascript')?.approved).toBe(false);
+  expect(groups.find(group => group.format === 'markdown')?.approved).toBe(true);
+  expect((await restored.status(owner, id)).state).toBe('stale');
+});
+
 it('applies saved format settings only to the verified GitHub or Classic connection', async () => {
   const pair = await pairedRepositories(new Map([['README.md', '# Keel'], ['helm.js', 'export class Rudder {}']]));
   const { module, owner } = pair.github;

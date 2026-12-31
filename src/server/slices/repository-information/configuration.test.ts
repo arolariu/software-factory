@@ -16,6 +16,7 @@ async function fixture() {
     INSERT INTO repo_connections(id,repo_id,user_id,identity_id,connected_at) VALUES ('second','two','owner','actor',1)`);
   deps.bindings = () => [{ id: a, generation: state.generation, host: 'local', repositoryId: '42' },
     { id: b, generation: 1, host: 'github.com', repositoryId: '42' }];
+  deps.localGeneration = (_, id) => id === a ? state.generation : 1;
   onTestFinished(service.stop);
   let request = 0;
   const read = (id = a) => service.configuration(owner, id);
@@ -32,6 +33,14 @@ async function fixture() {
   }
   return { ...base, a, b, read, save, propose };
 }
+
+it('never treats impact metadata alone as authority for repository settings', async () => {
+  const { a, owner, deps, read, service } = await fixture();
+  delete deps.localGeneration;
+  expect(() => read()).toThrow('ACCESS_DENIED');
+  expect(() => service.saveConfiguration(owner, a, { version: 1, binding: '0'.repeat(64), requestId: 'missing-authority',
+    expectedRevision: 0, defaultsRevision: 0, override: {} })).toThrow('ACCESS_DENIED');
+});
 
 it('inherits individual weights and fields across restarts without changing another repository', async () => {
   const { a, b, owner, deps, read, save, propose } = await fixture();

@@ -180,13 +180,7 @@ export function createConfiguredPortal(
   const embedding = setup.embedding ?? localEmbedding(packs, setup.modelForConnection);
   const repositoryInformation = createRepositoryInformationModule({
     db, embedding,
-    bindings: owner => listRepositories(owner).items.flatMap(({ id, provider }) => {
-      if (provider !== 'github' && provider !== 'local_git') return [];
-      const connection = resolveRepository(id, owner);
-      if (!connection) throw new ApiFailure('ACCESS_DENIED');
-      const { generation, repositoryId, target } = connection;
-      return [{ id, generation, repositoryId, host: target.host }];
-    }),
+    bindings: owner => [...identity.githubRepositoryMetadata(owner), ...(localGit?.repositoryMetadata(owner) ?? [])],
     sessionOwner: session => identity.resolveRequester(session),
     ...(packs && { packs }),
     localGeneration(owner, id) {

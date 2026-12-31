@@ -148,6 +148,8 @@ export interface IdentityModule extends Omit<IdentityPort, 'copilotCatalog'> {
   recordRepositoryDenial(requester: Requester, intent: Intent, subject: string, pending?: () => boolean): void;
   disconnectRepository(connectionId: string, requester: Requester): void;
   connectionGeneration(connectionId: string, requester: Requester): number | undefined;
+  /** Stored GitHub identities for local impact checks only, never proof of access. */
+  githubRepositoryMetadata(requester: Requester): { id: string; generation: number; host: string; repositoryId: string }[];
   repositoryContext(connectionId: string, requester: Requester): IdentityRepositoryContext | undefined;
   markConnectionVerified(connectionId: string, requester: Requester, generation: number): void;
   accessCheckedAt(connectionId: string, requester: Requester): number | null;
@@ -680,6 +682,11 @@ export function createIdentity({
     recordRepositoryDenial,
     disconnectRepository: store.disconnectRepository,
     connectionGeneration: (id, requester) => getConnection(id, requester.id)?.generation,
+    githubRepositoryMetadata(requester) {
+      return store.listConnections(requester.id).filter(row => row.provider === 'github').map(row => ({
+        id: row.id, generation: row.generation, host: row.canonical_host, repositoryId: row.provider_repo_id,
+      }));
+    },
     repositoryContext(connectionId: string, requester: Requester): IdentityRepositoryContext | undefined {
       const row = getConnection(connectionId, requester.id);
       if (!row?.grant_id) return undefined;

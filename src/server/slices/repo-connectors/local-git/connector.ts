@@ -224,6 +224,9 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
   }
 
   return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems,
+    repositoryMetadata(requester: Requester) {
+      return all.all(requester.id).map(({ id, generation, repositoryId }) => ({ id, generation, repositoryId, host: 'local' }));
+    },
     standalone: (binding: LocalBinding) => localStandalone(binding, tracker(binding)),
     media, image, documentation, runHost, checkpoints,
     informationSource: (binding: LocalBinding) => informationSource(binding, informationGuard(binding)),

@@ -31,6 +31,7 @@ async function fixture() {
   });
   deps.packs = packStore(root, fetcher);
   deps.bindings = () => [{ id: connectionId, generation: state.generation, host: 'local', repositoryId: '42' }];
+  deps.localGeneration = () => state.generation;
   deps.sessionOwner = () => owner;
   app.setErrorHandler(problemHandler);
   registerInformationRoutes(app, createSessionGuards({ origin, resolveRequester: () => owner, verifyCsrf: () => true }), service);
