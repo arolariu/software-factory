@@ -92,13 +92,18 @@
     <label for="embedding-model"><strong>Embedding model</strong></label>
     {@render origin('Embedding model', !draft.model, pin => change(copy => set(copy, 'model', pin ? value.model : undefined)))}
   </div>
-  <select id="embedding-model" value={value.model}
+  <select id="embedding-model" value={value.model} aria-describedby="model-details"
     onchange={event => change(copy => { copy.model = event.currentTarget.value; })}>
     {#each catalog.models as item (item.id)}
-      <option value={item.id} disabled={!item.ready}>{`${item.label} · ${size(item.bytes)} · ${item.ready ? 'Ready' : 'Held'}`}</option>
+      <option value={item.id} disabled={!item.ready}>
+        {item.id === model.id ? item.label : `${item.label} · ${size(item.bytes)}`}
+      </option>
     {/each}
   </select>
-  <p class="muted">Runs locally. Changing the model requires re-indexing.</p>
+  <p class="muted" id="model-details">
+    Model size: {size(model.bytes)}. Runs locally. Changing models requires re-indexing.
+    {#if catalog.models.some(item => !item.ready)}Disabled models are on hold after failing tests for unsupported queries.{/if}
+  </p>
 </div>
 <details>
   <summary><strong>Retrieval</strong> <span class="muted">{`${value.retrieval.perChannel} candidates per channel`}</span></summary>

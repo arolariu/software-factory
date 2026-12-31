@@ -569,9 +569,10 @@ the work scope.
   detection considers every supported format. You can explicitly choose
   automatic detection even when the factory uses a narrower list. Disabling
   a format clears its folder approvals. Enabling it again does not restore them.
-- **Embedding model** lists each release recipe's size. Held models are not
-  available for selection or download. Only Granite 97M Multilingual R2 is
-  ready in this release. Changing the effective model or formats requires
+- **Embedding model** shows model sizes, not installation status. Disabled
+  models failed tests for unsupported queries and are held back from selection
+  and download. Only Granite 97M Multilingual R2 passed in this release.
+  Check **Pack storage** for installed files. Changing the effective model or formats requires
   reviewing folders and rebuilding before using the new index.
 - **Retrieval** and **Ranking** affect subsequent searches without re-indexing.
   Keep at least one direct channel on. Its weight must be positive; disabled

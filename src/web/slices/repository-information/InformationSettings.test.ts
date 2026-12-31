@@ -91,6 +91,16 @@ it('shows model costs without starting a download', async () => {
   const held = models.element().querySelector('option[value="bekko8"]');
   expect(held).toHaveProperty('disabled', true);
   expect(held?.textContent).toContain('164.5 MB');
+  const selected = models.element().querySelector('option:checked');
+  expect(selected?.textContent).not.toMatch(/Ready|Installed/i);
+  const description = document.getElementById(models.element().getAttribute('aria-describedby')!);
+  expect(description?.textContent).toMatch(/123\.6 MB.*disabled models.*unsupported queries/i);
+  button('Override Embedding model').element().focus();
+  await userEvent.tab();
+  await expect.element(models).toHaveFocus();
+  await userEvent.keyboard('{ArrowDown}');
+  await expect.element(models).toHaveValue('granite');
+  await expect.element(save).toBeDisabled();
   await expect.element(page.getByText('123.6 MB', { exact: true }).first()).toBeVisible();
   await expect.element(page.getByText(/Fast drafting/)).toBeVisible();
   expect(writes).toEqual([]);
@@ -460,6 +470,16 @@ it('keeps the estimate to the right or immediately before actions at narrow widt
       await page.viewport(width, 720);
       await expect.element(costs).toBeVisible();
       const a = fields.element().getBoundingClientRect(), b = costs.element().getBoundingClientRect();
+      if (width === 320) {
+        const model = page.getByRole('combobox', { name: 'Embedding model' }).element() as HTMLSelectElement;
+        const style = getComputedStyle(model);
+        const context = document.createElement('canvas').getContext('2d')!;
+        context.font = style.font;
+        const text = model.selectedOptions[0]!.text;
+        const available = model.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 20;
+        expect(text).toContain('Granite 97M Multilingual R2');
+        expect(context.measureText(text).width).toBeLessThanOrEqual(available);
+      }
       if (width >= 1080) {
         expect(b.left).toBeGreaterThanOrEqual(a.right - 1);
         expect(review.element().getBoundingClientRect().bottom, `${width}px wide`).toBeLessThanOrEqual(720);
