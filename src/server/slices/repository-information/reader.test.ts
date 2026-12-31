@@ -22,6 +22,7 @@ import { fixtureRanking } from './ranking.test-helper.js';
 import { evidenceReader } from './reader.js';
 import * as retrieval from './retrieval.js';
 import { EvidenceFailure, grantBytes } from './selection.js';
+import * as snapshots from './snapshot.js';
 import { validateSnapshot } from './snapshot.js';
 import { informationStore } from './store.js';
 import type { EvidenceSelection, InformationDeps } from './types.js';
@@ -98,6 +99,22 @@ it('copies both policies before access and never opens a disabled semantic chann
   const resolve = (index: number) => service.resolve(owner, id, { snapshot: result.snapshot!, id: all.hits[index]!.id }, signal);
   await expect(resolve(1)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
   await expect(resolve(0)).resolves.toMatchObject({ text: 'WindUp()' });
+});
+
+it('validates explicit ranking against the connection adapter before using its scores', async () => {
+  const encoder = syntheticEncoder();
+  const adapter = ranking.rankingAdapter(encoder.descriptor, { model: 'local', threshold: 0.85, corroboration: 0.7 });
+  const selected = { ...syntheticEmbedding(encoder), ranking: adapter };
+  const binding = { ...syntheticEmbedding(), forConnection: () => selected };
+  const { service, owner, connectionId: id, index } = await evaluationFixture(texts, binding);
+  onTestFinished(service.stop);
+  await index();
+  const policy = { ...adapter.defaults() };
+  const pending = service.search(owner, id, { text: '海温' }, signal, retrieval.defaultRetrievalPolicy, policy);
+  policy.threshold = 0.5;
+  expect(await pending).toMatchObject({ reason: null, support: 'direct' });
+  await expect(service.search(owner, id, { text: '海温' }, signal, retrieval.defaultRetrievalPolicy, policy))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
 });
 
 it('binds the selected admission profile to the checked recipe, not the process default or caller', async () => {
@@ -883,6 +900,24 @@ it('refuses out-of-budget observations from a selected adapter instead of issuin
   onTestFinished(unproven.stop);
   expect(await unproven.candidates(owner, id, { text: 'two' }, signal, policy))
     .toEqual({ reason: 'UNVERIFIED', candidates: [], snapshot: null });
+});
+
+it('does not grant graph evidence from a separate definition on old or upgraded snapshots', async () => {
+  const { index, reader, owner, id } = await fixture(new Map([
+    ['map.md', '# Beacon\n[go][r] [local](other.md#near)\n\n# Notes\n\n[r]: target.md#rotor'],
+    ['target.md', '# Rotor'], ['other.md', '# Near'],
+  ]));
+  const build = snapshots.buildSnapshot;
+  using old = vi.spyOn(snapshots, 'buildSnapshot').mockImplementationOnce((input, cancel) =>
+    build({ ...input, reproduceGraph5: true }, cancel));
+  await index();
+  expect(old).toHaveBeenCalledOnce();
+  const search = (text: string, excluded: string[] = []) => reader.candidates(owner, id, { text, excluded }, signal,
+    { ...retrieval.defaultRetrievalPolicy, semantic: false });
+  const notes = (await search('Notes')).candidates[0]!.id;
+  expect((await search('Beacon', [notes])).candidates.map(hit => hit.title)).toEqual(['Beacon']);
+  await index();
+  expect((await search('Beacon', [notes])).candidates.map(hit => hit.title).sort()).toEqual(['Beacon', 'Near']);
 });
 
 it('never expands a link whose destination falls outside the origin passage', async () => {

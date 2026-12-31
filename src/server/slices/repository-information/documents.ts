@@ -37,13 +37,13 @@ function imageLabel(alt: string | null | undefined, literal: boolean) {
 }
 
 function mask(tree: DocumentTree, input: string, bytes: Buffer, at: (offset: number) => number, structural: boolean) {
-  const definitions = new Map<string, string>();
+  const definitions = new Map<string, { url: string; start: number; end: number }>();
   const links: ExtractedFile['links'] = [];
   visit(tree, node => {
     const { start, end } = node.position!;
     const from = at(start.offset!), to = at(end.offset!);
     if (node.type === 'definition') {
-      if (!definitions.has(node.identifier)) definitions.set(node.identifier, node.url);
+      if (!definitions.has(node.identifier)) definitions.set(node.identifier, { url: node.url, start: from, end: to });
       bytes.fill(32, from, to);
     } else if (node.type === 'html') bytes.fill(32, from, to);
     else if (node.type === 'image' || node.type === 'imageReference') {
@@ -66,10 +66,12 @@ function mask(tree: DocumentTree, input: string, bytes: Buffer, at: (offset: num
   });
   visit(tree, ['link', 'linkReference'], node => {
     if (node.type !== 'link' && node.type !== 'linkReference') return;
-    const url = node.type === 'link' ? node.url : definitions.get(node.identifier);
+    const definition = node.type === 'linkReference' ? definitions.get(node.identifier) : undefined;
+    const url = node.type === 'link' ? node.url : definition?.url;
     if (!url || url.length > 1024 || /^(?:[a-z]+:|\/)|[\\?]/iu.test(url)) return;
     const { start, end } = node.position!;
-    links.push({ kind: 'link', url, start: at(start.offset!), end: at(end.offset!) });
+    links.push({ kind: 'link', url, start: at(start.offset!), end: at(end.offset!),
+      ...(definition && { definition: { start: definition.start, end: definition.end } }) });
     bound('References', 'items', links.length, 4096);
   });
   return links;
@@ -179,8 +181,16 @@ export function extractDocument(file: SourceFile, text: string, budget?: Passage
   return result;
 }
 
-export function referenceKeys({ file, links }: ExtractedFile, allowed: (path: string) => boolean, catalog = languagePacks): AnalyzedFile['links'] {
-  return links.flatMap(({ url, ...origin }) => {
+export function referenceKeys({ file, links, records }: ExtractedFile, allowed: (path: string) => boolean,
+  catalog = languagePacks, legacyGraph = false): AnalyzedFile['links'] {
+  let cursor = 0;
+  return links.flatMap(({ url, definition, ...origin }) => {
+    if (definition && !legacyGraph) {
+      while (cursor < records.length && records[cursor]!.end <= origin.start) cursor++;
+      const passage = records[cursor];
+      if (!passage || passage.start > Math.min(origin.start, definition.start) ||
+        passage.end < Math.max(origin.end, definition.end)) return [];
+    }
     const [relative, anchor, extra] = url.split('#');
     if (extra !== undefined) return [];
     try {

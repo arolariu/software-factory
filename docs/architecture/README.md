@@ -536,7 +536,8 @@ observations (default 64, at most 256 total), not a final result count.
 Only eligible direct hits seed one hop, with 1–8 distinct seeds and 1–8
 targets per seed (both default 8). Only an explicit link between verified
 records qualifies. The entire link must fit in the origin passage; a file
-link never identifies a declaration.
+link never identifies a declaration. Until an approved graph 6 refresh,
+graph 5 can prove a Markdown link's definition only in a whole-file passage.
 
 Changing the policy reuses the same verified corpus. Disabling semantic
 search skips query inference and opens no model on a warm read. A cold
@@ -580,12 +581,15 @@ their full descriptors in server code; query settings cannot register one
 or override a release binding. An unknown or mismatched recipe fails the
 search. Neither policy changes the index or authorizes additional reads.
 
-Query policy 3 [admits](../../src/server/slices/repository-information/admission.ts)
+Query policy 4 [admits](../../src/server/slices/repository-information/admission.ts)
 **direct** support only for a literal declaration lookup. A related name,
 strong semantic similarity or sufficient lexical evidence can supply
 **related** context, not proof of behavior. A link alone never qualifies.
 Original name matches take priority over expansions. Each enabled direct
 channel contributes `weight / (constant + best rank)` once per evidence ID.
+Fusion compares the exact sums of these fractions. Lexical admission uses
+the indexer's original ICU words, not generated aliases. A quoted folded
+name or qualified suffix can supply related evidence only.
 Weights range from 0.01 to 100 (default 1); disabled channels require 0.
 The integer constant ranges from 1 to 1,000 (default 60). Best verified
 link rank and stable ID break ties. The reader skips duplicate keys and
@@ -636,7 +640,9 @@ sanitized declaration signatures. No code bodies or graph facts go into
 the encoder. Changing one file invalidates its entire batch, not the vectors
 for other unchanged files in the same approved selection. Version 5 adoption
 recomputes all vectors from approved source and requires identical bytes.
-A verified version 5 refresh at the same pin and
+Version 5 uses graph 6 to keep Markdown reference definitions within the
+link's own passage. Graph 5 is reproduced exactly for adoption, but is not
+reused when rebuilding graph facts. A verified graph 6 refresh at the same pin and
 scope rechecks access and both revisions without opening the encoder or
 writing to Git. No search or ranking API is exposed to the portal.
 

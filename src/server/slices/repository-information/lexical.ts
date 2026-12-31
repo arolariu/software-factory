@@ -30,11 +30,16 @@ function pieces(word: string) {
   return split.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu) ?? [];
 }
 
+export function* originalWords(text: string) {
+  for (const { segment, isWordLike } of words.segment(text)) {
+    if (isWordLike) yield segment;
+  }
+}
+
 // ICU leaves some runs (notably Hangul) intact. Bound the fallback to one bigram per adjacent pair.
 function segmented(text: string) {
   const terms: string[] = [];
-  for (const { segment, isWordLike } of words.segment(text)) {
-    if (!isWordLike) continue;
+  for (const segment of originalWords(text)) {
     for (const word of pieces(segment)) {
       if (word.length <= maxTermLength) terms.push(word);
       else {
@@ -59,8 +64,7 @@ export function tokens(text: string): string[] {
 
 export function proseTerms(text: string): string[] {
   const terms: string[] = [];
-  for (const { isWordLike, segment } of words.segment(text)) {
-    if (!isWordLike) continue;
+  for (const segment of originalWords(text)) {
     if (/[_$]|\p{Ll}\p{Lu}/u.test(segment) && segment.length <= maxTermLength) terms.push(...tokens(segment).filter(validTerm));
     else for (const part of pieces(segment)) {
       if (part.length <= maxTermLength) terms.push(part);

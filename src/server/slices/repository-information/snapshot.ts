@@ -17,6 +17,7 @@ export { validateSnapshot };
 interface BuildInput {
   encoder: PassageEncoder | null;
   rebuildStructure?: boolean;
+  reproduceGraph5?: boolean;
   reader: SourceReader;
   checkReview?: () => void;
   packs?: InformationDeps['packs'];
@@ -29,7 +30,7 @@ interface BuildInput {
 }
 
 function versions(embedding?: PassageEncoder['descriptor'], icuVersion = process.versions['icu']) {
-  return { policyVersion, chunkerVersion: embedding ? 4 : 3, lexicalVersion: 2, icuVersion, graphVersion: 5,
+  return { policyVersion, chunkerVersion: embedding ? 4 : 3, lexicalVersion: 2, icuVersion, graphVersion: embedding ? 6 : 5,
     ...(embedding && { embedding }) };
 }
 
@@ -38,6 +39,7 @@ export function compatible(manifest: InformationManifestDto | StructuralManifest
   const { counts: _counts, shards: _shards, profile: _profile, packs: _packs, prunedReferences: _pruned, ...previous } =
     manifest.indexMetadata;
   const expected = versions(manifest.schemaVersion === 5 ? descriptor : undefined, mode === 'rebuild' ? previous.icuVersion : undefined);
+  if (previous.graphVersion === 5) expected.graphVersion = 5;
   if (mode === 'rebuild' && previous.policyVersion === 3) expected.policyVersion = 3;
   return canonicalJson(previous) === canonicalJson(expected);
 }
@@ -58,7 +60,8 @@ async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal,
   const doc = await adapters.forPath(file.path).extract(file, text, signal);
   if (doc.parseFailed) return 'malformed';
   if (!doc.records.length && !doc.links.some(link => link.kind === 'import')) return null;
-  const entry: Entry = { file, records: doc.records, links: referenceKeys(doc, inventory.allowed, inventory.catalog) };
+  const entry: Entry = { file, records: doc.records,
+    links: referenceKeys(doc, inventory.allowed, inventory.catalog, !encoder || input.reproduceGraph5) };
   if (encoder) {
     if (sameBatch(previous, doc)) entry.vectors = previous!.vectors;
     else {
@@ -118,6 +121,7 @@ function pack(input: BuildInput, approved: Entry[], malformed: number, prunedRef
   const profile = profileFor(files, packs);
   const counts = input.encoder ? { ...facts, vectors: { sections: profile.passages - facts.symbols, symbols: facts.symbols } } : facts;
   const indexMetadata = { ...versions(input.encoder?.descriptor), packs: packIdentities(packs), profile,
+    ...(input.reproduceGraph5 && { graphVersion: 5 }),
     ...(prunedReferences.some(Boolean) && { prunedReferences }),
     counts, shards };
   const candidate = {
@@ -162,7 +166,7 @@ async function reusable(input: BuildInput, signal: AbortSignal) {
   const prior = compatiblePrior(input);
   const published = new Map(prior?.files.map(entry => [entry.file.path, entry]));
   const clean = { old: new Map<string, IndexedFile>(), published, omitted: new Set<string>(), pruned: new Map<string, number>(), malformed: 0 };
-  if (!prior || input.rebuildStructure) return clean;
+  if (!prior || input.rebuildStructure || prior.manifest.indexMetadata.graphVersion === 5) return clean;
   const old = published;
   if (inventory.files.every(file => old.has(file.path))) return { ...clean, old };
   const previous = await previousInputs(input, prior, signal);

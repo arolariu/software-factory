@@ -4,7 +4,7 @@ import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { evidenceId } from './lexical.js';
 import { resolveGraph } from './graph.js';
 import { profileFor } from './profile.js';
-import { inspectTree } from './adoption.js';
+import { inspectTree, rebuildImported } from './adoption.js';
 import { languagePacks, packIdentities } from './catalog.js';
 import { fixtureStore } from './syntax.test-helper.js';
 import { buildSnapshot as build, validateSnapshot } from './snapshot.js';
@@ -26,6 +26,22 @@ async function buildSnapshot(options: Omit<Parameters<typeof build>[0], 'invento
   const inventory = await collectInventory(options.reader, options.pin, signal);
   return build({ ...options, packs: await fixtureStore(), inventory: selectInventory(inventory, inventory.groups.map(g => g.position)) }, signal);
 }
+
+it('emits reference links only when the origin passage includes their definition', async () => {
+  const text = '# Beacon\n[go][r]\n\n# Notes\n[local][r]\n\n[r]: #rotor\n\n# Rotor';
+  const source = { ...reader, list: async () => [{ path: 'map.md', blob: 'a'.repeat(40), size: text.length }],
+    read: async () => Buffer.from(text) };
+  const options = { ...input, reader: source };
+  const legacy = await buildSnapshot({ ...options, reproduceGraph5: true }, signal);
+  const prior = validateSnapshot(legacy.tree);
+  expect(prior.files[0]!.links).toHaveLength(2);
+  const inventory = selectInventory(await collectInventory(source, pin, signal), [0]);
+  await rebuildImported(prior, { ...options, inventory }, signal, () => {});
+  const refreshed = await buildSnapshot({ ...options, prior }, signal);
+  expect(refreshed.tree).toEqual((await buildSnapshot(options, signal)).tree);
+  const [map] = refreshed.files;
+  expect(map!.edges.filter(edge => edge.kind === 'link').map(edge => edge.source)).toEqual([map!.records[1]!.id]);
+});
 
 it('reads only an edited document beside persistent omissions but revisits new targets', async () => {
   const before = new Map([

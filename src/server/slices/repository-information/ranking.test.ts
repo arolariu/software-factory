@@ -20,6 +20,22 @@ function candidate(id: string, overrides: Partial<EvidenceCandidate> = {}): Evid
 }
 
 describe('rank', () => {
+  it('does not report a quoted Greek component present in a qualified signature as missing', () => {
+    const hit = candidate('run', { nameMatch: 'literal', signature: 'run(value: ΟΣ.Alpha)' });
+    expect(rank({ text: 'Use `run` with `ΟΣ`' }, [hit]).gaps).toEqual([]);
+  });
+
+  it('breaks equal reciprocal sums by verified link and then stable ID, not floating point error', () => {
+    const pair = (id: string, a: number, b: number) => candidate(id, {
+      observations: [{ channel: 'semantic', rank: a, score: 1 }, { channel: 'lexical', rank: b, score: 1 }],
+    });
+    const first = pair('b', 6, 39), second = pair('a', 12, 28);
+    const query = { text: 'delta', limit: 1 };
+    expect(rank(query, [first, second]).hits[0]!.id).toBe('a');
+    first.observations = [...first.observations, { channel: 'graph', rank: 1, score: 1, originId: 'q' }];
+    expect(rank(query, [second, first]).hits[0]!.id).toBe('b');
+  });
+
   it('does not treat a requested relationship as proof', () => {
     const importer = candidate('a', {
       title: 'Port.importBox', signature: 'Port.importBox(crate: Crate)', nameMatch: 'literal',
@@ -47,7 +63,7 @@ describe('rank', () => {
     const other = candidate('t', { title: 'goHome', signature: 'goHome()' });
     const direct = rank({ text: 'go' }, [other, target]);
     expect(direct.hits.map(hit => [hit.id, hit.support])).toEqual([['s', 'direct'], ['t', 'related']]);
-    expect(direct).toMatchObject({ support: 'direct', warning: null, gaps: [], rejected: 0, queryPolicyVersion: 3 });
+    expect(direct).toMatchObject({ support: 'direct', warning: null, gaps: [], rejected: 0, queryPolicyVersion: 4 });
     const text = '📄 `go` + `Label` → `Home`';
     const start = text.indexOf('Home');
     expect(rank({ text }, [target, other]).gaps).toEqual([{ start, end: start + 4 }]);
@@ -118,7 +134,7 @@ describe('rank', () => {
     it('requires a bound model policy rather than silently using historical thresholds', () => {
       const input = [candidate('cargo', { observations: [{ channel: 'semantic', rank: 1, score: 0.6 }] })];
       expect(() => Reflect.apply(rankWith, null, [query, input])).toThrow('INVALID_REQUEST');
-      expect(rankWith(query, input, defaultRankingPolicy('bekko25'))).toMatchObject({ queryPolicyVersion: 3, support: 'related' });
+      expect(rankWith(query, input, defaultRankingPolicy('bekko25'))).toMatchObject({ queryPolicyVersion: 4, support: 'related' });
       expect(() => Reflect.apply(rankWith, null, [query, input, undefined])).toThrow('INVALID_REQUEST');
     });
 

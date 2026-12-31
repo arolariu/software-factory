@@ -110,7 +110,8 @@ function checkedRanking(input: RankingPolicy | undefined, policy: RetrievalPolic
   try {
     if (adapter && input.model === adapter.model) return adapter.checked(input, policy);
     return checkedRankingPolicy(input, policy);
-  } catch {
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
     throw new InvalidRanking('INVALID_REQUEST');
   }
 }
@@ -326,8 +327,10 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
     selection?: RetrievalPolicy, settings?: RankingPolicy): Promise<EvidenceResult> {
     const query = checkedQuery(input);
     const policy = selection === undefined ? undefined : checkedRetrievalPolicy(selection);
-    // Copy explicit inputs before access. Omitted channels are known only on the verified lease.
-    const ranking = checkedRanking(settings, policy, deps.embedding.ranking);
+    // A connection-specific adapter is known only after acquiring the authorized lease.
+    const ranking = settings && deps.embedding.forConnection
+      ? { ...settings, weights: { ...settings.weights } }
+      : checkedRanking(settings, policy, deps.embedding.ranking);
     const start = performance.now();
     try {
       using lease = await current(owner, id, signal, 'search');

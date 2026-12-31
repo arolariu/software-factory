@@ -16,6 +16,8 @@ export type Observation = {
   labels: ('direct' | 'related')[] | null;
   warning: EvidenceResult['warning'];
   excluded: number | null;
+  narrowed?: { hits: number[]; candidates: number[]; support: EvidenceResult['support'];
+    warning: EvidenceResult['warning']; reason: EvidenceResult['reason'] }[];
 };
 
 export function inspect(repo: Repository, files: readonly IndexedFile[]) {
@@ -112,6 +114,10 @@ export async function measure(repo: Repository, index: ReturnType<typeof inspect
         }
         const after = await search(text, [key]);
         const { hits, support, warning } = after.result;
+        if (after.discovery) {
+          (row.narrowed ??= []).push({ hits: after.resolved, candidates: after.discovery.candidates.map(position),
+            support, warning, reason: after.result.reason });
+        }
         // Copy probes cannot establish direct support. Original #212 had no labels.
         if ((recipe !== 'original' || support !== undefined) && (hits.some(hit => hit.support !== 'related') ||
             support !== (hits.length ? 'related' : 'none') || warning !== (hits.length ? 'PARTIAL_EVIDENCE' : null))) {

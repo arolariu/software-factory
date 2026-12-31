@@ -74,7 +74,9 @@ as the original measurements. It runs the actual v5 indexer, authorized
 discovery, `search` and `resolve`, with a separately seeded verified CPU
 runtime for each shipping model. Controlled BGE uses the archived #212
 encoder, not a selectable product recipe. The warm repeat must agree
-exactly and adds no samples. Connector transport parity remains a separate
+exactly and adds no samples. This includes candidate and hit positions,
+support, warning and reason after both forms of copy exclusion, not just
+the number of leaks. Connector transport parity remains a separate
 composition test, not a second set of scores. Historical v4 English and
 multilingual answers are remeasured separately, without gating on quality.
 
