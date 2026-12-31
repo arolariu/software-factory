@@ -39,6 +39,7 @@
   let message = $state('');
   let error = $state('');
   let revision = $state(0);
+  let index = $state<ReturnType<typeof RepositoryIndex>>();
   let saveButton = $state<HTMLButtonElement>();
   const local = $derived(saved && 'override' in saved ? saved : undefined);
   const original = $derived(saved && ('override' in saved ? saved.override : saved.settings));
@@ -175,9 +176,10 @@
   function savedChanges(next: Snapshot) {
     const needsIndex = rebuild;
     if (!accept(next)) return;
-    revision++;
+    if (needsIndex) revision++;
+    else index?.resetReview();
     message = needsIndex ? 'Settings saved. Review folders to rebuild the index.' : 'Settings saved.';
-    void inspect();
+    if (!connection || needsIndex) void inspect();
   }
 </script>
 
@@ -245,7 +247,7 @@
 <div class="settings">
   {#if connection}
     {#key revision}
-      <RepositoryIndex {connection} {confirm} {editor} {verify} formats={local?.catalog.formats ?? []}
+      <RepositoryIndex bind:this={index} {connection} {confirm} {editor} {verify} formats={local?.catalog.formats ?? []}
         busy={locked || !local || conflict || dirty || !!invalid} onComplete={inspect} />
     {/key}
   {:else}

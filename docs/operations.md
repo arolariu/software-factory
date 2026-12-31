@@ -575,6 +575,7 @@ the work scope.
   Check **Pack storage** for installed files. Changing the effective model or formats requires
   reviewing folders and rebuilding before using the new index.
 - **Retrieval** and **Ranking** affect subsequent searches without re-indexing.
+  Saving only these settings discards obsolete reviews without checking Git history.
   Keep at least one direct channel on. Its weight must be positive; disabled
   channels need zero weight. Switching a channel sets its weight too. Each
   weight can inherit separately. Model-specific minimum scores still apply;

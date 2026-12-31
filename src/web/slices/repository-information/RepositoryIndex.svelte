@@ -46,6 +46,7 @@
   const labels = { adopt: 'Verify and adopt', index: 'Index repository', reindex: 'Re-index repository' };
   type Group = InformationDiscoveryDto['groups'][number];
   let review = $state.raw<InformationDiscoveryDto>();
+  let reviewLifetime = new AbortController();
   let loading = $state.raw<AbortController>();
   let chosen = $state.raw(new Map<number, Group>());
   let planning = $state.raw<AbortController>();
@@ -117,14 +118,14 @@
     clearTimeout(timer);
     if (active && !signal.aborted) timer = setTimeout(() => void load(), 1500);
   }
-  async function load(recheck = false) {
+  async function load(recheck = false, request = signal) {
     const ticket = ++version;
     try {
-      const next = await (recheck ? recheckIndex : readIndex)(connection.id, signal);
-      if (signal.aborted || ticket !== version) return;
+      const next = await (recheck ? recheckIndex : readIndex)(connection.id, request);
+      if (request.aborted || ticket !== version) return;
       accept(next);
     } catch (cause) {
-      if (!signal.aborted && ticket === version) failed(cause);
+      if (!request.aborted && ticket === version) failed(cause);
     }
   }
   onMount(() => {
@@ -159,8 +160,9 @@
     }
   }
   async function retry() {
-    await load(true);
-    if (!signal.aborted && available && !active) await discover();
+    const request = AbortSignal.any([signal, reviewLifetime.signal]);
+    await load(true, request);
+    if (!request.aborted && available && !active) await discover();
   }
   function choose(groups: Group[], checked: boolean) {
     const next = new Map(chosen);
@@ -171,7 +173,9 @@
     chosen = next;
     void preview();
   }
-  function resetReview() {
+  export function resetReview() {
+    reviewLifetime.abort();
+    reviewLifetime = new AbortController();
     resetPlan();
     verifying?.abort();
     verifying = undefined;
@@ -236,7 +240,8 @@
     const { source, head, audit } = current;
     const adopting = intent === 'adopt';
     return {
-      title: `${submitLabel}?`, confirmLabel: submitLabel, cancelLabel: 'Cancel', signal,
+      title: `${submitLabel}?`, confirmLabel: submitLabel, cancelLabel: 'Cancel',
+      signal: AbortSignal.any([signal, reviewLifetime.signal]),
       message: (plan?.missingBytes ? `Download ${count(plan.missingBytes, 'byte')} to this factory first. Verified files will be kept. ` : '') +
         'Only the selected groups will be saved locally, even if this operation fails or is cancelled. ' +
         (adopting ? 'Verification requires the exact original groups, including groups with only skipped files. This does not change Git history.' :

@@ -54,12 +54,20 @@ function show(respond?: (url: string, body: unknown, init?: RequestInit) => Resp
 
 it('does not turn a language checkbox into a source approval', async () => {
   const formats = ['markdown', 'typescript'];
-  const writes = show((url, _, init) => url.endsWith('/configuration') && init?.method === 'PUT'
-    ? Response.json({ ...configuration, revision: 3, effective: { ...defaults.settings, formats }, override: { formats } }) : undefined);
+  let checks = 0;
+  const writes = show((url, _, init) => {
+    if (url.endsWith('/repository-information')) return Response.json({ ...indexStatus, state: ++checks === 1 ? 'current' : 'stale' });
+    if (url.endsWith('/configuration') && init?.method === 'PUT') {
+      return Response.json({ ...configuration, revision: 3, effective: { ...defaults.settings, formats }, override: { formats } });
+    }
+    return undefined;
+  });
   await checkbox('C#').click();
   await expect.element(review).toBeDisabled();
   expect(root.textContent).toContain('Re-index');
   await save.click();
+  await expect.element(page.getByText('Out of date', { exact: true })).toBeVisible();
+  expect(checks).toBe(2);
   await expect.element(review).toBeEnabled();
   expect(writes).toEqual([{ url: '/api/connections/one/repository-information/configuration',
     body: { version: 1, override: { formats }, binding: configuration.binding, defaultsRevision: 8,
@@ -68,6 +76,43 @@ it('does not turn a language checkbox into a source approval', async () => {
   await expect.element(checkbox('C#')).toBeChecked();
   await button('Discard changes').click();
   await expect.element(checkbox('C#')).not.toBeChecked();
+});
+
+it('retires a pending retry on a query-only save without fetching index status or a new review', async () => {
+  const waiting = Promise.withResolvers<Response>();
+  let retry: AbortSignal | undefined;
+  let current = configuration;
+  const requests: string[] = [];
+  show((url, _, init) => {
+    if (url.includes('repository-information')) requests.push(`${init?.method ?? 'GET'} ${url}`);
+    if (url.endsWith('/repository-information')) return Response.json({ ...indexStatus, reason: 'PACK_MISSING' });
+    if (url.endsWith('/recheck')) {
+      if (retry) return Response.json(indexStatus);
+      retry = init?.signal ?? undefined;
+      return waiting.promise;
+    }
+    if (url.endsWith('/configuration')) {
+      if (init?.method === 'PUT') current = { ...configuration, revision: 3, override: { ranking: { limit: 9 } },
+        effective: { ...defaults.settings, ranking: { ...defaults.settings.ranking, limit: 9 } } };
+      return Response.json(current);
+    }
+    return undefined;
+  });
+  await button('Retry review').click();
+  await vi.waitFor(() => expect(retry?.aborted).toBe(false));
+  await page.getByText('Ranking', { exact: true }).click();
+  await numeric('Result limit').fill('9');
+  requests.length = 0;
+  await save.click();
+  await expect.element(page.getByText('Settings saved.', { exact: true })).toBeVisible();
+  waiting.resolve(Response.json(indexStatus));
+  await new Promise(requestAnimationFrame);
+  expect(requests).toEqual(['PUT /api/connections/one/repository-information/configuration']);
+  expect(retry?.aborted).toBe(true);
+  await expect.element(button('Retry review')).toBeEnabled();
+  await button('Retry review').click();
+  await button('Select this page').click();
+  await expect.element(button('Download and index')).toBeEnabled();
 });
 
 it('discards a late review after switching repositories', async () => {
