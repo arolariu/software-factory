@@ -1,6 +1,6 @@
 import { hash } from 'node:crypto';
 import type { evaluationFixture } from '../../src/server/slices/repository-information/evaluation.test-helper.js';
-import { selectCandidates } from '../../src/server/slices/repository-information/ranking.js';
+import { ordered } from './ranking-policy.js';
 import type { IndexedFile } from '../../src/server/slices/repository-information/shards.js';
 import type { EvidenceCandidate, EvidenceResult, SnapshotTree } from '../../src/server/slices/repository-information/types.js';
 import type { Repository } from '../experiments/ranking.js';
@@ -42,12 +42,11 @@ function checked(reason: string | null) {
   if (reason !== null && reason !== 'BELOW_THRESHOLD' && reason !== 'NO_MATCH') throw new Error(`Failed search: ${reason}`);
 }
 
-export async function measure(repo: Repository, index: ReturnType<typeof inspect>, adapter: Adapter, mode: 'original' | 'current') {
+export async function measure(repo: Repository, index: ReturnType<typeof inspect>, adapter: Adapter, recipe: string) {
   const { service, owner, id, commit } = adapter;
   const signal = AbortSignal.timeout(1_800_000);
   const rows: Observation[] = [];
   const searchMs: number[] = [], resolveMs: number[] = [];
-  const frames: (readonly EvidenceCandidate[])[] = [];
   function position(hit: Hit) {
     const ref = index.get(hit.id);
     const answer = ref && repo.spans[ref.position];
@@ -79,14 +78,16 @@ export async function measure(repo: Repository, index: ReturnType<typeof inspect
   for (const probe of repo.cases) {
     const { text } = probe;
     const { result, resolved } = await search(text, []);
-    const discovery = mode === 'current' ? await service.candidates(owner, id, { text }, signal) : null;
+    const discovery = recipe !== 'original' ? await service.candidates(owner, id, { text }, signal) : null;
     if (discovery) {
       checked(discovery.reason);
-      frames.push(discovery.candidates);
+      if (result.hits.some(hit => !discovery.candidates.some(candidate => candidate.id === hit.id))) {
+        throw new Error('Selection outside authorized discovery');
+      }
     }
     const row: Observation = {
       candidates: discovery?.candidates.map(position) ?? null,
-      ordered: discovery ? selectCandidates({ text }, discovery.candidates).map(position) : null,
+      ordered: discovery ? ordered(recipe, { text }, discovery.candidates).map(position) : null,
       hits: resolved, support: result.support ?? null,
       labels: result.support ? result.hits.map(hit => hit.support) : null, warning: result.warning ?? null,
       excluded: null,
@@ -119,7 +120,7 @@ export async function measure(repo: Repository, index: ReturnType<typeof inspect
     }
     rows.push(row);
   }
-  return { rows, searchMs, resolveMs, frames };
+  return { rows, searchMs, resolveMs };
 }
 
 function distribution(samples: number[]) {

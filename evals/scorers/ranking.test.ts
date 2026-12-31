@@ -3,9 +3,16 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { freezeRanking, verifyRanking } from '../experiments/ranking.js';
 import { originals, verifyOriginal } from '../experiments/originals.js';
+import { candidates, verifyCapture } from '../experiments/candidates.js';
 import type { Observation } from '../runners/search.js';
 import { compare, summarize } from './ranking.js';
 import { answerRank } from './spans.js';
+
+it('refuses changed candidate ranks even when the input dataset and model still match', () => {
+  const capture = candidates();
+  capture.frames[0]!.candidates[0]!.observations[0]!.rank++;
+  expect(() => verifyCapture(Buffer.from(JSON.stringify(capture) + '\n'))).toThrow('candidate fingerprint');
+});
 
 it('rejects changed or substituted original observations and does not infer missing scores', () => {
   const { original, ranked } = originals();

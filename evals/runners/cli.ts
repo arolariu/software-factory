@@ -3,6 +3,7 @@ import { dataset, fingerprint, freeze, frozenControl, recipeFor, recipes, runtim
 import { selected } from '../experiments/history.js';
 import { originals } from '../experiments/originals.js';
 import { rankingDataset } from '../experiments/ranking.js';
+import { candidates } from '../experiments/candidates.js';
 
 function test(filter: string, id = '') {
   return spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config', 'evals/vitest.config.ts', filter], {
@@ -18,6 +19,7 @@ frozenControl();
 const inputs = ids.map(id => ({ id, pin: fingerprint({ runtime, recipe: recipeFor(id) }) }));
 if (experiment === '--dry' && !requested.length) {
   originals();
+  candidates();
   const rejected = Object.keys(recipes).filter(id => !defaults.includes(id));
   console.log(JSON.stringify({ experiment: 'embedding', dataset, cases: data.cases.length, inputs, rejected, rankingDataset }));
 } else if (experiment === '--smoke' && !requested.length) {
@@ -26,6 +28,10 @@ if (experiment === '--dry' && !requested.length) {
   if (!test('evaluation-v')) process.exitCode = 1;
 } else if (experiment === 'originals' && !requested.length) {
   for (const id of ['212', '213']) if (!test('evals/runners/original.test.ts', id)) process.exitCode = 1;
+} else if (experiment === 'capture' && !requested.length) {
+  if (!test('evals/runners/capture.test.ts')) process.exitCode = 1;
+} else if (experiment === 'replay' && !requested.length) {
+  if (!test('evals/runners/replay.test.ts')) process.exitCode = 1;
 } else if (experiment === 'embedding') {
   for (const { id } of inputs) if (!test('evals/runners/embedding.test.ts', id)) process.exitCode = 1;
 } else if (experiment === 'production') {
@@ -34,6 +40,6 @@ if (experiment === '--dry' && !requested.length) {
   }
   if (!requested.length && !test('evals/runners/production.test.ts', 'handoff')) process.exitCode = 1;
 } else {
-  console.error('Usage: npm run eval -- --dry | --smoke | historical | originals | embedding [recipe ...] | production [recipe ...]');
+  console.error('Usage: npm run eval -- --dry | --smoke | historical | originals | capture | replay | embedding [recipe ...] | production [recipe ...]');
   process.exitCode = 2;
 }

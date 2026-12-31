@@ -46,6 +46,17 @@ means. Each eligible suite must strictly improve macro MRR with no macro
 recall@8 loss against original #212. Deltas against original #213 are
 reported independently. Never calibrate on these inputs or outputs.
 
+`npm run eval -- capture` re-creates the frozen candidate frames with
+the original #212 BGE adapter and revised #212 discovery (`15857738e`),
+without ranking. `npm run eval -- replay` consumes the pinned frames
+without opening Git, a database or a model during ranking. All 78 answer
+questions use their complete candidate arrays and original channel scores,
+ranks and provenance. Candidate IDs map to the verified span table.
+Reversing the input order must not change a result. Compare the ignored
+`evals/reports/replay.json` with [policy 2](results/ranking-v1/replay-v2.json).
+This rank-only diagnostic does not measure read safety, exclusions or
+resolvability and cannot substitute for end-to-end gates.
+
 ## Encoder qualification
 
 Run from the repository root with the project's pinned Node and npm:
