@@ -1,5 +1,4 @@
 import { context, type Context } from '@opentelemetry/api';
-import { repositoryHref } from '../../shell/routing/routes.js';
 import { ANALYTICS_TIME_WINDOWS, type AnalyticsTimeRange } from '../../../shared/core/time-windows.js';
 import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { analyticsTimeWindowLabel } from '../../../shared/slices/insights/analytics.js';
@@ -223,7 +222,6 @@ export function runPendingHref(
 ): { href: string; external: boolean } {
   if (item.externalUrl !== null) return { href: item.externalUrl, external: true };
   if (item.type === 'runs_disabled') return { href: teamRunsSettingsHref, external: false };
-  if (item.type === 'reconnect') return { href: repositoryHref(run.connectionId), external: false };
   return {
     href: `/runs/${encodeURIComponent(run.runId)}#pending-${encodeURIComponent(item.id)}`,
     external: false,

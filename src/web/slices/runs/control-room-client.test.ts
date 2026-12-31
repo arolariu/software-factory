@@ -172,7 +172,7 @@ it('builds pending queues sorted decisions-first and computes scoped overview to
   expect(runPendingHref(r1, decisionItem)).toEqual({ href: '/runs/r1#pending-plan', external: false });
   expect(runPendingHref(r3, extItem)).toEqual({ href: 'https://github.com/org/catalog-api/pull/84', external: true });
   expect(runPendingHref(r1, { ...actionItem, type: 'runs_disabled' })).toEqual({ href: '/settings#runtimes', external: false });
-  expect(runPendingHref(r1, { ...actionItem, type: 'reconnect' })).toEqual({ href: '/repositories?connection=c1', external: false });
+  expect(runPendingHref(r1, { ...actionItem, type: 'reconnect' })).toEqual({ href: '/runs/r1#pending-run-recovery', external: false });
 
   const queue = pendingQueue([r1, r3]);
   expect(queue.map((e) => e.item.kind)).toEqual(['decision', 'decision', 'action']);
@@ -211,7 +211,6 @@ it('builds pending queues sorted decisions-first and computes scoped overview to
   expect(mergeReasonText('INVALID_REQUEST')).toContain('branch protection');
   expect(mergeReasonText('PULL_HEAD_CHANGED')).toBe(reasonText('PULL_HEAD_CHANGED'));
   expect(runPendingHref(r1, { ...actionItem, type: 'runs_disabled' })).toEqual({ href: '/settings#runtimes', external: false });
-  expect(runPendingHref(r1, { ...actionItem, type: 'reconnect' })).toEqual({ href: '/repositories?connection=c1', external: false });
   expect(runPendingHref(r1, extItem)).toEqual({ href: extItem.externalUrl, external: true });
 });
 

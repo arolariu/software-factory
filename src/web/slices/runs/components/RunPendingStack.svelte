@@ -363,7 +363,12 @@
             {:else if item.type === 'runs_disabled'}
               <a class="control-link" href={teamRunsSettingsHref}>Open Settings</a>
             {:else if item.type === 'reconnect'}
-              <a class="control-link" href={detail.meta ? repositoryHref(detail.meta.connectionId) : '/repositories'}>Reconnect</a>
+              <div class="inline-actions">
+                <a class="control-link" href="/settings#connections">Reconnect Copilot</a>
+                {#if detail.attention?.code !== 'COPILOT_REAUTH_REQUIRED'}
+                  <a class="control-link" href={detail.meta ? repositoryHref(detail.meta.connectionId) : '/repositories'}>Reconnect repository</a>
+                {/if}
+              </div>
             {:else if !mirrored && (item.type === 'pull_closed' || item.type === 'plan_incompatible') && detail.actions.stop.available}
               <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
             {/if}

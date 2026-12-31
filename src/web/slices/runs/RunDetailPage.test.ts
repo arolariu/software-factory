@@ -1288,6 +1288,21 @@ it('renders running and failed conflict-stage outcomes without offering merge', 
   }
 });
 
+it.each(['COPILOT_REAUTH_REQUIRED', 'REAUTH_REQUIRED'])('keeps Classic Git run recovery scoped to the affected access: %s', async code => {
+  vi.stubGlobal('fetch', async () => Response.json({
+    ...sampleDetail,
+    run: { ...sampleDetail.run, workMode: 'factory_managed', state: 'needs_auth', issueUrl: '/issues?repo=r1&issue=43' },
+    attention: { code, note: null },
+    pendingItems: [{ ...sampleDetail.pendingItems[0], id: 'reconnect', type: 'reconnect', kind: 'action',
+      label: 'Reconnect', actionLabel: 'Reconnect', detail: 'Repository or Copilot access expired' }],
+  }));
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByRole('link', { name: 'Reconnect Copilot' })).toHaveAttribute('href', '/settings#connections');
+  const repository = page.getByRole('link', { name: 'Reconnect repository' });
+  if (code === 'REAUTH_REQUIRED') await expect.element(repository).toHaveAttribute('href', '/repositories?connection=c1');
+  else expect(repository.query()).toBeNull();
+});
+
 it('handles action pending cards, fallback attention banners, empty tabs, and command errors', async () => {
   const posts: { url: string; body: unknown }[] = [];
   let failPost = true;
@@ -1337,7 +1352,8 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
   instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('No pull request opened yet')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings#runtimes');
-  await expect.element(page.getByRole('link', { name: 'Reconnect' })).toHaveAttribute('href', '/repositories');
+  await expect.element(page.getByRole('link', { name: 'Reconnect repository' })).toHaveAttribute('href', '/repositories');
+  await expect.element(page.getByRole('link', { name: 'Reconnect Copilot' })).toHaveAttribute('href', '/settings#connections');
   await page.getByRole('button', { name: 'Retry planning' }).click();
   await expect.element(page.getByText('The plan changed. Review the new revision.')).toBeVisible();
   await page.getByRole('button', { name: 'Recheck' }).click();
