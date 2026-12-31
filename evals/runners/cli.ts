@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { dataset, fingerprint, freeze, frozenControl, recipeFor, recipes, runtime } from '../experiments/embedding.js';
 import { selected } from '../experiments/history.js';
+import { originals } from '../experiments/originals.js';
+import { rankingDataset } from '../experiments/ranking.js';
 
 function test(filter: string, id = '') {
   return spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config', 'evals/vitest.config.ts', filter], {
@@ -15,12 +17,15 @@ const data = freeze();
 frozenControl();
 const inputs = ids.map(id => ({ id, pin: fingerprint({ runtime, recipe: recipeFor(id) }) }));
 if (experiment === '--dry' && !requested.length) {
+  originals();
   const rejected = Object.keys(recipes).filter(id => !defaults.includes(id));
-  console.log(JSON.stringify({ experiment: 'embedding', dataset, cases: data.cases.length, inputs, rejected }));
+  console.log(JSON.stringify({ experiment: 'embedding', dataset, cases: data.cases.length, inputs, rejected, rankingDataset }));
 } else if (experiment === '--smoke' && !requested.length) {
   if (!test('evals/scorers')) process.exitCode = 1;
 } else if (experiment === 'historical' && !requested.length) {
   if (!test('evaluation-v')) process.exitCode = 1;
+} else if (experiment === 'originals' && !requested.length) {
+  for (const id of ['212', '213']) if (!test('evals/runners/original.test.ts', id)) process.exitCode = 1;
 } else if (experiment === 'embedding') {
   for (const { id } of inputs) if (!test('evals/runners/embedding.test.ts', id)) process.exitCode = 1;
 } else if (experiment === 'production') {
@@ -29,6 +34,6 @@ if (experiment === '--dry' && !requested.length) {
   }
   if (!requested.length && !test('evals/runners/production.test.ts', 'handoff')) process.exitCode = 1;
 } else {
-  console.error('Usage: npm run eval -- --dry | --smoke | historical | embedding [recipe ...] | production [recipe ...]');
+  console.error('Usage: npm run eval -- --dry | --smoke | historical | originals | embedding [recipe ...] | production [recipe ...]');
   process.exitCode = 2;
 }

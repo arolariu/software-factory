@@ -6,6 +6,7 @@ export default defineConfig({
     pool: 'forks',
     maxWorkers: 1,
     include: ['evals/**/*.test.ts'],
+    exclude: ['evals/reports/**'],
     testTimeout: 180_000,
     hookTimeout: 30_000,
   },

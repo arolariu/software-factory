@@ -11,6 +11,41 @@ original failures, including the missed copy exclusion. Smoke and historical
 both verify all seven historic fixture hashes, exact-span scoring, rank-eight
 cutoff and equal repository weighting. Neither reclassifies v4 as fresh.
 
+## Ranking v1
+
+`npm run eval -- originals` needs the two pinned Git objects, `git`, `tar`,
+the original `@huggingface/transformers` 4.3.2 dependency and BGE assets
+(`SF_EVAL_BGE` or `dist/models/bge`). It does not install or download them.
+The runner extracts each revision under ignored `evals/reports/`, copies
+verified files into that archive, then uses the archived fixture, indexer,
+model, reader, snapshot decoder and resolver. The synthetic source adapter
+supplies actual Git object IDs rather than placeholder hashes. No checkout,
+real repository, hosted provider or mutable model cache participates. Each
+archive is removed after use. Reruns must reproduce the pinned result bytes;
+the [first observations](results/ranking-v1/) retain noisy costs separately.
+
+The [independent inputs](datasets/ranking-v1.ts) contain three English and
+three multilingual repositories, 24 and 54 answer questions respectively,
+plus 45 controls. Directions are query → evidence. Each answer is one exact
+path, kind, UTF-8 byte span and section text or complete sanitized signature.
+The runner checks the whole extracted span set, then verifies the returned
+ID, snapshot, source commit, Git blob and bytes of **every** selected hit.
+A failed read or resolution stops the run; it is not scored as abstention.
+An observation uses zero-based span indices within its repository, in
+fixture order. The two original readers exposed neither independent
+candidates nor pre-admission order. Those measurements remain `null`;
+original #212 also had no support labels. Its `unsupported` count denotes
+unavailable labels, not a safety pass. Exclusion counts include leaked
+selections and successful forbidden resolves by evidence and source ID.
+
+The [scorer](scorers/ranking.ts) uses the first exact answer in slots one
+through eight. A miss contributes zero. Repository means receive equal
+weight; comparisons use exact integer units of 1/840 with a common
+denominator across different family sizes. Controls do not enter the
+means. Each eligible suite must strictly improve macro MRR with no macro
+recall@8 loss against original #212. Deltas against original #213 are
+reported independently. Never calibrate on these inputs or outputs.
+
 ## Encoder qualification
 
 Run from the repository root with the project's pinned Node and npm:
