@@ -93,7 +93,10 @@ export function configured(store: Store, target: Binding, defaults = factorySett
 function change(before: ReturnType<typeof configured>, after: InformationSettingsDto) {
   const rebuild = before.settings.model !== after.model || canonicalJson(before.settings.formats) !== canonicalJson(after.formats);
   const query = canonicalJson([before.settings.retrieval, before.settings.ranking]) !== canonicalJson([after.retrieval, after.ranking]);
-  return { before, rebuild, query };
+  const enabled = before.settings.formats ?? languagePacks.map(pack => pack.id);
+  const formats = after.formats;
+  const narrowed = formats && enabled.some(id => !formats.includes(id)) ? formats : null;
+  return { before, rebuild, query, narrowed };
 }
 
 function impact(deps: InformationDeps, store: Store, owner: Requester, proposal: InformationProposalDto) {
@@ -109,7 +112,8 @@ function impact(deps: InformationDeps, store: Store, owner: Requester, proposal:
   return { settings, changes, digest };
 }
 
-function persist(store: Store, { before, rebuild, query }: Change, override?: InformationOverrideDto) {
+function persist(store: Store, { before, rebuild, query, narrowed }: Change, override?: InformationOverrideDto) {
+  if (narrowed) store.narrow(before.id, before.generation, before.key, narrowed);
   store.write(before.id, before.generation, before.key, before.revision + Number(!!override), override ?? before.override,
     rebuild ? randomUUID() : before.processingRevision, query ? randomUUID() : before.queryRevision);
 }

@@ -34,6 +34,7 @@ CREATE TABLE repository_information_scope (
   policy INTEGER NOT NULL CHECK (policy > 0),
   group_digest TEXT NOT NULL CHECK (length(group_digest) = 64),
   revision TEXT NOT NULL,
+  format TEXT CHECK (length(format) BETWEEN 1 AND 32),
   PRIMARY KEY (connection_id, generation, repository_key, source_ref, policy, group_digest)
 ) STRICT, WITHOUT ROWID;
 

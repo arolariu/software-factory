@@ -5,6 +5,7 @@ import { informationOverride, informationSettings, type InformationOverrideDto,
   type InformationSettingsDto } from '../../../shared/slices/repository-information/configuration.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
+import { groupId } from './inventory.js';
 import type { WriteReceipt } from './publication.js';
 
 interface Row extends WriteReceipt {
@@ -25,7 +26,7 @@ interface Approval {
   ref: string;
   policy: number;
   expected: string;
-  groups: readonly string[];
+  groups: readonly { directory: string; format: string }[];
   processingRevision?: string | null;
 }
 
@@ -41,8 +42,11 @@ function approvals(db: SQLite.Database) {
   const read = db.prepare<Binding, { group_digest: string; revision: string }>(
     `SELECT group_digest,revision FROM repository_information_scope WHERE ${binding} ORDER BY group_digest`);
   const remove = db.prepare<Binding>(`DELETE FROM repository_information_scope WHERE ${binding}`);
-  const grant = db.prepare<[...Binding, string, string]>(`INSERT INTO repository_information_scope
-    (connection_id,generation,repository_key,source_ref,policy,group_digest,revision) VALUES (?,?,?,?,?,?,?)`);
+  const grant = db.prepare<[...Binding, string, string, string]>(`INSERT INTO repository_information_scope
+    (connection_id,generation,repository_key,source_ref,policy,group_digest,revision,format) VALUES (?,?,?,?,?,?,?,?)`);
+  const legacy = db.prepare<Binding>(`SELECT 1 FROM repository_information_scope WHERE ${binding} AND format IS NULL LIMIT 1`);
+  const label = db.prepare<[string, ...Binding, string]>(`UPDATE repository_information_scope SET format=?
+    WHERE ${binding} AND group_digest=? AND format IS NULL`);
 
   function scope(...key: Binding) {
     const rows = read.all(...key);
@@ -57,18 +61,24 @@ function approvals(db: SQLite.Database) {
     const key: Binding = [row.connectionId, row.generation, row.repositoryKey, approval.ref, approval.policy];
     const current = scope(...key);
     if (current.digest !== approval.expected || !approval.groups.length) throw new ApiFailure('ACTION_UNAVAILABLE');
-    const groups = approval.groups.toSorted();
-    if (current.groups.length === groups.length && groups.every((id, i) => id === current.groups[i])) return current.digest;
+    const groups = new Map(approval.groups.map(group => [groupId(group), group.format]));
+    if (current.groups.length === groups.size && current.groups.every(id => groups.has(id))) {
+      if (legacy.get(...key)) for (const [id, format] of groups) label.run(format, ...key, id);
+      return current.digest;
+    }
     // A → B → A is a new decision: neither a cached stage nor an old review can revive the original A.
     remove.run(...key);
     const revision = randomUUID();
-    for (const group of groups) grant.run(...key, group, revision);
+    for (const [id, format] of groups) grant.run(...key, id, revision, format);
     return scope(...key).digest;
   }
   return { scope, scopeFor, replace };
 }
 
 function configurationStore(db: SQLite.Database) {
+  const narrow = db.prepare<[string, number, string, string]>(`DELETE FROM repository_information_scope
+    WHERE connection_id=? AND generation=? AND repository_key=?
+    AND (format IS NULL OR format NOT IN (SELECT value FROM json_each(?)))`);
   const defaults = db.prepare<[], { revision: number; settings: string }>(
     'SELECT revision,settings_json AS settings FROM repository_information_defaults WHERE singleton=1');
   const writeDefaults = db.prepare<[string]>(`INSERT INTO repository_information_defaults(singleton,revision,settings_json)
@@ -98,6 +108,9 @@ function configurationStore(db: SQLite.Database) {
       return { revision: row.revision, settings };
     },
     saveDefaults: (settings: InformationSettingsDto) => writeDefaults.run(canonicalJson(settings)),
+    narrow(id: string, generation: number, key: string, formats: readonly string[]) {
+      narrow.run(id, generation, key, canonicalJson(formats));
+    },
     read(id: string, generation: number, key: string) {
       const row = read.get(id, generation, key);
       if (!row) return { revision: 0, override: {}, processingRevision: null, queryRevision: null };

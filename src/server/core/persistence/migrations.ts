@@ -27,6 +27,7 @@ export const migrations: readonly Migration[] = [
   { version: 62, sql: readMigration('20261226131200-repository-information-operations.sql') },
   { version: 63, sql: readMigration('20261228180000-repository-information-scope.sql') },
   { version: 64, sql: readMigration('20261231055300-repository-information-configuration.sql') },
+  { version: 65, sql: readMigration('20261231083500-repository-information-scope-format.sql') },
 ];
 
 /** Current SQLite `user_version` schema revision. */

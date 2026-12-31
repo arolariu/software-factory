@@ -160,6 +160,46 @@ it('never reads disabled formats or treats enabling one as source approval', asy
   expect(page.groups.filter(item => item.approved).map(item => item.format)).toEqual(['typescript']);
 });
 
+it.each(['override', 'defaults'])('retires only disabled folder approvals on %s narrowing across restart', async scope => {
+  const { a, owner, service, index, save, propose, deps, state } = await fixture();
+  expect((await index()).state).toBe('current');
+  const approved = await service.discover(owner, a, signal);
+  expect(approved.groups.every(group => group.approved)).toBe(true);
+  const automatic = service.defaults().settings;
+  if (scope === 'defaults') {
+    propose({ ...automatic, formats: ['markdown'] }).save();
+    propose(automatic).save();
+  } else {
+    save({ formats: ['markdown'] });
+    save({});
+  }
+  service.stop();
+  const restarted = createRepositoryInformationModule(deps);
+  onTestFinished(restarted.stop);
+  const page = await restarted.discover(owner, a, signal);
+  expect(page.groups).toMatchObject([
+    { format: 'markdown', approved: true }, { format: 'typescript', approved: false },
+    { format: 'markdown', approved: true },
+  ]);
+  expect((await restarted.status(owner, a)).state).toBe('stale');
+  expect(state.writes).toBe(1);
+});
+
+it('keeps reconfirmed legacy approvals but drops unclassified ones on narrowing', async () => {
+  const { a, owner, service, index, save, deps } = await fixture();
+  await index();
+  deps.db.exec('UPDATE repository_information_scope SET format=NULL');
+  expect((await index()).state).toBe('current');
+  save({ formats: ['markdown'] });
+  const discover = () => service.discover(owner, a, signal);
+  expect((await discover()).groups.map(group => group.approved)).toEqual([true, true]);
+  deps.db.exec('UPDATE repository_information_scope SET format=NULL');
+  save({});
+  expect((await discover()).groups.map(group => group.approved)).toEqual([true, false, true]);
+  save({ formats: ['markdown'] });
+  expect((await discover()).groups.map(group => group.approved)).toEqual([false, false]);
+});
+
 it('rejects dispatch if effective defaults change and are restored while publishing', async () => {
   const { a, deps, owner, state, read, propose } = await fixture();
   const indexing = createRepositoryInformationModule(deps);

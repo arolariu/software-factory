@@ -161,7 +161,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
       const review = current(ctx, discovery);
       const inspection = review.inspection;
       if (!validSelection(review, selected)) throw new ApiFailure('INVALID_REQUEST');
-      const groups = selected.map(position => groupId(review.inventory.groups[position]!));
+      const groups = selected.map(position => review.inventory.groups[position]!);
       const selection = sha256Hex(canonicalJson([discovery, action, selected, review.scopeDigest]));
       return {
         inventory: review.inventory, retryDigest: review.retryDigest, scopeDigest: review.scopeDigest, groups,

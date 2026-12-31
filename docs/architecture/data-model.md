@@ -310,6 +310,9 @@ directory and format for this connection generation, repository, source ref and
 policy. It covers future eligible files directly in the directory. A changed
 selection gets a new revision, even if it restores an earlier set. The private scope
 digest covers the binding, revision and ordered group digests, not the source tip.
+Disabling a format through defaults or overrides removes its approvals across refs in
+the save transaction. Re-enabling it never restores consent. A pre-v65 approval has
+no format ID until reconfirmed, so narrowing also removes any such unclassified approvals.
 Disconnecting clears the approvals. Neither a migrated v62 receipt nor a new
 connection starts with any approved groups.
 
