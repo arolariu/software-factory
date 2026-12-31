@@ -147,6 +147,7 @@ export interface IdentityModule extends Omit<IdentityPort, 'copilotCatalog'> {
   hasSession(requester: Requester): boolean;
   recordRepositoryDenial(requester: Requester, intent: Intent, subject: string, pending?: () => boolean): void;
   disconnectRepository(connectionId: string, requester: Requester): void;
+  connectionGeneration(connectionId: string, requester: Requester): number | undefined;
   repositoryContext(connectionId: string, requester: Requester): IdentityRepositoryContext | undefined;
   markConnectionVerified(connectionId: string, requester: Requester, generation: number): void;
   accessCheckedAt(connectionId: string, requester: Requester): number | null;
@@ -678,6 +679,7 @@ export function createIdentity({
     hasSession: (requester: Requester) => store.hasSession(requester.id),
     recordRepositoryDenial,
     disconnectRepository: store.disconnectRepository,
+    connectionGeneration: (id, requester) => getConnection(id, requester.id)?.generation,
     repositoryContext(connectionId: string, requester: Requester): IdentityRepositoryContext | undefined {
       const row = getConnection(connectionId, requester.id);
       if (!row?.grant_id) return undefined;

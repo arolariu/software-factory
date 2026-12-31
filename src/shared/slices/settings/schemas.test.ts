@@ -34,6 +34,11 @@ describe('settings slice TypeBox schemas', () => {
     };
     expect(Value.Check(FlowStart, startedFlow)).toBe(true);
     expect(Value.Check(ActiveFlow, { flow: startedFlow })).toBe(true);
+    const reuse = { purpose: 'repository', repository: 'org/repo', existing: { id: 'existing', generation: 1 } };
+    expect(Value.Check(FlowStart, { ...startedFlow, target: reuse })).toBe(true);
+    expect(Value.Check(ActiveFlow, { flow: { ...startedFlow, target: reuse, browserInstructions: null } })).toBe(true);
+    expect(Value.Check(FlowStart, { ...startedFlow, browserInstructions: null })).toBe(false);
+    expect(Value.Check(FlowStart, { ...startedFlow, target: { ...reuse, reconnect: reuse.existing } })).toBe(false);
     expect(Value.Check(ActiveFlow, { flow: { ...startedFlow, target: { purpose: 'repository' } } })).toBe(false);
     expect(Value.Check(ActiveFlow, { flow: null })).toBe(true);
     expect(Value.Check(FlowStatus, { state: 'pending' })).toBe(true);

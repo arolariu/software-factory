@@ -495,10 +495,13 @@ disabled, enable it there. Classic Git does not need GitHub authorization.
 
 Only one GitHub device approval can be pending in a browser session. Follow
 the pending approval link to resume or cancel it. Check the repository or
-Copilot account named above the code before approving. Connecting an existing
-GitHub repository by URL selects that connection again. If a run asks you to
-reconnect, open the request on the run to choose the repository or Copilot
-account. Classic Git runs can still need Copilot authorization.
+Copilot account named above the code before approving. Copilot approval
+stays in **Settings → Connections**. Connecting an existing GitHub repository
+by URL resumes in **Connect repository** and selects that connection again.
+If another session reconnects or disconnects it, cancel the old approval and
+start again. A run's reconnect request links to the affected connection, or
+offers both when either account could need attention. Classic Git runs can
+still need Copilot authorization.
 
 **Sync** queues a read. The server publishes a source snapshot only after a
 complete fetch, with a 20-page provider limit. Each source has its own 15-minute

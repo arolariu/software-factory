@@ -56,11 +56,15 @@
   const busy = $derived(acting || lifetime.pending);
   const approval = createDeviceFlow(lifetime.signal, perform, complete);
   const target = $derived(approval.flow?.target);
-  const approving = $derived(target?.purpose === 'repository' && (target.reconnect
+  const approving = $derived(target?.purpose === 'repository' && ('reconnect' in target
     ? address.hash !== '#connect' && active === 'connection' && (selected?.id ?? requested) === target.reconnect.id
     : connecting));
-  const changed = $derived(target?.purpose === 'repository' && !!target.reconnect &&
-    (selected?.provider !== 'github' || selected.generation !== target.reconnect.generation));
+  const changed = $derived.by(() => {
+    if (target?.purpose !== 'repository') return false;
+    const reviewed = 'reconnect' in target ? target.reconnect : 'existing' in target ? target.existing : undefined;
+    return approval.flow?.browserInstructions === null || (!!reviewed && !connections?.some(item =>
+      item.id === reviewed.id && item.provider === 'github' && item.generation === reviewed.generation));
+  });
 
   function apply(next: SettingsSnapshot) {
     message = '';
@@ -142,7 +146,7 @@
     const flow = approval.flow;
     if (!flow || !approving || (changed && !cancel)) return;
     if (cancel) await approval.cancel(flow);
-    else await approval.check(flow);
+    else await approval.check(flow, () => approving && !changed);
     await tick();
     if (lifetime.signal.aborted || approval.flow) return;
     if (connecting) input?.focus();

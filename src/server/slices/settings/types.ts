@@ -56,6 +56,7 @@ export interface ManagementSettingsOptions {
 /** Narrow `identity` slice port consumed by `createAuthorizationService` for device-flow completion and denial tracking. */
 export interface AuthorizationIdentityPort {
   resolveRequester(sessionId: string): Requester | null;
+  connectionGeneration(connectionId: string, requester: Requester): number | undefined;
   selectAuthorization(
     provider: 'github',
     intent: AuthorizationIntent,

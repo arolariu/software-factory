@@ -389,6 +389,16 @@ describe('registerSettingsRoutes', () => {
       (await app.inject({ url: `/api/authorization/flows/${reconnectFlowId}`, headers: { cookie: ownerCookie } })).json(),
     ).toEqual({ state: 'cancelled' });
 
+    wire.mockResolvedValueOnce(Response.json({
+      device_code: 'dev-4', user_code: 'MNOP-3456', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5,
+    }));
+    const reuse = await app.inject({
+      method: 'POST', url: '/api/authorization/flows', headers: ownerHeaders,
+      payload: { intent: 'connect', repositoryUrl: 'https://github.com/org/repo' },
+    });
+    const target = { purpose: 'repository', repository: 'org/repo', existing: { id: connectionId, generation: 1 } };
+    expect(reuse.json().target).toEqual(target);
+
     // Disconnect repository authorization
     const disconnect = await app.inject({
       method: 'DELETE',
@@ -397,6 +407,8 @@ describe('registerSettingsRoutes', () => {
     });
     expect(disconnect.statusCode).toBe(204);
     expect(identity!.connections({ id: syncConnection.mock.calls[0]![0].id }).items[0]?.state).toBe('needs_auth');
+    const stale = await app.inject({ url: '/api/authorization/flows', headers: { cookie: ownerCookie } });
+    expect(stale.json().flow).toMatchObject({ target, browserInstructions: null });
   });
 
   it('rolls back portal_sessions mutations atomically when a shared setup transaction fails', () => {

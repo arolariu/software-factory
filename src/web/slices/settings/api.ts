@@ -161,20 +161,6 @@ const fetchDeviceFlowStatus = (
     traceContext,
   );
 
-/** Completes a `ready` GitHub device authorization flow (`POST /api/authorization/flows/:id/complete`). */
-const completeDeviceAuthorizationFlow = (
-  flowId: string,
-  signal: AbortSignal,
-  traceContext?: Context,
-) =>
-  mutateSettingsJson<RepositoryFlowResult | undefined>(
-    `/api/authorization/flows/${flowId}/complete`,
-    'POST',
-    signal,
-    undefined,
-    traceContext,
-  );
-
 /** Cancels an active GitHub device authorization flow (`DELETE /api/authorization/flows/:id`). */
 const cancelDeviceAuthorizationFlow = (
   flowId: string,
@@ -300,15 +286,21 @@ export const checkDeviceFlowAction = (
   signal: AbortSignal,
   onReady: (connectionId?: string) => Promise<void>,
   onState?: (state: FlowStatus['state']) => void,
+  isCurrent: () => boolean = () => !signal.aborted,
 ) =>
   trackAction(
     'ui.action.auth.device_flow_complete',
     { 'ui.component': MANAGEMENT_TELEMETRY_COMPONENT, 'flow.id': flowId },
     async (ctx) => {
       const { state } = await fetchDeviceFlowStatus(flowId, signal, ctx);
+      if (!isCurrent()) return state;
       onState?.(state);
       if (state === 'ready') {
-        const completed = await completeDeviceAuthorizationFlow(flowId, signal, ctx);
+        const headers = await csrfHeaders(signal, ctx);
+        if (!isCurrent()) return state;
+        const completed = await readSettingsJson<RepositoryFlowResult | undefined>(
+          `/api/authorization/flows/${flowId}/complete`, signal, { method: 'POST', headers }, ctx,
+        );
         await onReady(completed?.connectionId);
       }
       return state;

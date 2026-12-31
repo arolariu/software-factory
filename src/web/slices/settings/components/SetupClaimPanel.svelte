@@ -39,7 +39,7 @@
   const recovery = $derived(DEVICE_FLOW_RECOVERY_TEXT[flowState]);
 
   function destination(target: FlowStart['target']) {
-    if (target.purpose === 'repository') return target.reconnect
+    if (target.purpose === 'repository') return 'reconnect' in target
       ? { label: `Reconnect ${target.repository}`, href: repositoryHref(target.reconnect.id) }
       : { label: `Connect ${target.repository}`, href: '/repositories#connect' };
     if (target.purpose === 'portal') return { label: 'Sign in with GitHub', href: '/settings' };
@@ -57,14 +57,14 @@
   <div class="sheet">
     <div class="band approval">
       <h2>{destination(flow.target).label}</h2>
-      {#if changed}
+      {#if changed || !current.browserInstructions}
         <p role="alert">The connection changed. Cancel this authorization and review the repository before reconnecting.</p>
       {:else if recovery}
         <p role="status">{recovery}</p>
       {:else}
         <p>Open <a href={GITHUB_DEVICE_VERIFICATION_URL} target="_blank" rel="noreferrer">GitHub device approval</a> and enter this code. Then return here to check approval.</p>
         <div class="device-code-row">
-          <code class="device-code">{flow.browserInstructions.userCode}</code>
+          <code class="device-code">{current.browserInstructions.userCode}</code>
           {#key current.flowId}
             <CopyButton text={current.browserInstructions.userCode} label="Copy code" />
           {/key}
@@ -72,7 +72,7 @@
       {/if}
       <p class="muted" aria-live="polite">{`Authorization: ${flowState}`}</p>
       <div class="controls">
-        {#if !changed}
+        {#if !changed && current.browserInstructions}
           <button class="primary" type="button" onclick={() => onCheckFlow(current)} disabled={busy || !!recovery}>Check approval</button>
         {/if}
         <button type="button" onclick={() => onCancelFlow(current)} disabled={busy}>Cancel authorization</button>

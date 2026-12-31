@@ -24,12 +24,13 @@ export function createDeviceFlow(
       const next = await startDeviceFlowAction(intent, signal);
       if (!signal.aborted) resume(next);
     }),
-    check: (current: FlowStart) => perform(async () => {
+    check: (current: FlowStart, canApprove?: () => boolean) => perform(async () => {
+      const isCurrent = () => !signal.aborted && flow?.flowId === current.flowId && (!canApprove || canApprove());
       await checkDeviceFlowAction(current.flowId, signal, async (connectionId) => {
-        if (signal.aborted) return;
+        if (signal.aborted || flow?.flowId !== current.flowId) return;
         resume(undefined);
         await complete(connectionId);
-      }, (next) => { state = next; });
+      }, (next) => { state = next; }, isCurrent);
     }),
     cancel: (current: FlowStart) => perform(() =>
       cancelDeviceFlowAction(current.flowId, signal, async (ctx) => {
