@@ -31,6 +31,9 @@ Version 64 adds local Information defaults, overrides, request receipts and a pr
 on index receipts. A null revision keeps an unchanged v63 processing configuration usable.
 Version 65 records the format of each new or reconfirmed folder approval so narrowing the
 enabled formats can retire just the affected approvals without reading repository files.
+Because older digests do not reveal the format, the upgrade clears approvals for each
+connection, generation and repository key whose processing settings changed in v64.
+Unchanged settings and query-only edits keep their approvals.
 
 ## Conventions
 
