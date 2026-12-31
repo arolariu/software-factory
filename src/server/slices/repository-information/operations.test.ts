@@ -378,6 +378,26 @@ it('withholds a model failure if the connection is revoked while polling an abse
   expect((await service.status(owner, id)).reason).toBeNull();
 });
 
+it('never mixes vectors from a restored index with different CPU results for the same recipe', async () => {
+  const files = new Map([['first.md', 'One'], ['second.md', 'Two']]);
+  const { index, deps, owner, connectionId: id, state } = await evaluationFixture(files);
+  await index();
+  const encoder = syntheticEncoder();
+  encoder.encode = async inputs => inputs.map(() => Float32Array.of(-1, ...Array<number>(383).fill(0)));
+  const restored = createRepositoryInformationModule({ ...deps, embedding: syntheticEmbedding(encoder) });
+  async function refresh(requestId: string) {
+    const command = { ...await reviewAll(restored, owner, id), requestId, action: 'reindex' as const,
+      expectedSource: (await restored.status(owner, id)).source!, generation: state.generation, expectedHead: state.head };
+    expect((await restored.start(owner, id, command)).state).toBe('current');
+  }
+  await refresh('unchanged');
+  files.set('second.md', 'Edited');
+  state.source = 'c'.repeat(40);
+  await refresh('edited');
+  const vectors = validateSnapshot(state.tree).files.flatMap(file => file.vectors);
+  expect(vectors.map(vector => Buffer.from(vector.data, 'base64').readFloatLE())).toEqual([-1, -1]);
+});
+
 it('rechecks access without reopening an unchanged batch and recomputes foreign vectors from approved files', async () => {
   const encoder = syntheticEncoder();
   const encode = vi.spyOn(encoder, 'encode');

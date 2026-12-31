@@ -211,7 +211,7 @@ function unchanged(ctx: Context, action: InformationSelectionDto['action'],
 }
 
 async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, action: InformationCommandDto['action'],
-  inventory: ReturnType<typeof selectInventory>, check: () => void) {
+  inventory: ReturnType<typeof selectInventory>, check: () => void, localVectors: boolean) {
   const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(15 * 60_000)]);
   const { previous, prior, structure } = await previousSnapshot(store, ctx, action);
   check();
@@ -220,7 +220,8 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
   signal.throwIfAborted();
   const input: Omit<Parameters<typeof buildSnapshot>[0], 'encoder'> = {
     checkReview: check,
-    reader: ctx.reader, packs: ctx.packs, pin: ctx.pin, author: ctx.author, prior, inventory, now: () => new Date(),
+    reader: ctx.reader, packs: ctx.packs, pin: ctx.pin, author: ctx.author, inventory, now: () => new Date(),
+    prior: localVectors ? prior : null,
     // Re-screen an adopted head at a new tip without relying on access to its history.
     rebuildStructure: adopted,
     progress(phase, done, total) {
@@ -363,6 +364,17 @@ async function checkPacks(job: Job, command: InformationCommandDto, reviewed: Re
   return approved.missingBytes ? revalidate() : job.context;
 }
 
+// A restored database proves the recipe, not that this runtime reproduces the old float32 bytes.
+const encodedHeads = new WeakMap<InformationDeps['embedding'], Map<string, string>>();
+
+function rememberEncodedHead(runtime: InformationDeps['embedding'], id: string, head: string) {
+  const heads = encodedHeads.get(runtime) ?? new Map<string, string>();
+  heads.delete(id);
+  if (heads.size >= 64) heads.delete(heads.keys().next().value!);
+  heads.set(id, head);
+  encodedHeads.set(runtime, heads);
+}
+
 async function execute(deps: InformationDeps, store: Store, observe: Observer, ctx: Context, job: Job, retry: ReturnType<typeof retryBuffer>,
   row: ReturnType<typeof reserve>, command: InformationCommandDto, reviewed: Reviewed, approved?: PackPlanDto) {
   function check() {
@@ -391,12 +403,16 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
   checkReview();
   const key = sha256Hex(canonicalJson([reviewed.retryDigest, row.scopeDigest, command.selected, ctx.author]));
   const cached = command.action === 'adopt' ? undefined : retry.take(key);
-  const staged = cached ?? await stage(store, current, job, !!row.adopted, command.action, inventory, checkReview);
+  const runtime = deps.embedding;
+  const staged = cached ?? await stage(store, current, job, !!row.adopted, command.action, inventory, checkReview,
+    encodedHeads.get(runtime)?.get(ctx.id) === ctx.head);
   advance(job, 'verifying');
   const fresh = await revalidate();
   if ('verifiedDigest' in staged) {
     reviewed.check();
-    return store.finish(job.sequence, ctx.head, staged.verifiedDigest);
+    store.finish(job.sequence, ctx.head, staged.verifiedDigest);
+    if (command.action === 'adopt' && ctx.head) rememberEncodedHead(runtime, ctx.id, ctx.head);
+    return;
   }
   const digest = treeDigest(staged.tree);
   const head = await fresh.git.publish({ ...row, digest }, staged.tree, staged.previous, () => {
@@ -412,7 +428,8 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
     throw error;
   });
   check();
-  return store.finish(job.sequence, head);
+  store.finish(job.sequence, head);
+  rememberEncodedHead(runtime, ctx.id, head);
 }
 
 function freshness(manifest: ReturnType<typeof inspectTree>['manifest'], source: Context['source']) {
