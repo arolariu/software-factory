@@ -6,14 +6,17 @@
   import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
   import { accessProblem, problemCode } from '../../shell/http/client.js';
   import { cancelIndex, discoverIndex, planIndex, readIndex, recheckIndex, startIndex } from './api.js';
+  import PackSummary from './PackSummary.svelte';
+  import { packProblems } from './settings.js';
 
-  let { connection, confirm, busy, editor, verify, onComplete }: {
+  let { connection, confirm, busy, editor, verify, onComplete, formats }: {
     connection: ConnectionItemDto;
     confirm: ((request: ConfirmRequest) => Promise<boolean>) | undefined;
     busy: boolean;
     editor?: Snippet<[Snippet, string]>;
     verify?: (request: AbortSignal) => Promise<boolean>;
     onComplete?: () => void;
+    formats?: readonly { id: string; label: string }[];
   } = $props();
   const controller = new AbortController();
   const { signal } = controller;
@@ -24,7 +27,7 @@
   const messages = {
     ACCESS_DENIED: 'Check repository permissions and reconnect before indexing.',
     ADOPTION_REQUIRED: 'An existing index needs verification before this factory can use it.',
-    INCOMPATIBLE: 'This factory cannot reproduce the index exactly. Check the branch for unexpected changes. Verify on the original installation or a compatible factory with the same index format, model and CPU runtime.',
+    INCOMPATIBLE: 'This factory cannot reproduce the index exactly. Check the branch for unexpected changes. Select the original model if available. Otherwise, verify on the original installation or a compatible factory with the same index format, model and CPU runtime.',
     FOREIGN_BRANCH: 'Could not verify this index. Check the branch and select the exact original groups for adoption.',
     BRANCH_DELETED: 'The index branch is missing. Restore the verified branch, then recheck.',
     BRANCH_OCCUPIED: 'Switch away from the information branch in all worktrees, then try again.',
@@ -38,14 +41,7 @@
     CANCELLED: 'Indexing cancelled. No changes were published.',
     TIMEOUT: 'Indexing timed out. Recheck the branch before retrying.',
     FAILED: 'Indexing failed. Check repository access and recheck the branch.',
-    PACK_REVIEW_CHANGED: 'The review expired or the required files changed. Review the folders again. Verified files are kept.',
-    PACK_MISSING: 'A required index file is missing. Review downloads again or provision the pack offline.',
-    PACK_BUSY: 'Pack storage is busy. Wait for other transfers to finish, then retry.',
-    PACK_FULL: 'Free space on the factory host. Allow for the download plus 64 MiB free. Packs allow 1,088 MiB total, including up to 64 MiB of language files.',
-    INVALID_PACK: 'Index files failed verification. Check the pinned sources and repair the pack store offline before retrying.',
-    PACK_DOWNLOAD_FAILED: 'Pack download failed. Check the factory’s connection to the listed sources or provision the files offline.',
-    PACK_STORAGE_FAILED: 'Cannot read or save index files. Check the factory data directory permissions and free space.',
-    PACK_TIMEOUT: 'Pack download timed out. Check the factory’s connection or provision the files offline.',
+    ...packProblems,
   };
   const labels = { adopt: 'Verify and adopt', index: 'Index repository', reindex: 'Re-index repository' };
   type Group = InformationDiscoveryDto['groups'][number];
@@ -90,9 +86,8 @@
   function count(value: number, noun: string) {
     return `${value.toLocaleString()} ${noun}${value === 1 ? '' : 's'}`;
   }
-  function fileStatus(file: PackPlanDto['files'][number]) {
-    return `${file.installed ? 'Verified, reuse' : 'Download'} · ${count(file.bytes, 'byte')} · ${file.license}`;
-  }
+  const detected = $derived(review?.detected?.map(({ format, files }) =>
+    `${formats?.find(item => item.id === format)?.label ?? format}: ${files.toLocaleString()}`).join(', '));
   function summary({ files, sections, symbols, references, skipped, coverage, vectors }: NonNullable<InformationStatusDto['counts']>) {
     const links = count(references, 'link') + (coverage
       ? ` (${coverage.resolved} resolved, ${coverage.missing} missing, ${coverage.ambiguous} ambiguous, ${coverage.unsupported} unsupported)`
@@ -385,6 +380,7 @@
     {@render editor(controls, action === 'adopt' ? 'Verification' : action === 'index' ? 'First index' : 'Re-index estimate')}
   {/if}
   {#if review && !loading}
+    {#if detected}<p>{`Detected before filtering: ${detected}.`}</p>{/if}
     <p>{review.skipped.toLocaleString()} skipped before review. Ignored, unsupported and oversized files are excluded.
       Files that fail text or safety checks won’t be indexed.</p>
     {#if review.oversized}
@@ -407,38 +403,21 @@
           </div>
         {/if}
       </div>
-      <fieldset>
-        <legend>Discovered folders and formats</legend>
-        {#each review.groups as group (group.position)}
-          <label>
-            <input type="checkbox" checked={chosen.has(group.position)}
-              onchange={event => choose([group], event.currentTarget.checked)} />
-            <span><bdi>{group.directory === '.' ? 'Repository root' : `./${group.directory}`}</bdi> · {group.label}</span>
-            <span class="size">{`${count(group.files, 'file')}, ${count(group.bytes, 'byte')}`}</span>
-          </label>
-        {/each}
-      </fieldset>
-      {#if plan}
-        <div class="packs">
-          <strong>{plan.packs.map(pack => `${pack.label} v${pack.version}`).join(', ')}</strong>
-          {#each plan.files as file (file.name)}
-            <p><code>{file.name}</code> · {fileStatus(file)}
-              <br />{`${file.source} via ${file.host} @ `}<code>{file.revision}</code></p>
+      <div class="review" class:paired={!!plan}>
+        <fieldset>
+          <legend>Discovered folders and formats</legend>
+          {#each review.groups as group (group.position)}
+            <label>
+              <input type="checkbox" checked={chosen.has(group.position)}
+                onchange={event => choose([group], event.currentTarget.checked)} />
+              <span><bdi>{group.directory === '.' ? 'Repository root' : `./${group.directory}`}</bdi> · {group.label}</span>
+              <span class="size">{`${count(group.files, 'file')}, ${count(group.bytes, 'byte')}`}</span>
+            </label>
           {/each}
-          {#if plan.files.some(file => file.license === 'UNLICENSED')}
-            <p>UNLICENSED means no distribution license is declared.</p>
-          {/if}
-          {#if plan.missingBytes}
-            {#if plan.redirectHosts}
-              <p>Model downloads may redirect to {plan.redirectHosts.join(', ')}.</p>
-            {/if}
-            <p>The first download may take a few minutes. The sources can see this factory’s IP address and the files requested.</p>
-          {/if}
-          <p><strong>{count(plan.missingBytes, 'byte')} to download</strong> · {count(plan.storageBytes, 'byte')} additional storage
-            {#if plan.storageBytes} · keep 64 MiB free{/if}</p>
-        </div>
-      {/if}
-      <div class="row">
+        </fieldset>
+        {#if plan}<PackSummary {plan} />{/if}
+      </div>
+      <div class="row submit">
         {#if action === 'adopt'}<p>Choose the groups in the existing index. Verification does not change Git history.</p>{/if}
         {#if planError}
           <button type="button" disabled={busy} onclick={preview}>Retry pack review</button>
@@ -459,11 +438,14 @@
   .row, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .row .actions { margin-inline-start: auto; }
   p { margin: 0; font-size: var(--text-label); }
-  .packs { min-inline-size: 0; font-variant-numeric: tabular-nums; }
-  .packs p { padding-block: var(--space-1); border-top: 1px solid var(--line); }
-  .packs code { white-space: normal; }
+  .review { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+  .submit { margin-block-start: var(--space-3); justify-content: end; }
+  @container (min-width: 48rem) {
+    .paired { grid-template-columns: minmax(0, 1fr) minmax(15rem, 36%); }
+    .paired fieldset { position: sticky; inset-block-start: var(--space-2); }
+  }
   fieldset {
-    min-inline-size: 0; max-block-size: 36vh; overflow-y: auto; margin: 4px 0; padding: 0;
+    align-self: start; min-inline-size: 0; max-block-size: 36vh; overflow-y: auto; margin: 4px 0; padding: 0;
     border: 0; background: var(--surface); scrollbar-color: var(--stroke) var(--quiet);
   }
   legend { padding: 4px 8px; font-weight: 600; }

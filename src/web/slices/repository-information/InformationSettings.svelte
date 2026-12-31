@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick, type Snippet } from 'svelte';
+  import { repositoryLabel } from '../../../shared/core/repository-label.js';
   import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
   import type { InformationConfigurationDto, InformationDefaultsDto, InformationImpactDto,
     InformationOverrideDto } from '../../../shared/slices/repository-information/configuration.js';
@@ -8,8 +9,9 @@
   import { accessProblem, PortalReadError } from '../../shell/http/client.js';
   import { previewDefaults, readConfiguration, readDefaults, readStorage, saveConfiguration, saveDefaults } from './api.js';
   import InformationFields from './InformationFields.svelte';
+  import PackStorage from './PackStorage.svelte';
   import RepositoryIndex from './RepositoryIndex.svelte';
-  import { resolved, sameSettings, size, validation } from './settings.js';
+  import { packProblems, resolved, sameSettings, size, validation } from './settings.js';
 
   let { connection, connections, confirm, busy }: {
     connection?: ConnectionItemDto;
@@ -20,10 +22,15 @@
   type Snapshot = InformationConfigurationDto | InformationDefaultsDto;
   const controller = new AbortController();
   const { signal } = controller;
+  const names = $derived(new Map(connections.map(item => [item.id, repositoryLabel(item)])));
   let saved = $state.raw<Snapshot>();
   let draft = $state.raw<InformationOverrideDto>({});
   let impact = $state.raw<InformationImpactDto>();
   let storage = $state.raw<PackStorageDto>();
+  let storageMessage = $state('');
+  let inspecting = $state(false);
+  let packActive = $state(false);
+  let inspection = 0;
   let pending = $state(true);
   let conflict = $state(false);
   let message = $state('');
@@ -35,7 +42,7 @@
   const dirty = $derived(!!original && !sameSettings(original, draft));
   const value = $derived(saved && resolved(local?.defaults ?? saved.catalog.release, draft));
   const invalid = $derived(saved && value && validation(value, saved.catalog));
-  const locked = $derived(busy || pending);
+  const locked = $derived(busy || pending || packActive);
   const cannotSave = $derived(!dirty || !!invalid || locked || conflict);
   const rebuild = $derived(local && value && (value.model !== local.effective.model ||
     JSON.stringify(value.formats) !== JSON.stringify(local.effective.formats)));
@@ -85,8 +92,14 @@
     } else error = 'Could not confirm Information settings. Check your connection and reload settings.';
   }
   async function inspect() {
+    const ticket = ++inspection;
+    inspecting = true;
     const result = await readStorage(signal).catch(() => undefined);
-    if (!signal.aborted) storage = result && 'packs' in result ? result : undefined;
+    if (signal.aborted || ticket !== inspection) return;
+    inspecting = false;
+    storage = result && 'packs' in result ? result : undefined;
+    storageMessage = result && 'reason' in result && result.reason !== 'CANCELLED'
+      ? packProblems[result.reason] : 'Cannot check storage. Check access and refresh storage.';
   }
   async function load() {
     pending = true;
@@ -157,7 +170,7 @@
       </fieldset>
       <aside aria-label="Information costs">
         <h3>{title}</h3>
-        <p>Estimated download and extra storage if all enabled formats are used.</p>
+        <p>Estimated download and storage for all enabled formats.</p>
         <dl>
           {#each estimates as item (item.id)}
             <div><dt>{item.label}</dt><dd>{item.missing ? size(item.missing) : 'Reuse'}</dd></div>
@@ -165,15 +178,15 @@
           <div class="total"><dt>Up to</dt><dd>{estimate}</dd></div>
         </dl>
         {#if !storage}<p>Full sizes shown until local storage can be checked.</p>{/if}
-        <p>Verified files are reused. Review folders for exact costs and licenses before downloading.</p>
-        <p>Fast drafting needs no packs.</p>
+        <p>Review folders for exact costs and licenses. Fast drafting needs no packs.</p>
+        {#if connection}<p>Manage packs in Factory defaults.</p>{/if}
       </aside>
     </div>
     {#if impact}
       <section aria-label="Affected repositories">
         <h3>Affected repositories</h3>
         {#each impact.affected as change (change.connectionId)}
-          <p>{connections.find(item => item.id === change.connectionId)?.name ?? change.connectionId}:
+          <p>{names.get(change.connectionId) ?? change.connectionId}:
             {change.rebuild ? 'Re-index required' : 'Applies to the next search'}</p>
         {:else}<p>No existing repository changes.</p>{/each}
       </section>
@@ -213,12 +226,17 @@
 <div class="settings">
   {#if connection}
     {#key revision}
-      <RepositoryIndex {connection} {confirm} {editor} {verify} busy={locked || !local || conflict || dirty || !!invalid} onComplete={inspect} />
+      <RepositoryIndex {connection} {confirm} {editor} {verify} formats={local?.catalog.formats ?? []}
+        busy={locked || !local || conflict || dirty || !!invalid} onComplete={inspect} />
     {/key}
   {:else}
     <h2>Factory defaults</h2>
     <p>These Information settings apply wherever a repository has no override.</p>
     {@render editor()}
+    {#if saved}
+      <PackStorage catalog={saved.catalog} {storage} {names} {inspect} {inspecting} {storageMessage}
+        disabled={busy || pending || dirty || conflict} bind:active={packActive} />
+    {/if}
   {/if}
 </div>
 
@@ -233,10 +251,11 @@
     background: var(--quiet); min-inline-size: 0; font-variant-numeric: tabular-nums; }
   aside p, .notice, .short { color: var(--muted); font-size: var(--text-label); }
   dl { margin-block: var(--space-3); }
-  dl div { display: flex; justify-content: space-between; gap: var(--space-2); border-block-start: 1px solid var(--line); padding-block: var(--space-2); }
+  dl div { display: flex; justify-content: space-between; gap: var(--space-2); padding-block: 1px; }
   dd { margin: 0; white-space: nowrap; font-weight: 600; }
-  .total { color: var(--action); font-weight: 650; }
-  .notice { margin-block: var(--space-3); }
+  dl .total { color: var(--action); font-weight: 650; margin-block-start: var(--space-2);
+    padding-block-start: var(--space-2); border-block-start: 1px solid var(--stroke); }
+  .notice { margin-block: var(--space-1); }
   .error { color: var(--danger); }
   .controls { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: var(--space-2); }
   .short { display: none; }

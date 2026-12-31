@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import Portal from '../../routes/Portal.test-helper.svelte';
 import '../../portal.css';
-import { configuration, defaults, discovery, indexStatus, plan, repositories, storage } from './information.test-helper.js';
+import { configuration, defaults, discovery, fullCatalog, indexStatus, plan, repositories, storage } from './information.test-helper.js';
 
 const original = location.href;
 const button = (name: string) => page.getByRole('button', { name, exact: true });
@@ -148,7 +148,7 @@ it('requires a new Factory impact preview for every change and saves its exact d
   await checkbox('TypeScript').click();
   await button('Review impact').click();
   const affected = page.getByRole('region', { name: 'Affected repositories' });
-  await expect.element(affected).toMatchTextContent(/Navigator: Re-index required/);
+  await expect.element(affected).toMatchTextContent(/atlas\/navigator: Re-index required/);
   await expect.element(affected).toMatchTextContent(/Maps: Applies to the next search/);
   await checkbox('C#').click();
   expect(button('Save Factory defaults').query()).toBeNull();
@@ -297,7 +297,7 @@ it('allows factory provisioning before connecting and guards a changed default o
 });
 
 it('keeps the estimate to the right or immediately before actions at narrow widths and text zoom', async () => {
-  show();
+  show(url => url.endsWith('/configuration') ? Response.json({ ...configuration, catalog: fullCatalog }) : undefined);
   const costs = page.getByRole('complementary', { name: 'Information costs' });
   const fields = page.getByRole('group', { name: 'Repository settings' });
   const viewport = [innerWidth, innerHeight] as const;
@@ -306,8 +306,10 @@ it('keeps the estimate to the right or immediately before actions at narrow widt
       await page.viewport(width, 720);
       await expect.element(costs).toBeVisible();
       const a = fields.element().getBoundingClientRect(), b = costs.element().getBoundingClientRect();
-      if (width >= 1080) expect(b.left).toBeGreaterThanOrEqual(a.right - 1);
-      else {
+      if (width >= 1080) {
+        expect(b.left).toBeGreaterThanOrEqual(a.right - 1);
+        expect(review.element().getBoundingClientRect().bottom, `${width}px wide`).toBeLessThanOrEqual(720);
+      } else {
         expect(b.top).toBeGreaterThanOrEqual(a.bottom);
         expect(review.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(b.bottom);
       }
@@ -339,9 +341,20 @@ it('adapts to new ready model recipes and validates their own thresholds before 
 });
 
 it('sends only the reviewed plan digest with an explicit folder command', async () => {
-  const writes = show(url => url.endsWith('/operations') ? Response.json({ ...indexStatus, state: 'current' }) : undefined);
+  const writes = show(url => {
+    if (url.endsWith('/plan')) return Response.json({ ...plan,
+      packs: [...plan.packs, { id: 'typescript', label: 'TypeScript', version: 1 }],
+      files: [...plan.files, { ...plan.files[0], packIds: ['typescript'], name: 'syntax.wasm', bytes: 1, installed: true }],
+    });
+    if (url.endsWith('/operations')) return Response.json({ ...indexStatus, state: 'current' });
+    return undefined;
+  });
   await review.click();
   await button('Select this page').click();
+  const reviewed = page.getByRole('complementary', { name: 'Reviewed files' });
+  await expect.element(reviewed).toBeVisible();
+  expect(reviewed.getByText('model.onnx', { exact: true }).element().parentElement?.textContent).toContain('Granite 97M');
+  expect(reviewed.getByText('syntax.wasm', { exact: true }).element().parentElement?.textContent).toMatch(/TypeScript.*1 byte ·/);
   await button('Download and index').click();
   await page.getByRole('dialog').getByRole('button', { name: 'Download and index' }).click();
   await expect.element(review).toBeEnabled();
@@ -428,4 +441,32 @@ it('keeps a newer folder review when a cancelled final verification arrives late
   await new Promise(requestAnimationFrame);
   await expect.element(button('Select this page')).toBeVisible();
   expect(writes).toHaveLength(3);
+});
+
+it.each([false, true])('summarizes exact costs beside the folders and before the action on narrow screens (warm: %s)', async warm => {
+  const writes = show(url => url.endsWith('/plan') && warm ? Response.json({ ...plan, missingBytes: 0, storageBytes: 0,
+    files: plan.files.map(item => ({ ...item, installed: true })) }) : undefined);
+  const viewport = [innerWidth, innerHeight] as const;
+  try {
+    await page.viewport(1080, 720);
+    await review.click();
+    await expect.element(page.getByText(/Detected.*TypeScript: 17.*C#: 2/)).toBeVisible();
+    await button('Select this page').click();
+    const costs = page.getByRole('complementary', { name: 'Reviewed files' });
+    const group = page.getByRole('group', { name: 'Discovered folders and formats' });
+    const action = button(warm ? 'Index repository' : 'Download and index');
+    await expect.element(action).toBeEnabled();
+    await expect.element(costs).toMatchTextContent(warm ? /No download needed/ : /98,247,878 bytes to download/);
+    expect(costs.element().getBoundingClientRect().left).toBeGreaterThanOrEqual(group.element().getBoundingClientRect().right);
+    for (const width of [616, 390, 320]) {
+      await page.viewport(width, 720);
+      expect(costs.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(group.element().getBoundingClientRect().bottom);
+      expect(action.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(costs.element().getBoundingClientRect().bottom);
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    }
+    await button('Clear this page').click();
+    expect(costs.query()).toBeNull();
+    await expect.element(button('Index repository')).toBeDisabled();
+    expect(writes).toHaveLength(2);
+  } finally { await page.viewport(...viewport); }
 });

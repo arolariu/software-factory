@@ -1,7 +1,8 @@
 import type { InformationConfigurationDto, InformationDefaultsDto, InformationImpactDto, InformationProposalDto,
   SaveInformationConfigurationDto, SaveInformationDefaultsDto } from '../../../shared/slices/repository-information/configuration.js';
 import type { InformationCommandDto, InformationDiscoveryDto, InformationDiscoveryProblemDto,
-  InformationPageDto, InformationSelectionDto, InformationStatusDto, PackPlanDto, PackProblemDto, PackStorageDto,
+  InformationPageDto, InformationSelectionDto, InformationStatusDto, PackCommandDto, PackPlanDto, PackProblemDto,
+  PackProgressDto, PackReviewDto, PackSelectionDto, PackStorageDto,
 } from '../../../shared/slices/repository-information/schemas.js';
 import { readPortal, sendStore } from '../../shell/http/client.js';
 
@@ -37,6 +38,22 @@ export function saveDefaults(input: SaveInformationDefaultsDto, signal: AbortSig
 
 export function readStorage(signal: AbortSignal) {
   return readPortal<PackStorageDto | PackProblemDto>(packs, signal);
+}
+
+export function reviewPack(input: PackSelectionDto, signal: AbortSignal) {
+  return change<PackReviewDto | PackProblemDto>(`${packs}/plan`, 'POST', input, signal);
+}
+
+export function startPack(input: PackCommandDto, signal: AbortSignal) {
+  return change<PackProgressDto | PackProblemDto>(`${packs}/operations`, 'POST', input, signal);
+}
+
+export function readProgress(id: string, signal: AbortSignal) {
+  return readPortal<PackProgressDto>(`${packs}/operations/${encodeURIComponent(id)}`, signal);
+}
+
+export function cancelDownload(id: string, signal: AbortSignal) {
+  return change<PackProgressDto>(`${packs}/operations/${encodeURIComponent(id)}/cancel`, 'POST', {}, signal);
 }
 
 export function readIndex(id: string, signal: AbortSignal) {

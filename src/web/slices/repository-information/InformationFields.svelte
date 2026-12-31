@@ -46,10 +46,13 @@
 
 {#snippet origin(label: string, inherited: boolean, set: (pin: boolean) => void)}
   {#if !factory}
-    <button type="button" class="quiet-action origin" class:custom={!inherited}
-      aria-label={`${inherited ? 'Override' : 'Use default for'} ${label}`} onclick={() => set(inherited)}>
-      {inherited ? 'Factory default' : 'Override · Use default'}
-    </button>
+    <span class="origin">
+      <span class="muted">{inherited ? 'Factory default' : 'Override'}</span>
+      <button type="button" class="quiet-action" class:custom={!inherited}
+        aria-label={`${inherited ? 'Override' : 'Use default for'} ${label}`} onclick={() => set(inherited)}>
+        {inherited ? 'Override' : 'Use default'}
+      </button>
+    </span>
   {/if}
 {/snippet}
 
@@ -162,7 +165,7 @@
   summary:focus-visible { outline: 2px solid var(--link); }
   summary span { margin-inline-start: var(--space-2); }
   .muted, .origin { font-size: var(--text-label); }
-  .origin { color: var(--muted); font-weight: 500; min-height: var(--target); padding: 0 var(--space-2); }
+  .origin button { font-size: inherit; min-height: var(--target); padding: 0 var(--space-2); }
   .custom { color: var(--action); background: var(--selection); }
   details .line, details p { margin-block: var(--space-2); }
 </style>
