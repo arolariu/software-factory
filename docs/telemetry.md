@@ -73,7 +73,11 @@ UTF-8 shard bytes, not source reads or compressed network traffic.
 `INFORMATION_PHASE` aggregates `duration_ms` by `index.phase` across files,
 not one event per file. Index failures include `index.phase` and, for measured
 limits, `limit.resource`, `limit.actual` and `limit.maximum`. Active progress
-reads use local authorization only.
+reads use local authorization only. The `embedding` phase includes opening
+the local encoder and encoding file batches. `MODEL_UNAVAILABLE` means a
+model, tokenizer or native runtime check failed, not a Git provider failure.
+An oversized declaration reports its measured `tokens` limit. Never log
+input text, token IDs, vectors or worker diagnostics.
 `INFORMATION_OPERATION` reports elapsed milliseconds and the outcome.
 Look for `INFORMATION_OPERATION_FAILED` and `INFORMATION_INSPECTION_FAILED`
 when a check fails. Do not attach paths, Git authors or excerpts to logs.

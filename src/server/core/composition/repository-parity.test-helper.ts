@@ -8,6 +8,7 @@ import { createRegistry } from '../../slices/identity/github-hosts.js';
 import { localFixture } from '../../slices/repo-connectors/local-git/fixtures.test-helper.js';
 import { createLocalGitConnector, createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
+import { syntheticEmbedding } from '../../slices/repository-information/encoder.test-helper.js';
 import { formatFor, languagePacks } from '../../slices/repository-information/catalog.js';
 import { seedFixture } from '../../slices/repository-information/syntax.test-helper.js';
 import { createConfiguredPortal } from './portal.js';
@@ -131,7 +132,7 @@ function scriptedGitHub(git: (...args: string[]) => string, source: () => string
   return { paths, request, respondOnce(path: string, response: () => Promise<Response>) { overrides.set(path, response); } };
 }
 
-async function createPair(files: ReadonlyMap<string, string>) {
+async function createPair(files: ReadonlyMap<string, string>, embedding: Parameters<typeof createConfiguredPortal>[1]['embedding']) {
   transport.commands.length = 0;
   transport.writable = true;
   transport.loseReply = false;
@@ -161,7 +162,8 @@ async function createPair(files: ReadonlyMap<string, string>) {
   const syntax = languagePacks.filter(pack => pack.files.length && formats.has(pack.id));
   if (syntax.length) await seedFixture(packsRoot, syntax);
   const vaultKey = randomBytes(32);
-  const open = () => createConfiguredPortal(db, { origin: 'https://factory.example', registry, localSelections, repositoriesRoot, packsRoot },
+  const open = () => createConfiguredPortal(db, { origin: 'https://factory.example', registry, localSelections, repositoriesRoot, packsRoot,
+    embedding: embedding ?? syntheticEmbedding() },
     openCredentialVault(join(data, 'vault.sqlite'), vaultKey), randomBytes(32), request);
   let portal = open();
   const cleanup = () => portal.close();
@@ -215,6 +217,13 @@ async function createPair(files: ReadonlyMap<string, string>) {
     const bare = (...args: string[]) => id === connectionId ? git(...args) : git('--git-dir', transport.remote, ...args);
     return { owner, id, module: service!, pin, counters, cleanup, review, costs, readTree,
       head: () => bare('rev-parse', branch),
+      republishExternally() {
+        const parent = bare('rev-parse', branch);
+        const author = bare('show', '-s', '--format=%an', parent);
+        const head = bare('-c', `user.name=${author}`, 'commit-tree', `${parent}^{tree}`, '-p', parent, '-m', 'external snapshot');
+        bare('update-ref', `refs/heads/${branch}`, head, parent);
+        return head;
+      },
       parents: () => bare('show', '-s', '--format=%P', branch),
       async index(selected?: number[]) {
         const result = await service!.start(owner, id, await review('index', selected));
@@ -266,6 +275,7 @@ async function createPair(files: ReadonlyMap<string, string>) {
 
 type RepositoryPair = Awaited<ReturnType<typeof createPair>>;
 
-export function pairedRepositories(files: ReadonlyMap<string, string>): Promise<RepositoryPair> {
-  return createPair(files);
+export function pairedRepositories(files: ReadonlyMap<string, string>,
+  embedding?: Parameters<typeof createConfiguredPortal>[1]['embedding']): Promise<RepositoryPair> {
+  return createPair(files, embedding);
 }

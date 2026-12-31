@@ -349,6 +349,12 @@ it.each(['download', 'timeout', 'invalid', 'cancel', 'logout', 'reconnect', 'sou
       expiry: 'PACK_REVIEW_CHANGED', lateExpiry: 'PACK_REVIEW_CHANGED', scope: 'PACK_REVIEW_CHANGED',
     }[change]);
     expect(JSON.stringify(result)).not.toContain('private');
+    if (['download', 'timeout', 'invalid'].includes(change)) {
+      const poll = () => app.inject({ url, headers }).then(response => response.json());
+      expect(await poll()).toMatchObject({ state: 'not_indexed', reason: result.reason });
+      clock.mockReturnValue(Date.now() + 300_001);
+      expect((await poll()).reason).toBeNull();
+    }
     expect(read).not.toHaveBeenCalled();
     expect(state.writes).toBe(0);
     live = true;

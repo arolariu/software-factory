@@ -8,6 +8,7 @@ const packText = Type.String({ minLength: 1, maxLength: 128 });
 const packCost = Type.Integer({ minimum: 0, maximum: maxPackStorageBytes });
 export const packPlan = strictObject({
   digest: fingerprint,
+  redirectHosts: Type.Optional(Type.Array(packText, { maxItems: 8, uniqueItems: true })),
   packs: Type.Array(strictObject({ id, label: packText, version: Type.Integer({ minimum: 1 }) }), { maxItems: 64 }),
   files: Type.Array(strictObject({
     packIds: Type.Array(id, { minItems: 1, maxItems: 64, uniqueItems: true }),
@@ -77,8 +78,9 @@ export const informationStatus = strictObject({
   audit: nullable(Type.Pick(informationManifest, ['lastIndexedAt', 'lastIndexedBy', 'source'])),
   counts: nullable(strictObject({
     ...informationManifest.properties.indexMetadata.properties.counts.properties, coverage: Type.Optional(referenceCoverage),
+    vectors: Type.Optional(informationManifest.properties.indexMetadata.properties.counts.properties.vectors),
   })),
-  phase: names('idle', 'downloading', 'reading', 'extracting', 'verifying', 'publishing', 'reconciling'),
+  phase: names('idle', 'downloading', 'reading', 'extracting', 'embedding', 'verifying', 'publishing', 'reconciling'),
   operationId: nullable(id),
   done: Type.Integer({ minimum: 0 }),
   total: Type.Integer({ minimum: 0 }),
@@ -86,14 +88,14 @@ export const informationStatus = strictObject({
     resource: names('Ignore files', 'Source files', 'Source entries', 'Declarations', 'Section records',
       'Index shards', 'Index shard', 'Index', 'References', 'Syntax depth', 'Syntax matches', 'Lexical terms',
       'Declaration signature', 'Declaration title'),
-    unit: names('bytes', 'items'),
+    unit: names('bytes', 'items', 'tokens'),
     actual: Type.Integer({ minimum: 0 }),
     maximum: Type.Integer({ minimum: 1 }),
   })),
   reason: nullable(names(
     'ACCESS_DENIED', 'ADOPTION_REQUIRED', 'INCOMPATIBLE', 'FOREIGN_BRANCH', 'BRANCH_DELETED',
     'SOURCE_CHANGED', 'HEAD_CHANGED', 'LIMIT_EXCEEDED', 'UNVERIFIED',
-    'CANCELLED', 'TIMEOUT', 'FAILED', 'BRANCH_OCCUPIED', 'PUSH_REFUSED', 'CACHE_UNAVAILABLE',
+    'CANCELLED', 'TIMEOUT', 'FAILED', 'BRANCH_OCCUPIED', 'PUSH_REFUSED', 'CACHE_UNAVAILABLE', 'MODEL_UNAVAILABLE',
     ...packProblems,
   )),
 });

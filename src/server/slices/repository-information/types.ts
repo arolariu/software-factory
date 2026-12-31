@@ -5,6 +5,29 @@ import type { githubPublication } from './github-publication.js';
 import type { packStore } from './packs.js';
 import type { IndexedFile } from './shards.js';
 
+export interface EmbeddingBatch {
+  input_ids: number[][];
+  attention_mask: number[][];
+}
+
+export interface PassageBudget {
+  maxTokens: number;
+  countTokens(text: string): number;
+}
+
+export interface PassageEncoder {
+  descriptor: Readonly<InformationManifestDto['indexMetadata']['embedding']>;
+  budget: PassageBudget;
+  /** One file per call: dynamic quantization makes the batch part of the recipe. */
+  encode(texts: readonly string[], signal: AbortSignal): Promise<readonly Float32Array[]>;
+}
+
+export interface EmbeddingLease extends PassageEncoder {
+  query(text: string, signal: AbortSignal): Promise<Float32Array>;
+  similarity(a: Float32Array, b: Float32Array): number;
+  release(): Promise<void>;
+}
+
 export interface SourceObservation {
   writable?: boolean | undefined;
   ref?: string;
@@ -12,6 +35,13 @@ export interface SourceObservation {
 
 export interface InformationDeps {
   db: SQLite.Database;
+  embedding: {
+    descriptor: PassageEncoder['descriptor'];
+    pack?: EmbeddingRecipe;
+    forConnection?(id: string): InformationDeps['embedding'];
+    open(signal: AbortSignal): Promise<PassageEncoder & { release?(): Promise<void> }>;
+    close?(): Promise<void>;
+  };
   packs?: ReturnType<typeof packStore>;
   sessionOwner?(session: string): Requester | null;
   localGeneration?(owner: Requester, id: string): number | undefined;
@@ -39,6 +69,7 @@ export interface SourceFile {
 }
 
 export interface PackFile {
+  readonly kind?: 'model';
   readonly name: string;
   readonly source: string;
   readonly revision: string;
@@ -46,6 +77,19 @@ export interface PackFile {
   readonly url: string;
   readonly bytes: number;
   readonly sha256: string;
+}
+
+export interface EmbeddingRecipe extends Pack {
+  readonly descriptor: PassageEncoder['descriptor'];
+  readonly graph: string;
+  readonly hidden: number;
+  readonly pooling: 'cls' | 'mean';
+  readonly pad: number;
+  readonly queryPrefix: string;
+  readonly passagePrefix: string;
+  readonly maxTokens: number;
+  readonly batch: number;
+  readonly notice: { bytes: number; sha256: string; copyright: string };
 }
 
 export interface Pack {
@@ -76,7 +120,8 @@ type EvidenceRecord = IndexedFile['records'][number];
 export interface ExtractedFile {
   file: SourceFile;
   records: EvidenceRecord[];
-  links: { kind: 'link' | 'import'; url: string; start: number; end: number }[];
+  links: { kind: 'link' | 'import'; url: string; start: number; end: number;
+    definition?: { start: number; end: number } }[];
   parseFailed?: boolean;
 }
 
@@ -95,4 +140,5 @@ export interface BuildResult {
   kind: 'prepared' | 'unchanged';
   tree: SnapshotTree;
   manifest: InformationManifestDto;
+  files: readonly IndexedFile[];
 }

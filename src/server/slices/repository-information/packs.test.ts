@@ -1,6 +1,6 @@
 import { hash, randomUUID } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
-import { statfs } from 'node:fs/promises';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { open, statfs } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import Value from 'typebox/value';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -11,7 +11,7 @@ import type { Pack, PackFile } from './types.js';
 
 vi.mock('node:fs/promises', async original => {
   const fs = await original<typeof import('node:fs/promises')>();
-  return { ...fs, statfs: vi.fn(fs.statfs) };
+  return { ...fs, open: vi.fn(fs.open), statfs: vi.fn(fs.statfs) };
 });
 
 const signal = new AbortController().signal;
@@ -26,6 +26,156 @@ const second = file('second.json', 'defg');
 const firstPack: Pack = { id: 'first', label: 'First', version: 1, files: [shared] };
 const otherPack: Pack = { id: 'second', label: 'Second', version: 2, files: [second, { ...shared }] };
 const release = [firstPack, otherPack];
+
+const model = 'hotchpotch/bekko-embedding-v1-a8m';
+const graph = { ...shared, source: model, license: 'MIT', name: 'onnx/model.onnx',
+  url: `https://huggingface.co/${model}/resolve/${revision}/onnx/model.onnx`, kind: 'model' } as const;
+const modelPack = { ...firstPack, files: [graph] };
+
+it.each(['expiry', 'revocation'])('stops before the initial request on %s during stage open', async change => {
+  const { store, root, request } = fixture();
+  const view = await store.plan([firstPack]);
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  let revoked = false;
+  vi.mocked(open).mockImplementationOnce(async (...args) => {
+    const handle = await fs.open(...args);
+    if (change === 'expiry') clock.mockReturnValue(Date.now() + 300_001);
+    else revoked = true;
+    return handle;
+  });
+  const work = store.install(view, signal, undefined, () => {
+    if (revoked) throw new Error('ACCESS_DENIED');
+  });
+  await expect(work).rejects.toThrow(change === 'expiry' ? 'PACK_REVIEW_CHANGED' : 'ACCESS_DENIED');
+  expect(request).not.toHaveBeenCalled();
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it.each(['expiry', 'binding', 'source'] as const)('refuses a redirect after a change in %s', async change => {
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  let moved = false;
+  const { root, request } = fixture(async url => {
+    if (url !== graph.url) return new Response('abc');
+    moved = true;
+    if (change === 'expiry') clock.mockReturnValue(Date.now() + 300_001);
+    return Response.redirect('https://cdn-lfs.hf.co/model');
+  });
+  const store = packStore(root, request, [modelPack]);
+  const work = store.install(await store.plan([modelPack]), signal, async () => {
+    if (moved && change === 'source') throw new Error('SOURCE_CHANGED');
+  }, () => {
+    if (moved && change === 'binding') throw new Error('ACCESS_DENIED');
+  });
+  await expect(work).rejects.toThrow({ expiry: 'PACK_REVIEW_CHANGED', binding: 'ACCESS_DENIED', source: 'SOURCE_CHANGED' }[change]);
+  expect(request).toHaveBeenCalledOnce();
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it.each(['cancelled', 'revoked', 'different source'])('rechecks a second waiter before continuing a redirect (%s)', async change => {
+  const started = Promise.withResolvers<void>(), reply = Promise.withResolvers<Response>();
+  const cdn = 'https://cdn-lfs.hf.co/model';
+  const source = 'fixture/alternative';
+  const other = { ...graph, source, url: graph.url.replace(model, source) };
+  const alternate = { ...modelPack, id: 'alternate', files: [other] };
+  let revoked = false, authorized = false;
+  const { root, request } = fixture(async url => {
+    if (url === graph.url) { started.resolve(); return reply.promise; }
+    return new Response(authorized ? 'abc' : 'bad');
+  });
+  const store = packStore(root, request, [modelPack, alternate]);
+  const controller = new AbortController();
+  const first = store.install(await store.plan([modelPack]), controller.signal, undefined, () => {
+    if (revoked) throw new Error('ACCESS_DENIED');
+  });
+  await started.promise;
+  const view = await store.plan([change === 'different source' ? alternate : modelPack]);
+  const second = store.install(view, signal, async () => { authorized = true; });
+  const results = Promise.allSettled([first, second]);
+  if (change === 'cancelled') controller.abort();
+  else revoked = true;
+  reply.resolve(Response.redirect(cdn));
+  expect(await results).toEqual([
+    { status: 'rejected', reason: change === 'cancelled' ? controller.signal.reason : new Error('ACCESS_DENIED') },
+    { status: 'fulfilled', value: undefined },
+  ]);
+  expect(request.mock.calls.map(([url]) => url)).toEqual([graph.url, change === 'different source' ? other.url : cdn]);
+  expect((await store.plan([modelPack])).missingBytes).toBe(0);
+});
+
+it('streams an approved graph privately through manual HTTPS redirects and seeds its exact nested layout', async () => {
+  const cdn = 'https://cas-bridge.xethub.hf.co/xet-bridge-us/fixture?opaque=1';
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const { root, request, source } = fixture(async url => {
+    if (url === graph.url) return Response.redirect(cdn);
+    return new Response(new ReadableStream({ start(controller) { stream = controller; controller.enqueue(Buffer.from('ab')); } }));
+  });
+  const store = packStore(root, request, [modelPack]);
+  const installing = store.install(await store.plan([modelPack]), signal);
+  await vi.waitFor(() => {
+    const paths = readdirSync(root).map(entry => join(root, entry, graph.sha256));
+    expect(paths.some(path => existsSync(path) && statSync(path).size === 2)).toBe(true);
+  });
+  expect((await store.plan([modelPack])).missingBytes).toBe(3);
+  stream.enqueue(Buffer.from('c'));
+  stream.close();
+  await installing;
+  expect(request.mock.calls.map(([url]) => url)).toEqual([graph.url, cdn]);
+  for (const [, options] of request.mock.calls) {
+    expect(options).toMatchObject({ redirect: 'manual', credentials: 'omit', referrerPolicy: 'no-referrer',
+      headers: { 'accept-encoding': 'identity' } });
+  }
+  await store.remove(graph);
+  mkdirSync(join(source, 'onnx'));
+  writeFileSync(join(source, graph.name), 'abc');
+  await store.seed([modelPack], source, signal);
+  const lease = await store.lease(graph);
+  expect(lease.bytes.toString()).toBe('abc');
+  lease.release();
+  writeFileSync(join(source, 'onnx', 'extra'), 'abc');
+  await expect(store.seed([modelPack], source, signal)).rejects.toThrow('INVALID_PACK');
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it.each(['http://huggingface.co', 'https://user@huggingface.co', 'https://huggingface.co:8443',
+  'https://huggingface.co.invalid', 'https://example.hf.co', 'https://127.0.0.1', 'https://cdn.jsdelivr.net',
+  'https://huggingface.co'])('rejects unapproved model redirects or loops at %s', async location => {
+  const { root, request } = fixture(async () => Response.redirect(location));
+  const store = packStore(root, request, [modelPack]);
+  await expect(store.install(await store.plan([modelPack]), signal)).rejects.toThrow('INVALID_PACK');
+  expect(request.mock.calls.length).toBe(location === 'https://huggingface.co' ? 6 : 1);
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it('reviews only the four qualified packs without acquiring files and counts shared tokenizers once', async () => {
+  const { root, request } = fixture();
+  const { recipes, defaultRecipe } = await import('./model-catalog.js');
+  const store = packStore(root, request);
+  expect((await store.plan([defaultRecipe])).missingBytes).toBe(123_564_497);
+  const plan = await store.plan(recipes);
+  expect(Value.Check(packPlan, plan)).toBe(true);
+  expect(plan.packs.map(pack => pack.id)).toEqual(['bekko25', 'bekko8', 'granite', 'granite311']);
+  expect(plan).toMatchObject({ redirectHosts: expect.arrayContaining(['cas-bridge.xethub.hf.co']) });
+  expect(plan.files.filter(file => file.name === 'tokenizer.json')).toHaveLength(3);
+  expect(plan.files.find(file => file.name === 'tokenizer.json' && file.packIds.length === 2)?.bytes).toBe(34_363_442);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('rejects an over-budget model and refuses unverified legacy notices before seeding any bytes', async () => {
+  const { root, request, source } = fixture();
+  const { defaultRecipe } = await import('./model-catalog.js');
+  expect(() => packStore(root, request, [{ ...modelPack, files: [{ ...graph, bytes: 600 * 1024 ** 2 }, graph] }]))
+    .toThrow('PACK_FULL');
+  const store = packStore(root, request);
+  const license = join(source, 'LICENSE.txt');
+  writeFileSync(license, 'wrong notice');
+  await expect(store.seed([defaultRecipe], source, signal)).rejects.toThrow('INVALID_PACK');
+  writeFileSync(license, '\n' + readFileSync('node_modules/@huggingface/tokenizers/LICENSE', 'utf8'));
+  writeFileSync(join(source, 'assets.json'), 'wrong manifest');
+  await expect(store.seed([defaultRecipe], source, signal)).rejects.toThrow('INVALID_PACK');
+  expect(readdirSync(root)).toEqual([]);
+  expect(request).not.toHaveBeenCalled();
+});
 
 function fixture(fetcher: typeof fetch = async url => new Response(url === shared.url ? 'abc' : 'defg')) {
   mkdirSync('.tsbuildinfo', { recursive: true });
@@ -352,6 +502,30 @@ it('checks free space before transfer and before publication', async () => {
   expect(readdirSync(root)).toEqual([]);
 });
 
+it.each(['ENOSPC', 'EIO'])('preserves a streaming storage failure (%s) for the operation remedy', async code => {
+  const { store, root, request } = fixture();
+  const view = await store.plan([firstPack]);
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  vi.mocked(open).mockImplementationOnce(async (...args) => {
+    const handle = await fs.open(...args);
+    vi.spyOn(handle, 'writeFile').mockRejectedValueOnce(Object.assign(new Error('write failed'), { code }));
+    return handle;
+  });
+  await expect(store.install(view, signal)).rejects.toMatchObject({ code });
+  expect(request).toHaveBeenCalledOnce();
+  expect(readdirSync(root)).toEqual([]);
+});
+
+it.each(['request', 'body'])('classifies a failed transport during %s without leaving staging', async phase => {
+  const { store, root } = fixture(async () => {
+    const failure = Object.assign(new Error('transport error'), { code: 'ECONNRESET' });
+    if (phase === 'request') throw failure;
+    return new Response(new ReadableStream({ start(controller) { controller.error(failure); } }));
+  });
+  await expect(store.install(await store.plan([firstPack]), signal)).rejects.toThrow('PACK_DOWNLOAD_FAILED');
+  expect(readdirSync(root)).toEqual([]);
+});
+
 it('seeds strictly from regular files with the exact release names and digests', async () => {
   const { store, root, source, request } = fixture();
   const path = join(source, shared.name);
@@ -463,7 +637,7 @@ it('cleans staging when the last overlapping waiter cancels a shared stream', as
 
 it('shares verified staged bytes without publishing them if an unshared download fails', async () => {
   const started = Promise.withResolvers<void>(), response = Promise.withResolvers<Response>();
-  const { store, request } = fixture(async url => {
+  const { store, request, root } = fixture(async url => {
     if (url === shared.url) return new Response('abc');
     started.resolve();
     return response.promise;
@@ -473,6 +647,9 @@ it('shares verified staged bytes without publishing them if an unshared download
   await started.promise;
   const other = store.install(small, signal);
   await expect(store.lease(shared)).rejects.toThrow('PACK_MISSING');
+  const remaining = await statfs(root);
+  remaining.bavail = 64 * 1024 ** 2 / remaining.bsize;
+  vi.mocked(statfs).mockResolvedValueOnce(remaining);
   response.resolve(new Response('bad!'));
   await expect(first).rejects.toThrow('INVALID_PACK');
   await other;

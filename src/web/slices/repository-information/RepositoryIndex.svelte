@@ -15,17 +15,19 @@
   const controller = new AbortController();
   const { signal } = controller;
   const states = { current: 'Current', stale: 'Out of date', not_indexed: 'Not indexed', empty: 'No eligible evidence', blocked: 'Blocked' };
-  const phases = { idle: '', downloading: 'Downloading and verifying language files', reading: 'Reading repository', extracting: 'Indexing files',
+  const phases = { idle: '', downloading: 'Downloading and verifying index files', reading: 'Reading repository', extracting: 'Indexing files',
+    embedding: 'Encoding evidence locally',
     verifying: 'Verifying revisions', publishing: 'Publishing index', reconciling: 'Checking publication' };
   const messages = {
     ACCESS_DENIED: 'Check repository permissions and reconnect before indexing.',
     ADOPTION_REQUIRED: 'An existing index needs verification before this factory can use it.',
-    INCOMPATIBLE: 'This index uses an unsupported format. Re-index with the factory that published it or update this factory.',
+    INCOMPATIBLE: 'This factory cannot reproduce the index exactly. Check the branch for unexpected changes. Verify on the original installation or a compatible factory with the same index format, model and CPU runtime.',
     FOREIGN_BRANCH: 'Could not verify this index. Check the branch and select the exact original groups for adoption.',
     BRANCH_DELETED: 'The index branch is missing. Restore the verified branch, then recheck.',
     BRANCH_OCCUPIED: 'Switch away from the information branch in all worktrees, then try again.',
     PUSH_REFUSED: 'GitHub refused the update. Check branch rules, signing requirements and write access, then recheck the index.',
     CACHE_UNAVAILABLE: 'Refresh the local copy. Check Git, repository access and free space, then recheck the index.',
+    MODEL_UNAVAILABLE: 'The offline model is unavailable. Nothing was published. On a Windows host, install or repair the Microsoft Visual C++ v14 Redistributable (x64) and restart the factory. If needed, reinstall the factory. Review and retry.',
     SOURCE_CHANGED: 'The source changed. Review the latest revision before retrying.',
     HEAD_CHANGED: 'The index changed. Recheck before continuing.',
     LIMIT_EXCEEDED: 'The repository exceeds the indexing limits. Reduce eligible content before retrying.',
@@ -34,13 +36,13 @@
     TIMEOUT: 'Indexing timed out. Recheck the branch before retrying.',
     FAILED: 'Indexing failed. Check repository access and recheck the branch.',
     PACK_REVIEW_CHANGED: 'The review expired or the required files changed. Review the folders again. Verified files are kept.',
-    PACK_MISSING: 'A required language file is missing. Review downloads again or provision the pack offline.',
-    PACK_BUSY: 'Language storage is busy. Wait for other transfers to finish, then retry.',
-    PACK_FULL: 'Free space on the factory host. Allow for the download plus 64 MiB free and a 64 MiB pack limit.',
-    INVALID_PACK: 'Language files failed verification. Check the pinned sources and repair the pack store offline before retrying.',
-    PACK_DOWNLOAD_FAILED: 'Language download failed. Check the factory’s connection to the listed sources or provision the files offline.',
-    PACK_STORAGE_FAILED: 'Cannot read or save language files. Check the factory data directory permissions and free space.',
-    PACK_TIMEOUT: 'Language download timed out. Check the factory’s connection or provision the files offline.',
+    PACK_MISSING: 'A required index file is missing. Review downloads again or provision the pack offline.',
+    PACK_BUSY: 'Pack storage is busy. Wait for other transfers to finish, then retry.',
+    PACK_FULL: 'Free space on the factory host. Allow for the download plus 64 MiB free. Packs allow 1,088 MiB total, including up to 64 MiB of language files.',
+    INVALID_PACK: 'Index files failed verification. Check the pinned sources and repair the pack store offline before retrying.',
+    PACK_DOWNLOAD_FAILED: 'Pack download failed. Check the factory’s connection to the listed sources or provision the files offline.',
+    PACK_STORAGE_FAILED: 'Cannot read or save index files. Check the factory data directory permissions and free space.',
+    PACK_TIMEOUT: 'Pack download timed out. Check the factory’s connection or provision the files offline.',
   };
   const labels = { adopt: 'Verify and adopt', index: 'Index repository', reindex: 'Re-index repository' };
   type Group = InformationDiscoveryDto['groups'][number];
@@ -87,12 +89,14 @@
   function fileStatus(file: PackPlanDto['files'][number]) {
     return `${file.installed ? 'Verified, reuse' : 'Download'} · ${count(file.bytes, 'byte')} · ${file.license}`;
   }
-  function summary({ files, sections, symbols, references, skipped, coverage }: NonNullable<InformationStatusDto['counts']>) {
+  function summary({ files, sections, symbols, references, skipped, coverage, vectors }: NonNullable<InformationStatusDto['counts']>) {
     const links = count(references, 'link') + (coverage
       ? ` (${coverage.resolved} resolved, ${coverage.missing} missing, ${coverage.ambiguous} ambiguous, ${coverage.unsupported} unsupported)`
       : '');
     const omitted = `${skipped} skipped` + (coverage ? ` (${coverage.malformed} malformed)` : '');
-    return [count(files, 'file'), count(sections, 'section'), count(symbols, 'declaration'), links, omitted].join(', ');
+    const parts = [count(files, 'file'), count(sections, 'section'), count(symbols, 'declaration'), links, omitted];
+    if (vectors) parts.push(count(vectors.sections, 'passage vector'), count(vectors.symbols, 'declaration vector'));
+    return parts.join(', ');
   }
 
   function failed(cause: unknown) {
@@ -232,7 +236,7 @@
       message: (plan?.missingBytes ? `Download ${count(plan.missingBytes, 'byte')} to this factory first. Verified files will be kept. ` : '') +
         'Only the selected groups will be saved locally, even if this operation fails or is cancelled. ' +
         (adopting ? 'Verification requires the exact original groups, including groups with only skipped files. This does not change Git history.' :
-        'Everyone with repository access can read the derived terms, links and declarations in Git history.' +
+        'Everyone with repository access can read the derived terms, vectors, links and declarations in Git history.' +
         (connection.provider === 'github' && connection.host === 'github.com'
           ? ' The first index and large updates use unsigned Git commits.' : '')),
       detail: `${count(chosen.size, 'group')}, ${count(files, 'file')}. ${connection.name}: ${source?.ref} at ${source?.commit}. Target: ${INFORMATION_BRANCH}` +
@@ -297,7 +301,7 @@
           {`${count(chosen.size, 'group')} selected, ${count(files, 'file')}, ${count(bytes, 'byte')}.`}
           {#if oversized}Choose fewer groups. The limit is 5,000 files and 64 MiB.
           {:else if !chosen.size}Choose at least one group to continue.
-          {:else if planning}Checking language files…
+          {:else if planning}Checking index files…
           {:else if planError}{planError}
           {:else if plan?.missingBytes}{count(plan.missingBytes, 'byte')} to download.
           {:else}No download needed.{/if}
@@ -360,7 +364,7 @@
     {#if review.groups.length}
       <p>Saved choices include future files of the same format directly in that folder, not subfolders.
         New groups start unchecked. Only checked groups on pages you visit will be saved.
-        Everyone with repository access can read published terms, links and declarations in Git history.</p>
+        Everyone with repository access can read published terms, vectors, links and declarations in Git history.</p>
       <div class="row">
         <button type="button" bind:this={selectButton} onclick={() => choose(review!.groups, true)}>Select this page</button>
         <button type="button" onclick={() => choose(review!.groups, false)}>Clear this page</button>
@@ -394,6 +398,9 @@
             <p>UNLICENSED means no distribution license is declared.</p>
           {/if}
           {#if plan.missingBytes}
+            {#if plan.redirectHosts}
+              <p>Model downloads may redirect to {plan.redirectHosts.join(', ')}.</p>
+            {/if}
             <p>The first download may take a few minutes. The sources can see this factory’s IP address and the files requested.</p>
           {/if}
           <p><strong>{count(plan.missingBytes, 'byte')} to download</strong> · {count(plan.storageBytes, 'byte')} additional storage

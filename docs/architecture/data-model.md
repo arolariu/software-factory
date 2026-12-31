@@ -234,12 +234,12 @@ transaction. A verified takeover cancels the previous owner's update.
 `software-factory-information` has an independent root. The
 [manifest](../../src/shared/slices/repository-information/manifest.ts) binds
 the repository, ref and source commit to build time, Git author, parser,
-chunking and policy versions, selection, counts and shard digests. Version 4
-records `selectionDigest`: SHA-256 of the UTF-8 JSON array of sorted lowercase
+chunking and policy versions, selection, counts and shard digests. Versions 4 and 5
+record `selectionDigest`: SHA-256 of the UTF-8 JSON array of sorted lowercase
 hex group digests. Each group digest is SHA-256 of the JSON pair
 `[directory, format]`. This includes groups with no usable records. It does
 not include a list of paths, a connection identifier or a consent revision.
-`schema.json` describes the version 4 manifest and records. Each numbered JSON shard
+`schema.json` describes the manifest and records. Each numbered JSON shard
 represents one approved file with blob-relative UTF-8 ranges, compact parallel
 term and frequency arrays, lexical length, and typed edges with source spans.
 The index stores sanitized signatures, not method bodies or document passages.
@@ -248,6 +248,18 @@ within the target file. Graph version 5 records containment, declarations,
 explicit Markdown links and supported relative imports, never call targets.
 Readers check those IDs and recompute the graph, inbound counts and profile
 from the shards. Adoption reproduces the published records from source.
+
+Version 5 adds one entry per record in the shard's `vectors` array, in record order,
+with its evidence ID and canonical base64 little-endian float32 data. The
+reader checks unique IDs, dimensions, finite values, unit norm and separate
+passage and declaration vector counts. The manifest binds the model and
+revision, tokenizer, input recipe, pooling, normalization, quantization and
+asset digest. Matching dimensions alone do not permit reuse.
+Neither the weights nor the tokenizer live in Git, the database or a repository
+cache. The instance keeps approved files by SHA-256 under `packs/`, separate
+from the installed server. A repository cannot select a model or its source.
+Cancellation or model failure before publication leaves the previous Git
+head intact but does not revert the locally confirmed selection.
 
 Alongside the lexical recipe, ICU, chunker and graph versions, `packs` records
 the selected formats in unique ID order. Each pins an adapter and version.
@@ -265,7 +277,9 @@ During extraction the factory counts at most 262,144 pending references,
 including structural links to selected paths. Removed or
 unselected paths do not contribute structural links even on reuse.
 It prunes links to skipped targets before counting publication bytes.
-Before publication and when reading version 4, the factory checks that
+When any are pruned, versions 4 and 5 retain `prunedReferences`: counts
+in approved inventory order for charging subsequent incremental builds.
+Before publication and when reading versions 2–5, the factory checks that
 `schema.json`, `manifest.json` and all record shards together occupy at most
 64 MiB of UTF-8 text. The version 1 recognizer retains its original
 shard-only byte limit.
@@ -292,7 +306,7 @@ writer but does not verify a head. Only the latest confirmed head on this bindin
 can be a known parent. Reusing its records also requires a matching scope digest,
 the verified tree digest and a compatible snapshot. After failed narrowing, the previous head remains known
 for an explicit clean rebuild but is out of date even if the source did not move.
-A compatible version 4 head without current consent can be verified again
+A compatible version 4 or 5 head without current consent can be verified again
 on a read-only connection. Locally verified version 1–3 heads allow only
 a clean rebuild. Unknown layouts are never adopted or overwritten.
 Reconciliation can settle an earlier generation’s write without transferring its trust or scope.

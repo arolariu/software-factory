@@ -1,8 +1,8 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { names, nullable, strictObject } from '../../../shared/core/schemas.js';
-import { formatId, informationManifest, informationOid, legacyManifest, parseInformationManifest,
-  type InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
+import { formatId, informationManifest, informationOid, legacyManifest, parseInformationManifest, parseStructuralManifest, structuralManifest,
+  type InformationManifestDto, type StructuralManifestDto } from '../../../shared/slices/repository-information/manifest.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { formatFor, languagePacks, packIdentities } from './catalog.js';
 import { resolveGraph } from './graph.js';
@@ -10,6 +10,7 @@ import { bound } from './inventory.js';
 import { evidenceId, validTerms } from './lexical.js';
 import { validStoredPath, maxSourceBytes } from './policy.js';
 import { profileFor } from './profile.js';
+import { checkVectors } from './vectors.js';
 import type { FileFacts, LanguagePack, ResolvedGraph, SnapshotTree } from './types.js';
 
 const digest = Type.String({ pattern: '^[0-9a-f]{64}$' });
@@ -31,7 +32,7 @@ const recordSchema = Type.Union([
   }),
 ]);
 const resolution = { state: names('missing', 'resolved', 'ambiguous', 'unsupported'), target: nullable(digest) };
-const fileSchema = strictObject({
+const structuralFile = strictObject({
   file: strictObject({ path: Type.String({ maxLength: 1024 }), blob: informationOid, size: offset }),
   records: Type.Array(recordSchema, { maxItems: 4096 }),
   links: Type.Array(strictObject({ ...span, kind: names('link', 'import'), pathId: digest, anchorId: nullable(digest) }),
@@ -40,16 +41,23 @@ const fileSchema = strictObject({
     ...resolution }), { maxItems: 8192 }),
   inbound: Type.Integer({ minimum: 0 }),
 });
+const fileSchema = strictObject({
+  ...structuralFile.properties,
+  vectors: Type.Array(strictObject({ id: digest, data: Type.String({ minLength: 1, maxLength: 21848 }) }), { maxItems: 4096 }),
+});
 export type IndexedFile = Static<typeof fileSchema>;
 // Preserve the exact published schema bytes unless the Git ref requires the wider character set.
-const originalSource = legacyManifest.properties.source;
-const originalSchema = canonicalJson({
-  manifest: strictObject({ ...informationManifest.properties, source: originalSource }), shard: fileSchema,
-});
-const expandedSchema = canonicalJson({ manifest: informationManifest, shard: fileSchema });
-export function schemaText(ref: string) {
-  return Value.Check(originalSource.properties.ref, ref) ? originalSchema : expandedSchema;
+function schemaTexts(manifest: typeof informationManifest | typeof structuralManifest, shard: typeof structuralFile | typeof fileSchema) {
+  const source = legacyManifest.properties.source;
+  const original = canonicalJson({ manifest: strictObject({ ...manifest.properties, source }), shard });
+  const expanded = canonicalJson({ manifest, shard });
+  return {
+    matches: (text?: string) => text === original || text === expanded,
+    forRef: (ref: string) => Value.Check(source.properties.ref, ref) ? original : expanded,
+  };
 }
+export const structuralSchemaText = schemaTexts(structuralManifest, structuralFile);
+export const schemaText = schemaTexts(informationManifest, fileSchema);
 
 export function countsFor(files: readonly FileFacts[], skipped: number, coverage: ResolvedGraph['coverage'], malformed: number) {
   const counts = { files: files.length, sections: 0, symbols: 0, references: 0, skipped, coverage: { ...coverage, malformed } };
@@ -143,26 +151,51 @@ export function checkedGraph(files: (FileFacts & Pick<IndexedFile, 'edges' | 'in
   return graph;
 }
 
-export function validateSnapshot(tree: SnapshotTree, catalog = languagePacks) {
+function readManifest(tree: SnapshotTree): unknown {
   checkIndexBytes([...tree.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0));
-  const raw: unknown = JSON.parse(tree.get('manifest.json') ?? 'null');
-  const manifest = parseInformationManifest(raw, packIdentities(catalog));
-  if (tree.get('schema.json') !== schemaText(manifest.source.ref)) throw new Error('Foreign branch content');
+  return JSON.parse(tree.get('manifest.json') ?? 'null');
+}
+
+function validateFiles<T extends Static<typeof structuralFile>>(tree: SnapshotTree, catalog: readonly LanguagePack[],
+  manifest: InformationManifestDto | StructuralManifestDto, read: (value: unknown) => T) {
+  const schema = manifest.schemaVersion === 4 ? structuralSchemaText : schemaText;
+  if (tree.get('schema.json') !== schema.forRef(manifest.source.ref)) throw new Error('Foreign branch content');
   if (tree.get('manifest.json') !== canonicalJson(manifest)) throw new Error('Foreign branch content');
   const { shards, counts, profile, policyVersion } = manifest.indexMetadata;
   const packs = catalog.filter(pack => Object.hasOwn(profile.formats, pack.id));
   bound('References', 'items', counts.references, 262_144);
   const seen = new Set<string>();
   const files = checkedShards(tree, shards).map((text, i) => {
-    const file: unknown = JSON.parse(text);
-    if (!Value.Check(fileSchema, file) || (!file.records.length && !file.links.length) ||
+    const file = read(JSON.parse(text));
+    if ((!file.records.length && !file.links.length) ||
       shards[i]!.path !== `records/${String(i).padStart(4, '0')}.json`) throw new Error('Invalid information shard');
     checkFacts(file, policyVersion, packs, seen);
     return file;
   });
   const graph = checkedGraph(files);
-  const expected = countsFor(files, counts.skipped, graph.coverage, counts.coverage.malformed);
+  const facts = countsFor(files, counts.skipped, graph.coverage, counts.coverage.malformed);
+  const expected = manifest.schemaVersion === 4 ? facts :
+    { ...facts, vectors: { sections: seen.size - facts.symbols, symbols: facts.symbols } };
   if (canonicalJson(expected) !== canonicalJson(counts) ||
     canonicalJson(profileFor(files, packs)) !== canonicalJson(profile)) throw new Error('Invalid information inventory');
-  return { manifest, files, graph };
+  return { files, graph };
+}
+
+export function validateStructure(tree: SnapshotTree, catalog = languagePacks) {
+  const manifest = parseStructuralManifest(readManifest(tree), packIdentities(catalog));
+  const result = validateFiles(tree, catalog, manifest, file => {
+    if (!Value.Check(structuralFile, file)) throw new Error('Invalid information shard');
+    return file;
+  });
+  return { manifest, ...result };
+}
+
+export function validateSnapshot(tree: SnapshotTree, catalog = languagePacks) {
+  const manifest = parseInformationManifest(readManifest(tree), packIdentities(catalog));
+  const result = validateFiles(tree, catalog, manifest, file => {
+    if (!Value.Check(fileSchema, file)) throw new Error('Invalid information shard');
+    return file;
+  });
+  for (const file of result.files) checkVectors(file, manifest.indexMetadata.embedding.dimensions);
+  return { manifest, ...result };
 }

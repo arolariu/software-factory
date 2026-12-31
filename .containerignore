@@ -21,6 +21,9 @@ scripts/**
 !scripts/verify-parser-runtime.mjs
 !scripts/seed-language-packs.mjs
 !scripts/build-artifacts.mjs
+!scripts/inference-notices.mjs
+!scripts/prune-inference.mjs
+!scripts/smoke-embedding.mjs
 !scripts/bundle-desktop-server.mjs
 !scripts/desktop-targets.json
 !scripts/healthcheck.sh

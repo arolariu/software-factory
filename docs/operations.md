@@ -54,6 +54,9 @@ status. The server sends the HTML shell only for page navigations.
 ## Linux container
 
 The [Containerfile](../Containerfile) builds the portal and server.
+The build needs no model files. The final image checks the parser runtime
+and tests the installed CPU encoder with a weight-free graph as the non-root
+user with networking disabled.
 The image build runs the full server and shared suite with two test workers
 to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
@@ -106,6 +109,8 @@ uses the desktop setup channel instead of a terminal code. Use the application
 window, not a browser pointed at the sidecar port.
 
 The app needs [Git](https://git-scm.com) 2.38 or later on your computer.
+On Windows x64, [repository indexing](#index-a-repository) also requires
+the Microsoft Visual C++ v14 Redistributable (x64).
 
 Only one copy of the app runs. Starting it again brings its window forward. The
 app remembers the window's size and place. In a Wayland session on Linux, your
@@ -226,7 +231,7 @@ does not require Rust. Staging and packaging require `curl`.
 The native smoke tests, development shell and package
 build still require the pinned Rust toolchain.
 Desktop CI and the release workflow [unpack the finished distribution](../scripts/unpack-desktop-package.sh)
-and check that its own Node runtime starts.
+and check its own Node, parser runtime, inference worker and CPU libraries.
 What the [packager](../scripts/package-desktop-sidecar.sh) makes names no publisher, so
 treat it as a test build.
 
@@ -386,8 +391,19 @@ comes back even after **Later**. An open page asks the server again every hour.
   - **A known limit:** once the installer has started, the app can't undo it. If it fails partway,
     install the release by hand over the app. Your data and the vault key are outside the app's
     folder, and the installer doesn't touch them.
-- **Web checkout.** **Show command** reveals the steps. Stop the server, run
-  `bash scripts/update.sh v0.4.0` in the checkout, and start the server. The
+- **Web checkout.** **Show command** reveals the steps. Stop the server.
+  Run the update command with the new tag, for example:
+
+  ```bash
+  bash scripts/update.sh v0.4.0
+  ```
+
+  The update uses Git and npm but does not download or copy model weights.
+  Before updating from a version that bundled Granite, you can keep a
+  separate copy of `dist/server/models/granite` for [offline seeding](#provision-language-packs-offline).
+  The new release checks the full inventory before accepting it.
+
+  Restart the server after the update. The
   [script](../scripts/update.sh) refuses local changes, a tag that isn't on `origin` and a tag
   that isn't ahead of the checkout. It fast-forwards a branch to the tag, so `git pull` still works,
   and detaches at the tag on a detached checkout. It installs and builds the release in a folder
@@ -530,7 +546,7 @@ changes. If either revision, the saved selection or the connection changes,
 or the review expires, recheck and review again.
 
 With nothing selected, there is no publication. For GitHub and Classic Git,
-review checks selected language files locally. Opening Settings, selecting
+review checks the required language and model files locally. Opening Settings, selecting
 groups and retrying a review never download them. Check the pack versions,
 delivery hosts, license status, bytes to reuse and download, and extra disk
 space. Allow another 64 MiB free. A first install can take a few minutes.
@@ -548,21 +564,29 @@ owner and active operation locally. Verified files stay available. **Retry revie
 again without repeating the operation. If a download fails, check outbound
 HTTPS to the hosts below or [provision offline](#provision-language-packs-offline).
 For a busy store, wait for active transfers. For a full store, check the
-64 MiB payload limit and free space. For verification or storage failures,
+1,088 MiB payload limit (including up to 64 MiB of language files) and free space.
+For verification or storage failures,
 stop the factory and check access to `packs/` in its data directory. Restore
 a known-good copy or move the damaged store aside and provision again.
 Do not edit files in place. Confirmed folder choices persist even on failure.
 
 If none of the selected files yields usable evidence, the index is empty.
 The first publication creates an independent `software-factory-information`
-branch. Everyone who can read the repository can read the terms, links and
+branch. Everyone who can read the repository can read the terms, vectors, links and
 declarations in that branch **and its Git history**. Do not publish
 if those readers should not have that information.
 
 **Re-index repository** checks the latest commit, reuses eligible unchanged
 records, removes deleted and newly excluded records and refreshes
 links. A change in selection can change the published records even at the
-same revision. An identical result at the same revision needs no commit. A moved tip
+same revision. A current index at the same revision with the same selection,
+graph version and recipe needs no downloads, encoding or new commit. The next
+approved refresh upgrades older version 5 graphs to graph 6, which keeps a
+Markdown reference link only when its definition is in the same passage.
+After a restart,
+the first changed index re-encodes all approved files so a restored database
+cannot mix vectors from different CPUs. Later refreshes can reuse unchanged
+files from the locally verified head. A moved tip
 makes the index stale immediately. There is no timer. Opening Settings, Sync
 and ordinary issue drafting never publish an index. To stop using it,
 stop indexing; no branch deletion or schema downgrade is needed. This release
@@ -580,10 +604,48 @@ Unsupported and excluded entries contribute to the
 skipped count, not to the choices. Text and secret checks run after selection.
 A skipped file is not evidence. The parser does not execute
 the project. Code requires [verified language packs](adr/0046-verify-release-pinned-index-packs.md)
-in this factory's store. Markdown
-needs no pack download, and structural indexing needs no model.
-Markdown sections longer than 4,096
-UTF-8 bytes are split into exact byte ranges and counted as one section.
+in this factory's store. Markdown needs no language pack download.
+Even Markdown publication requires the [offline encoder](architecture/README.md#offline-embedding).
+The default is Granite 97M Multilingual R2. Review the model, version, costs
+and possible download hosts before confirming. The branch cannot select
+another model. There is no automatic download during extraction or inference.
+Markdown sections are split into exact byte ranges of at most 4,096 UTF-8
+bytes and 512 model tokens including special tokens. A split section counts
+once, with a vector for each passage. Declaration vectors use only sanitized
+signatures. An unavailable model stops publication; it never triggers a
+download or a structural-only publication.
+
+**Encoding evidence locally** includes opening the model. Cancelling while
+the CPU is busy can take until the current batch finishes. The factory discards
+its result and leaves the previous branch head alone.
+
+If the offline model is unavailable on a **Windows x64 factory host**, first
+install or repair the current [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+from Microsoft, then quit and restart the factory. The CPU encoder needs
+these system libraries even without a GPU. The factory neither bundles nor
+installs them. You don't need them for ordinary issue drafting.
+If the model is still unavailable, or on another platform, check the
+pack store and repair or reinstall the application and CPU libraries.
+Then review the folders and formats again and confirm a fresh operation.
+Rechecking status alone does not retry a write. Ordinary issue drafting
+does not open this encoder.
+If you reopen Settings, the factory can show a cancellation, a pack or model
+failure, or an indexing limit with its measured values for five minutes for the same
+connection, revisions and approval. A new attempt clears the notice.
+The factory keeps up to eight such notices in memory; restarting clears them.
+If the source or index head moves before a failed command finishes checking
+the repository, the command reports the change instead of showing details
+from the old revision. Review the new revisions before trying again.
+If the model fails during adoption, the command reports the failure.
+Recheck the index to review and verify the existing branch again.
+
+Allow about 124 MB for the default model plus the native runtime and working
+memory. Files shared across repositories use one copy in the data directory.
+See [measured costs and limitations](architecture/README.md#offline-embedding).
+When rolling back, restore the matching application, libraries and pack store
+together. Do not point an old installation at a newer index to rewrite
+it. Leave its Git history intact and use a compatible version to refresh it.
+
 The index reports explicit links and supported relative imports separately
 from declarations. It does not resolve calls. **Resolved** means one verified
 destination, **missing** means no known destination and **ambiguous** means
@@ -606,10 +668,11 @@ whole build, including links to selected files later skipped. Cancelling a check
 exceeding its limits stops indexing without publishing partial results.
 The index can hold 4,096 shards, each with up to 4,096 records, 4,096
 references and at most 4 MiB. A record holds up to 512 distinct lexical terms.
-The complete version 4 index, including its schema and manifest, must
+The complete version 5 index, including its schema, manifest and vectors, must
 fit in 64 MiB of UTF-8 JSON. The factory checks the sizes of an existing
 index before reading its blobs. If these limits are exceeded, Settings shows
-the measured count or byte size and the limit, without naming a source file.
+the measured count, byte size or declaration token count and the limit,
+without naming a source file. Signatures over 512 tokens are not truncated.
 Nothing is published. Reduce eligible content before retrying.
 
 GitHub.com uses a single guarded Git push for a new index and for updates
@@ -639,7 +702,7 @@ object store and an isolated index, never the checkout or an upstream.
   command; inspect the branch history before taking recovery action. After
   reconnecting, recheck can settle the previous connection's receipt, but
   the new connection still needs to verify and adopt that head.
-- **Verify and adopt** checks an existing version 4 snapshot against its pinned
+- **Verify and adopt** checks an existing version 4 or 5 snapshot against its pinned
   source without writing to Git. This also works with read-only access after
   an upgrade or a change that invalidated local approval. Review the displayed
   author, timestamp and head, then choose exactly the groups used to publish
@@ -647,6 +710,15 @@ object store and an isolated index, never the checkout or an upstream.
   cannot verify it. The branch cannot supply permission. Verification needs
   the original revision and the same eligible files with unchanged paths and
   contents in those groups at the reviewed revision.
+  Version 4 verification needs no model. The adopted index stays **Out of date**
+  until you approve a separate re-index to add vectors. Version 5 verification
+  requires the matching selected recipe and a compatible installation that
+  reproduces every vector byte. A trusted previous recipe, including the
+  former bundled Granite, requires an explicit re-index to change recipes.
+  Even a one-bit difference blocks adoption. Check the branch for unexpected
+  changes, then verify on the original installation or one with a compatible
+  Factory version, model and CPU runtime. Different CPUs can produce different
+  results with the same model.
   If it is stale, re-index after adoption. Unsupported formats, mismatched
   contents and unexpected branches are not overwritten.
 - A locally verified index appears **Out of date** after a change to ICU
@@ -660,6 +732,24 @@ object store and an isolated index, never the checkout or an upstream.
   Removing content from the latest index does not erase prior commits.
 
 ### Provision language packs offline
+
+The same command provisions a model, separately from language files. Use
+one [catalog ID](../src/server/slices/repository-information/model-catalog.ts):
+`granite` (default), `granite311`, `bekko8` or `bekko25`. Obtain only the
+five pinned files from the exact revision at `huggingface.co`, preserving
+the `onnx/` subdirectory. Downloads may redirect to `huggingface.co`,
+`cas-bridge.xethub.hf.co`, `cdn-lfs.hf.co` or `cdn-lfs-us-1.hf.co`.
+For Granite, use `node_modules/@huggingface/tokenizers/LICENSE` with one
+leading LF added as `LICENSE.txt`. For Bekko, use `scripts/licenses/MIT.txt`
+with LF endings and `<year> <copyright holders>` replaced by `hotchpotch`.
+The old prepared `granite` directory with its original `assets.json` is
+also accepted. Stop the factory and use absolute paths, for example:
+
+```sh
+node scripts/seed-language-packs.mjs /srv/factory/data /media/offline/granite granite
+```
+
+Seeding verifies and installs files. It does not switch the selected model.
 
 The parser runtime ships with the factory. Code grammars come from the MIT
 package `@vscode/tree-sitter-wasm` 0.3.1 on `cdn.jsdelivr.net`. Capture rules

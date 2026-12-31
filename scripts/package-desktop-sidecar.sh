@@ -356,6 +356,9 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
     process.exit();
   '
 ) || fail 'The staged server needs something that the app does not ship'
+"$stage/$node_executable" "$repo/scripts/smoke-embedding.mjs" \
+  "$stage/dist/server/core/composition/embeddings.js" "$stage" ||
+  fail 'The staged offline encoder failed'
 
 if [[ $mode == stage ]]; then
   printf 'Staged %s desktop runtime in %s\n' "$target" "$stage"

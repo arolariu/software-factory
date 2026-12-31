@@ -16,6 +16,7 @@ const status: InformationStatusDto = {
   generation: 1, source, state: 'stale', head: 'b'.repeat(40), reason: null, operationId: null,
   audit: { source: { ...source, commit: 'c'.repeat(40) }, lastIndexedAt: '2026-01-01T00:00:00.000Z', lastIndexedBy: { name: 'Fixture' } },
   phase: 'idle', done: 0, total: 0, counts: { sections: 1, symbols: 2, files: 3, references: 7, skipped: 1,
+    vectors: { sections: 3, symbols: 2 },
     coverage: { resolved: 2, missing: 1, ambiguous: 1, unsupported: 3, malformed: 1 } },
 };
 
@@ -64,7 +65,7 @@ it.each(['index', 'adopt'])('shows transfer costs and requires fresh confirmatio
     if (url.endsWith('/discover')) return Response.json({ ...discovery, head: initial.head, groups: [code] });
     if (url.endsWith('/plan')) {
       plans.push(JSON.parse(String(init?.body)));
-      return Response.json(pack);
+      return Response.json({ ...pack, redirectHosts: ['model-cdn.example'] });
     }
     if (url.endsWith('/operations')) {
       commands.push(JSON.parse(String(init?.body)));
@@ -81,7 +82,7 @@ it.each(['index', 'adopt'])('shows transfer costs and requires fresh confirmatio
     expect(plans).toMatchObject([{ discovery: discovery.fingerprint, selected: [0], action }]);
     const panel = page.getByRole('group', { name: 'Repository index for Catalog' }).element();
     for (const text of ['Fixture code v7', '900 bytes', 'grammar.wasm', 'MIT', '0.3.1', 'rules.json', 'UNLICENSED',
-      '200 bytes', 'Verified', '64 MiB', 'cdn.example', 'Factory', 'rules.example', '1'.repeat(40)]) expect(panel.textContent).toContain(text);
+      '200 bytes', 'Verified', '64 MiB', 'cdn.example', 'model-cdn.example', 'Factory', 'rules.example', '1'.repeat(40)]) expect(panel.textContent).toContain(text);
     expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
     await button.click();
     await expect.element(button).toHaveFocus();
@@ -421,6 +422,26 @@ it.each([
   } finally { await dispose(); }
 });
 
+it('offers a fresh review after local encoding fails without publishing', async () => {
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json(discovery);
+    return Response.json(++reads === 1 ? { ...status, operationId: 'running', phase: 'embedding', done: 1, total: 3 } :
+      { ...status, reason: 'MODEL_UNAVAILABLE' });
+  });
+  const dispose = render(async () => true);
+  try {
+    const live = page.getByRole('status');
+    await expect.element(live).toMatchTextContent(/Encoding evidence locally.*1\/3/);
+    await expect.element(page.getByRole('button', { name: 'Cancel indexing' })).toBeEnabled();
+    await expect.element(live).toMatchTextContent(/offline model is unavailable.*Nothing was published.*reinstall/i);
+    await expect.element(live).toMatchTextContent(/Windows.*Visual C\+\+.*x64.*restart/i);
+    await selectPage();
+    await expect.element(submit()).toBeEnabled();
+  } finally { await dispose(); }
+});
+
 it('shows the measured index size and limit after a failed re-index', async () => {
   const limit = { resource: 'Index', unit: 'bytes', actual: 67_108_865, maximum: 67_108_864 };
   vi.stubGlobal('fetch', async (url: string) => {
@@ -442,6 +463,8 @@ it('shows the measured index size and limit after a failed re-index', async () =
 it.each([
   ['PUSH_REFUSED', 'branch rules, signing requirements and write access'],
   ['CACHE_UNAVAILABLE', 'Refresh the local copy'],
+  ['INCOMPATIBLE', 'original installation or a compatible'],
+  ['FOREIGN_BRANCH', 'select the exact original groups'],
 ])('reports the remedy for %s', async (reason, remedy) => {
   vi.stubGlobal('fetch', async () => Response.json({ ...status, reason }));
   const dispose = render(async () => false);
@@ -623,6 +646,7 @@ it('rechecks an uncertain response and never retries the initial write automatic
     await recheck();
     await expect.element(page.getByRole('status')).toMatchTextContent(/Out of date/);
     expect(document.body.textContent).toMatch(/7 links.*2 resolved.*1 missing.*1 ambiguous.*3 unsupported.*1 malformed/su);
+    expect(document.body.textContent).toContain('3 passage vectors, 2 declaration vectors');
     expect(starts).toBe(1);
   } finally { await dispose(); }
 });

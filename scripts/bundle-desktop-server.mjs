@@ -5,9 +5,10 @@ import { basename, dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { rolldown } from 'rolldown';
+import { pruneInference } from './prune-inference.mjs';
 
 // Native packages have files of their own. Telemetry loads its packages by name, where a bundler can't see it.
-const OUTSIDE = /^(better-sqlite3|koffi|sharp|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
+const OUTSIDE = /^(better-sqlite3|koffi|sharp|@huggingface\/tokenizers|onnxruntime-node|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
 // Leaves out scripts, such as cytoscape's license-update.mjs.
 const LICENSE_FILE = /^(?:licen[cs]e|copying|notice)(?!.*\.(?:[cm]?[jt]s|json)$)/i;
 export const RULE = '='.repeat(80);
@@ -15,10 +16,11 @@ export const RULE = '='.repeat(80);
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
 /** Bundles the desktop server, copies the folders with its SQL beside it, and returns the packages it still loads. */
-export async function bundleDesktopServer({ input, outDir, sql }) {
+export async function bundleDesktopServer({ input, workers = [], outDir, sql }) {
   await using build = await rolldown({
-    input,
+    input: [input, ...workers],
     platform: 'node',
+    tsconfig: false, // Inputs are emitted JS; the portal's generated $app config may not exist yet.
     external: OUTSIDE,
     plugins: [{
       name: 'one-main-module',
@@ -136,9 +138,12 @@ if (import.meta.main) {
   const nodeModules = join(stage, 'node_modules');
   const outside = await bundleDesktopServer({
     input: join(server, 'core/composition/desktop-sidecar.js'),
+    workers: ['inference-worker.js', 'embeddings.js']
+      .map(name => join(server, 'slices/repository-information', name)),
     outDir: join(stage, 'dist/server/core/composition'),
     sql: ['schema', 'migrations'].map((folder) => join(server, 'core/persistence', folder)),
   });
+  cpSync(join(server, 'INFERENCE-NOTICES.txt'), join(stage, 'dist/server/INFERENCE-NOTICES.txt'));
   // The isolated runtime lives beside dist/server, never in the production npm install.
   const parser = '@vscode/tree-sitter-wasm';
   if (!outside.includes(parser)) throw new Error('Missing external Tree-sitter runtime');
@@ -148,4 +153,5 @@ if (import.meta.main) {
   mkdirSync(join(stage, 'licenses'), { recursive: true });
   writeFileSync(join(stage, 'licenses/THIRD-PARTY.txt'), thirdPartyLicenses(nodeModules, names));
   keepOnlyPackages(nodeModules, names);
+  await pruneInference(nodeModules);
 }

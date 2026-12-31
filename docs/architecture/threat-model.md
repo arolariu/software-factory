@@ -38,7 +38,7 @@ Each zone reaches only what the table lists. IDs are stable across revisions.
 | Zone | What runs there | Holds | May reach | Never reaches |
 |---|---|---|---|---|
 | (1) Owner's browser, or the desktop app's page | The portal, a static app from the factory's origin ([ADR 0002][a0002]) | Session cookie, CSRF token | The factory's origin; GitHub's picture host, for the owner's profile picture; navigations to platforms; in the app, zone 10 for zoom, quitting and its saved view state | Platform APIs, tokens, the app's commands |
-| (2) Factory server process | Run engine, connectors, identity, library stores, desktop sidecar | Vault key, tokens and MCP secrets in memory while in use | Vault, `factory.sqlite`, zone 9, approved local Git repositories, guarded HTTPS discovery, an optional OTLP collector, supervised children; `latest.json` of this repository's GitHub release, for the update check (B13); [approved language files](#repository-information) from `cdn.jsdelivr.net` and `raw.githubusercontent.com`; in the app, zone 10 over its output pipe | Unapproved destinations; API redirects with a token |
+| (2) Factory server process | Run engine, connectors, identity, library stores, desktop sidecar | Vault key, tokens and MCP secrets in memory while in use | Vault, `factory.sqlite`, zone 9, approved local Git repositories, guarded HTTPS discovery, an optional OTLP collector, supervised children; `latest.json` of this repository's GitHub release, for the update check (B13); [approved language and model files](#repository-information) from the listed hosts; in the app, zone 10 over its output pipe | Unapproved destinations; API redirects with a token |
 | (3) Vault | `credentials.sqlite`, AES-256-GCM bound to each row ([ADR 0004][a0004]) | Grants, MCP secrets | — | Any reader but zone 2 |
 | (4) Factory-managed runtime child | A local SDK pass's Copilot runtime ([ADR 0030][a0030]) | The owner's Copilot token, in its memory and environment (AR7) | Its run workspace (`<data>/workspaces/<run-id>/`) through file and shell tools; reads of the turn's bundled phase package; the Copilot service | `mcp` and `url` tools; the factory's own environment (`FACTORY_*`, vault keys, Git credentials). File tools cannot reach `.git/**` or write `.github/workflows/**`; shell commands are only filtered (AR7) |
 | (5) Tool-free sessions | Draft suggestions ([ADR 0014][a0014]), brainstorming peers ([ADR 0035](../adr/0035-work-item-brainstorms-use-a-private-message-board.md)), agent and skill generation, factory-managed scheduled jobs | The owner's Copilot token | The Copilot service | Files, tools, repositories |
@@ -292,35 +292,44 @@ during work; that does not probe upstream access. No rejected model text enters 
 
 The server has a private [pack store](../../src/server/slices/repository-information/packs.ts)
 under `packs/` in the instance data directory. Discovery and pack review never
-fetch language files. An owner command can install only the missing assets
+fetch pack files. An owner command can install only the missing assets
 from the latest plan for that review. Its single-use digest binds the owner
 session, connection, generation, repository, source and index revisions,
-scope, policy, selected groups and action. Both reviews last at most five
+scope, policy, selected groups, server-selected recipe and action. Both reviews last at most five
 minutes. No browser field supplies a path or URL. The operation rechecks the
 live binding before requests, after download and before publication. Logout
 or a changed binding cannot authorize further requests or publication.
 The store rechecks each caller's review and current files when its turn
-starts. Before each transfer it verifies reused files again and then checks
-that the owner's session, scope, receipt and review remain valid. Overlapping plans
+starts. After opening the staging file and before each request, including
+redirects, it verifies reused files again and checks that the owner's session,
+scope, receipt and review remain valid. Overlapping plans
 can share a transfer by pinned digest, never another caller's approval. A caller's
 cancellation or timeout stops a download only when no other caller needs it.
+A new writer can continue a redirect only for the same approved source and
+within the original transfer deadline.
 
 [Downloads](../../src/server/slices/repository-information/pack-download.ts)
 use only the exact HTTPS paths in [ADR 0046](../adr/0046-verify-release-pinned-index-packs.md),
-without credentials or redirects. Hosts can observe the requester and asset
+without credentials. Language files from `cdn.jsdelivr.net` and
+`raw.githubusercontent.com` cannot redirect. Only a pinned Hugging Face
+model request can follow up to five manual HTTPS redirects to
+`huggingface.co`, `cas-bridge.xethub.hf.co`, `cdn-lfs.hf.co` or
+`cdn-lfs-us-1.hf.co`. No user info, custom port, fragment or referrer
+is permitted. Hosts can observe the requester and asset
 choice. One writer admits up to eight plans with eight waiters each. Each
 waiter has two minutes, including queue time. Each file transfer has a separate
 four-minute limit from the start of the request. New waiters cannot extend
-that limit. Shared download buffers are capped at 64 MiB in total.
-The store allows 64 MiB of payload and requires another
-64 MiB free. A grammar is at most 8 MiB and rules at most 16 KiB. There is no
+that limit. Bytes stream to private files under the store with per-file
+length and digest checks. The store allows 1,088 MiB of payload, including
+up to 64 MiB of language files, and requires another 64 MiB free. A model
+pack is at most 600 MiB, a grammar 8 MiB and rules 16 KiB. There is no
 automatic eviction. Explicit removal of an idle file remains available over
 the cap, with the same path and link checks. Offline seeds must contain exactly the selected
 files under their catalog names. The store rejects links, verifies lengths and
 SHA-256 before publishing a batch by directory rename, and checks the bytes
 again on every lease. First use after restart clears interrupted staging.
 Protect the local directory like the installation. Pins detect substitution,
-not defects in a reviewed grammar.
+not defects in a reviewed grammar or graph.
 
 The [GitHub cache](../adr/0044-github-repository-cache.md) stores **unfiltered**
 history on the factory host. Restrict host and backup access accordingly.
@@ -349,7 +358,7 @@ dispatch, verify the recorded parent, operation marker, author and full tree
 digest before confirming; never infer success from an author or ref alone.
 Index only regular eligible blobs from a pinned committed tree. Do not follow
 links, run builds or copy method bodies into evidence. Secret detection is
-not a guarantee that an eligible repository is safe to share. Terms, links and
+not a guarantee that an eligible repository is safe to share. Terms, vectors, links and
 declarations expose information to every repository reader, including through
 history. An owner must confirm publication. Access revocation blocks future
 portal reads but cannot retract data already cloned.
@@ -366,14 +375,36 @@ filters, supported relative links, byte spans and graph endpoints. The
 section digest can reveal equality or allow a guess about short text.
 Keep it inside the index, never in telemetry or public identifiers.
 
+The [embedding recipe](README.md#offline-embedding) comes only from the
+release catalog, never from an indexed repository. No weights ship with
+the factory. Selection, acquisition and inference are separate: a matching
+dimension, existing snapshot or cached file cannot select a model.
+The [native checks](../../src/server/slices/repository-information/native-runtime.ts)
+verify the installed CPU files against the locked package's size and SHA-256
+pins before import. In a re-signed macOS app, the factory verifies the pinned
+Mach-O payload separately from its signature and asks the system `codesign`
+tool to verify the seal. Before inference the worker checks the loaded binding
+and library paths against the verified directory. It never emits a process
+report, environment or paths. The [packaging check](../../scripts/smoke-embedding.mjs)
+exercises this check and blocks fetches and socket connections in both threads.
+Protect the installation from replacement during use: verification is not a sandbox for
+native code. The tokenizer and CPU encoder read verified bytes, not a remote
+model or mutable path. The encoder worker starts with an empty environment,
+the pinned recipe and graph bytes. It blocks fetch and socket connections.
+It receives only padded token IDs, attention masks and a disposal command thereafter.
+Treat text, token IDs and vectors as private. The server does not forward worker
+output streams or exception text. Native failures return a fixed error.
+
 An author name, a digest or a valid schema alone does not establish trust.
-Bind receipts to the connection generation and repository. A version 4
+Bind receipts to the connection generation and repository. A version 4 or 5
 selection digest is portable, not permission. Compare it to the exact approved
 groups, even for empty evidence, before looking up historical inputs.
 Reapply historical ignore rules and require identical eligible membership,
 paths, blobs and sizes for those groups before reading any ordinary source
 blob. Rebuild from that source before adoption, including after local consent
-was lost. Never adopt versions 1–3 or an unknown layout, or replace a newer
+was lost. Reproduce version 4 without inference. For version 5, reject a
+different recipe and recompute every vector locally, requiring identical bytes.
+Never adopt versions 1–3 or an unknown layout, or replace a newer
 format. Only a locally verified legacy head permits
 a clean rebuild on owner request.
 Check access, both refs and the live review again before publishing,

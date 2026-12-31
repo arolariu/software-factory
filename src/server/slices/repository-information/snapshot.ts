@@ -1,5 +1,5 @@
 import { setImmediate } from 'node:timers/promises';
-import { parseInformationManifest, type InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
+import { parseInformationManifest, type InformationManifestDto, type StructuralManifestDto } from '../../../shared/slices/repository-information/manifest.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { packIdentities } from './catalog.js';
 import { extractors } from './declarations.js';
@@ -8,12 +8,16 @@ import { resolveGraph } from './graph.js';
 import { bound, collectInventory, groupId, readEligible, selectionDigest, selectInventory } from './inventory.js';
 import { policyVersion } from './policy.js';
 import { profileFor } from './profile.js';
-import { checkIndexBytes, countsFor, schemaText, validateSnapshot, type IndexedFile } from './shards.js';
-import type { AnalyzedFile, BuildResult, InformationDeps, SourceFile, SourcePin, SourceReader } from './types.js';
+import { checkIndexBytes, countsFor, schemaText, structuralSchemaText, validateSnapshot, validateStructure, type IndexedFile } from './shards.js';
+import { encodeFile } from './vectors.js';
+import type { AnalyzedFile, BuildResult, InformationDeps, PassageEncoder, SourceFile, SourcePin, SourceReader } from './types.js';
 
 export { validateSnapshot };
 
 interface BuildInput {
+  encoder: PassageEncoder | null;
+  rebuildStructure?: boolean;
+  reproduceGraph5?: boolean;
   reader: SourceReader;
   checkReview?: () => void;
   packs?: InformationDeps['packs'];
@@ -22,35 +26,54 @@ interface BuildInput {
   prior: ReturnType<typeof validateSnapshot> | null;
   author: string;
   now: () => Date;
-  progress?: (phase: 'reading' | 'extracting', done: number, total: number) => void;
+  progress?: (phase: 'reading' | 'extracting' | 'embedding', done: number, total: number) => void;
 }
 
-function versions(icuVersion = process.versions['icu']) {
-  return { policyVersion, chunkerVersion: 3, lexicalVersion: 2, icuVersion, graphVersion: 5 };
+function versions(embedding?: PassageEncoder['descriptor'], icuVersion = process.versions['icu']) {
+  return { policyVersion, chunkerVersion: embedding ? 4 : 3, lexicalVersion: 2, icuVersion, graphVersion: embedding ? 6 : 5,
+    ...(embedding && { embedding }) };
 }
 
-export function compatible(manifest: InformationManifestDto, mode: 'reuse' | 'rebuild' = 'reuse') {
+export function compatible(manifest: InformationManifestDto | StructuralManifestDto, descriptor: PassageEncoder['descriptor'],
+  mode: 'reuse' | 'rebuild' = 'reuse') {
   const { counts: _counts, shards: _shards, profile: _profile, packs: _packs, prunedReferences: _pruned, ...previous } =
     manifest.indexMetadata;
-  const expected = versions(mode === 'rebuild' ? previous.icuVersion : undefined);
+  const expected = versions(manifest.schemaVersion === 5 ? descriptor : undefined, mode === 'rebuild' ? previous.icuVersion : undefined);
+  if (previous.graphVersion === 5) expected.graphVersion = 5;
   if (mode === 'rebuild' && previous.policyVersion === 3) expected.policyVersion = 3;
   return canonicalJson(previous) === canonicalJson(expected);
 }
 
 type Extractors = Awaited<ReturnType<typeof extractors>>;
+type Entry = AnalyzedFile & Partial<Pick<IndexedFile, 'vectors'>>;
 
-async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, adapters: Extractors) {
-  const { inventory } = input;
+function sameBatch(previous: IndexedFile | undefined, { file, records }: Pick<AnalyzedFile, 'file' | 'records'>) {
+  return previous?.file.blob === file.blob && previous.file.size === file.size &&
+    previous.records.length === records.length && records.every((record, i) => record.id === previous.records[i]!.id);
+}
+
+async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, adapters: Extractors,
+  previous: IndexedFile | undefined, index: number) {
+  const { inventory, encoder } = input;
   const text = await readEligible(input.reader, input.pin, file, signal, inventory.catalog);
   if (!text?.trim()) return null;
   const doc = await adapters.forPath(file.path).extract(file, text, signal);
   if (doc.parseFailed) return 'malformed';
   if (!doc.records.length && !doc.links.some(link => link.kind === 'import')) return null;
-  return { file, records: doc.records, links: referenceKeys(doc, inventory.allowed, inventory.catalog) };
+  const entry: Entry = { file, records: doc.records,
+    links: referenceKeys(doc, inventory.allowed, inventory.catalog, !encoder || input.reproduceGraph5) };
+  if (encoder) {
+    if (sameBatch(previous, doc)) entry.vectors = previous!.vectors;
+    else {
+      if (doc.records.length) input.progress?.('embedding', index, inventory.files.length);
+      entry.vectors = await encodeFile(doc, encoder, signal);
+    }
+  }
+  return entry;
 }
 
 // Keep import-only files when they lead to approved records, never because of a denied path.
-function scoped(entries: AnalyzedFile[], recordBytes: number) {
+function scoped(entries: Entry[], recordBytes: number) {
   const sources = new Map<string, string[]>();
   const targets = new Set<string>();
   for (const { file, links, records } of entries) {
@@ -63,7 +86,7 @@ function scoped(entries: AnalyzedFile[], recordBytes: number) {
   }
   for (const target of targets) for (const id of sources.get(target) ?? []) targets.add(id);
   let size = recordBytes;
-  const approved: AnalyzedFile[] = [];
+  const approved: Entry[] = [];
   for (const entry of entries) {
     const { file, links } = entry;
     if (!targets.has(sha256Hex(file.path))) continue;
@@ -75,13 +98,13 @@ function scoped(entries: AnalyzedFile[], recordBytes: number) {
   return approved;
 }
 
-function pack(input: BuildInput, approved: AnalyzedFile[], malformed: number, unchanged: boolean,
-  prunedReferences: number[]): BuildResult {
+function pack(input: BuildInput, approved: Entry[], malformed: number, prunedReferences: number[]) {
   bound('Index shards', 'items', approved.length, 4096);
   const skipped = input.inventory.skipped + input.inventory.files.length - approved.length;
   const graph = resolveGraph(approved);
   const files = approved.map((entry, i) => ({ ...entry, ...graph.entries[i]! }));
-  const tree = new Map([['schema.json', schemaText(input.pin.ref)]]);
+  const schema = input.encoder ? schemaText : structuralSchemaText;
+  const tree = new Map([['schema.json', schema.forRef(input.pin.ref)]]);
   let total = 0;
   const shards = files.map((file, index) => {
     const path = `records/${String(index).padStart(4, '0')}.json`;
@@ -93,21 +116,20 @@ function pack(input: BuildInput, approved: AnalyzedFile[], malformed: number, un
     tree.set(path, text);
     return { path, kind: 'records', bytes, digest: sha256Hex(text) };
   });
-  const { packs, catalog, groups } = input.inventory;
-  const indexMetadata = { ...versions(), packs: packIdentities(packs), profile: profileFor(files, packs),
+  const { packs, groups } = input.inventory;
+  const facts = countsFor(files, skipped, graph.coverage, malformed);
+  const profile = profileFor(files, packs);
+  const counts = input.encoder ? { ...facts, vectors: { sections: profile.passages - facts.symbols, symbols: facts.symbols } } : facts;
+  const indexMetadata = { ...versions(input.encoder?.descriptor), packs: packIdentities(packs), profile,
+    ...(input.reproduceGraph5 && { graphVersion: 5 }),
     ...(prunedReferences.some(Boolean) && { prunedReferences }),
-    counts: countsFor(files, skipped, graph.coverage, malformed), shards };
-  const previous = input.prior?.manifest;
-  const digest = selectionDigest(groups);
-  const noOp = unchanged && previous?.selectionDigest === digest && canonicalJson(indexMetadata) === canonicalJson(previous.indexMetadata);
-  const manifest = noOp ? previous : parseInformationManifest({
-    schemaVersion: 4, repositoryId: input.pin.repositoryId, selectionDigest: digest,
+    counts, shards };
+  const candidate = {
+    schemaVersion: input.encoder ? 5 : 4, repositoryId: input.pin.repositoryId, selectionDigest: selectionDigest(groups),
     source: { ref: input.pin.ref, commit: input.pin.commit },
     lastIndexedAt: input.now().toISOString(), lastIndexedBy: { name: input.author }, indexMetadata,
-  }, packIdentities(catalog));
-  tree.set('manifest.json', canonicalJson(manifest));
-  validateSnapshot(tree, catalog);
-  return { kind: noOp ? 'unchanged' : 'prepared', tree, manifest };
+  };
+  return { tree, candidate };
 }
 
 // Reconstruct omissions from the pinned listing, never a persisted list of rejected paths.
@@ -133,18 +155,19 @@ async function previousInputs({ pin, reader, inventory }: BuildInput, prior: Ret
   }
 }
 
-function compatiblePrior({ prior, pin, inventory }: BuildInput) {
-  return prior && prior.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
-    compatible(prior.manifest) && prior.manifest.selectionDigest === selectionDigest(inventory.groups) &&
+function compatiblePrior({ prior, pin, inventory, encoder }: BuildInput) {
+  return encoder && prior && prior.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
+    compatible(prior.manifest, encoder.descriptor) && prior.manifest.selectionDigest === selectionDigest(inventory.groups) &&
     canonicalJson(prior.manifest.indexMetadata.packs) === canonicalJson(packIdentities(inventory.packs)) ? prior : null;
 }
 
 async function reusable(input: BuildInput, signal: AbortSignal) {
   const { inventory } = input;
   const prior = compatiblePrior(input);
-  const clean = { old: new Map<string, IndexedFile>(), omitted: new Set<string>(), pruned: new Map<string, number>(), malformed: 0 };
-  if (!prior) return clean;
-  const old = new Map(prior.files.map(entry => [entry.file.path, entry]));
+  const published = new Map(prior?.files.map(entry => [entry.file.path, entry]));
+  const clean = { old: new Map<string, IndexedFile>(), published, omitted: new Set<string>(), pruned: new Map<string, number>(), malformed: 0 };
+  if (!prior || input.rebuildStructure || prior.manifest.indexMetadata.graphVersion === 5) return clean;
+  const old = published;
   if (inventory.files.every(file => old.has(file.path))) return { ...clean, old };
   const previous = await previousInputs(input, prior, signal);
   if (!previous) return clean;
@@ -163,11 +186,11 @@ async function reusable(input: BuildInput, signal: AbortSignal) {
     const { path, blob } = previous[i]!;
     if (count && current.get(path) === blob) pruned.set(path, count);
   }
-  return { old, omitted, pruned, malformed: counts.coverage.malformed };
+  return { old, published, omitted, pruned, malformed: counts.coverage.malformed };
 }
 
-function reuse({ file, records, links }: IndexedFile, selected: Set<string>) {
-  return { file, records, links: links.filter(link => selected.has(link.pathId)) };
+function reuse({ file, records, links, vectors }: IndexedFile, selected: Set<string>) {
+  return { file, records, vectors, links: links.filter(link => selected.has(link.pathId)) };
 }
 
 // Persist only counts in approved inventory order. A pruned destination has no stored name or digest.
@@ -190,7 +213,7 @@ function referenceBudget(pruned: Map<string, number>) {
 }
 
 async function assemble(input: BuildInput, signal: AbortSignal, adapters: Extractors) {
-  const { reader, pin, prior, progress, inventory } = input;
+  const { reader, progress, inventory } = input;
   const reusePlan = await reusable(input, signal);
   const { old, omitted } = reusePlan;
   const selectedPathIds = new Set(old.size ? inventory.files.map(file => sha256Hex(file.path)) : []);
@@ -200,12 +223,13 @@ async function assemble(input: BuildInput, signal: AbortSignal, adapters: Extrac
     await reader.preload(pending, signal);
     input.checkReview?.();
   }
-  const entries: AnalyzedFile[] = [];
+  const entries: Entry[] = [];
   let malformed = reusePlan.malformed;
   let recordBytes = 0;
   const budget = referenceBudget(reusePlan.pruned);
   let lastYield = performance.now();
   for (const [index, file] of inventory.files.entries()) {
+    progress?.('extracting', index, inventory.files.length);
     // Batched reads and reused entries may never return control to HTTP on their own.
     if (performance.now() - lastYield >= 16) {
       await setImmediate();
@@ -213,13 +237,12 @@ async function assemble(input: BuildInput, signal: AbortSignal, adapters: Extrac
     }
     signal.throwIfAborted();
     const existing = old.get(file.path);
-    progress?.('extracting', index, inventory.files.length);
     if (omitted.has(file.path)) {
       budget.charge(file.path, 0);
       continue;
     }
     const entry = existing?.file.blob === file.blob
-      ? reuse(existing, selectedPathIds) : await extract(input, file, signal, adapters);
+      ? reuse(existing, selectedPathIds) : await extract(input, file, signal, adapters, reusePlan.published.get(file.path), index);
     if (!entry || entry === 'malformed') {
       if (entry) malformed++;
       continue;
@@ -228,25 +251,43 @@ async function assemble(input: BuildInput, signal: AbortSignal, adapters: Extrac
     budget.charge(file.path, entry.links.length);
     if (entry.records.length) {
       recordBytes += Buffer.byteLength(canonicalJson(entry.records));
+      if (entry.vectors) recordBytes += Buffer.byteLength(canonicalJson(entry.vectors));
       checkIndexBytes(recordBytes);
     }
     entries.push(entry);
   }
   signal.throwIfAborted();
-  const unchanged = prior?.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
-    prior.manifest.source.commit === pin.commit;
   const approved = scoped(entries, recordBytes);
-  return pack(input, approved, malformed, unchanged, budget.remaining(inventory.files, approved));
+  return pack(input, approved, malformed, budget.remaining(inventory.files, approved));
 }
 
-export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Promise<BuildResult> {
+async function prepare(input: BuildInput, signal: AbortSignal) {
   input.progress?.('reading', 0, 0);
   signal.throwIfAborted();
-  const adapters = await extractors(input.inventory.packs, input.packs, signal);
+  const adapters = await extractors(input.inventory.packs, input.packs, signal, input.encoder?.budget ?? null);
   try {
     input.checkReview?.();
     return await assemble(input, signal, adapters);
   } finally {
     adapters.release();
   }
+}
+
+export async function reproduceStructure(input: Omit<BuildInput, 'prior' | 'encoder'>, signal: AbortSignal) {
+  const { tree, candidate } = await prepare({ ...input, prior: null, encoder: null }, signal);
+  tree.set('manifest.json', canonicalJson(candidate));
+  validateStructure(tree, input.inventory.catalog);
+  return tree;
+}
+
+export async function buildSnapshot(input: BuildInput & { encoder: PassageEncoder }, signal: AbortSignal): Promise<BuildResult> {
+  const { tree, candidate } = await prepare(input, signal);
+  const previous = input.prior?.manifest;
+  const noOp = previous?.repositoryId === input.pin.repositoryId && previous.source.ref === input.pin.ref &&
+    previous.source.commit === input.pin.commit && previous.selectionDigest === candidate.selectionDigest &&
+    canonicalJson(candidate.indexMetadata) === canonicalJson(previous.indexMetadata);
+  const manifest = noOp ? previous : parseInformationManifest(candidate, packIdentities(input.inventory.catalog));
+  tree.set('manifest.json', canonicalJson(manifest));
+  const { files } = validateSnapshot(tree, input.inventory.catalog);
+  return { kind: noOp ? 'unchanged' : 'prepared', tree, manifest, files };
 }

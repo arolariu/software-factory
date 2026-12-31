@@ -74,7 +74,8 @@ tells it, and never reads GitHub.
 
 **Server build.** The [TypeScript build](../../tsconfig.build.json) starts from the server,
 the desktop sidecar and the development CLIs. [Build artifacts](../../scripts/build-artifacts.mjs)
-add the database schema and migrations, the bundled agent packages and build metadata. The desktop app
+add the database schema and migrations, the bundled agent packages and build metadata.
+The build also stages the parser runtime and [verified encoder](#offline-embedding). The desktop app
 ships the compiled sidecar as [a bundle](../../scripts/bundle-desktop-server.mjs) of a few files.
 Ship the server and portal output together.
 
@@ -378,8 +379,8 @@ records the exact choices with the receipt before staging. Only those groups
 start checked on a later review of the same binding, ref and policy.
 
 `POST /api/connections/:id/repository-information/plan` takes the discovery
-fingerprint, action and selected positions. It checks language files locally. Each
-review keeps one current pack plan, bound to the session, selection and action.
+fingerprint, action and selected positions. It checks model and language files locally. Each
+review keeps one current pack plan, bound to the session, selection, action and encoder recipe.
 Starting another inspection of that review supersedes an earlier confirmation
 even while it checks local files. An observed change in access, repository
 identity, author or either revision retires affected reviews immediately,
@@ -391,7 +392,7 @@ Restoring the earlier value does not restore consent.
 The browser sends the plan's `digest` as `planDigest` on the operation, never
 a file, URL or version. A missing digest cannot authorize a transfer. Changed
 requirements need a new decision. The server rechecks authority and both tips
-before requesting each file and after installation. A verified file can
+before each request, including a model redirect, and after installation. A verified file can
 serve another repository, but its download approval cannot.
 
 The [build](../../scripts/build-artifacts.mjs) copies just the generic parser
@@ -403,15 +404,20 @@ Desktop packaging copies the same isolated runtime. The
 `--fixture` exercises real structural captures using pinned inputs from the
 development tree, not from the shipped runtime.
 
-The slice builds a structural snapshot from selected Markdown and declarations,
-checks the resulting shards and verifies both revisions before publication.
+The slice extracts selected Markdown and declarations and enriches that
+evidence with local vectors in a single version 5 snapshot. It checks the
+resulting shards and verifies both revisions before publication.
 GitHub pins the exact default branch through the Git ref endpoint, checking
 the ref name and commit object ID without requesting commit patches.
 Selection precedes blob batching, record reuse and link resolution. During
 extraction, the server yields between files after 16 ms of work so progress
 and cancellation requests can run even when all reads resolve from memory.
 One remark parse supplies headings, links and positions for masking Markdown
-destinations, reference definitions, HTML and autolinks before extracting terms.
+destinations, reference definitions, HTML and autolinks before extracting
+terms, measuring model tokens or encoding passages. Only plain image labels
+that match the original bytes enter passages. Literal comparisons such as
+`x < y` also count toward heading anchors. The parser rejects HTML and
+autolinks before flattening image labels for headings.
 YAML and TOML front matter are not evidence. Adding eligible paths can require
 re-reading unchanged documents and modules: omitted links have no stored target.
 The factory recomputes the profile and graph from approved facts on every build.
@@ -419,23 +425,109 @@ When a prior build skipped files, a moved tip can require listing the old
 pinned tree and applying its committed ignore rules to the same selection.
 If an omitted input changed, a previously missing link may now resolve.
 Otherwise the factory reuses those omissions, including the malformed count,
-without re-reading their contents. When selected links were pruned, the version
-4 manifest keeps only their counts in approved inventory order, not omitted
+without re-reading their contents. When selected links were pruned, versions
+4 and 5 keep only their counts in approved inventory order, not omitted
 paths or target hashes. Reuse charges these counts alongside retained links
 against the same extraction limits as a fresh build. Changed sources replace
-their counts. Record reuse requires matching processing versions and pack identities.
+their counts. Record reuse requires matching processing versions, pack identities and encoder recipe.
 Adoption checks the manifest’s selection digest against the confirmed groups
 before reading source content. At an older source commit, the factory applies
 the same group digests to that tree’s eligible files, not the current page
 positions. It requires the same paths, blobs and sizes in both directions,
 including files that yielded no shard. Only then does it rebuild from the
 original source and compare processing versions, counts and shard digests.
-This verification needs no Git write access. After a definite refusal,
+This verification needs no Git write access. For version 4 the verifier
+reproduces the original image-label handling and byte-only splits without
+loading an encoder. Only a subsequent approved refresh writes version 5.
+After a definite refusal,
 a fresh review can reuse staging only for the same inventory, scope revision,
 selection and author. Losing access, even during status inspection or discovery,
 discards the refused stage. A new scope immediately makes the previous snapshot
 ineligible for reuse, even if publication fails.
 Neither the issue composer nor its drafting sessions depend on this index.
+
+#### Offline embedding
+
+The [local encoder](../../src/server/slices/repository-information/embeddings.ts)
+supplies the passage token budget and encodes masked Markdown spans and
+sanitized declaration signatures. No code bodies or graph facts go into
+the encoder. Changing one file invalidates its entire batch, not the vectors
+for other unchanged files in the same approved selection. Version 5 adoption
+recomputes all vectors from approved source and requires identical bytes.
+Version 5 uses graph 6 to keep Markdown reference definitions within the
+link's own passage. Graph 5 is reproduced exactly for adoption, but is not
+reused when rebuilding graph facts. A verified graph 6 refresh at the same pin and
+scope rechecks access and both revisions without opening the encoder or
+writing to Git. No search or ranking API is exposed.
+
+One lazy CPU session takes a single query or up to 64 passages from one
+file. Both use unprefixed text and at most 512 tokens including special tokens.
+The server selects a [release recipe](../../src/server/slices/repository-information/model-catalog.ts)
+for the connection, never from the information branch. A lease holds that recipe
+and its verified files until work drains. After acquiring the lease, indexing
+and verification recheck the folder review before reading source contents.
+A change of recipe disposes the old worker before loading the next. A locally trusted
+head on a known older recipe can be rebuilt only by explicit re-indexing;
+an untrusted version 5 must match the selected recipe for verification.
+The server uses one tokenizer for synchronous counting and for padding inputs.
+Markdown splits prefer word boundaries and recheck the actual token count.
+Version 5 chooses splits without trailing section whitespace so copies keep
+the same passage digests. The final citation retains original whitespace up
+to the 4,096-byte UTF-8 boundary. The encoder receives that whitespace only
+if it fits the token budget.
+An oversized signature fails with its measured token count and limit, never a
+truncated signature. A dedicated
+[inference worker](../../src/server/slices/repository-information/inference-worker.ts)
+runs the blocking native calls so HTTP requests and deadlines can run meanwhile.
+The server sends one batch of at most 16 at a time because dynamic quantization
+depends on batch neighbors. Up to eight opens can wait for the encoder and up
+to eight inference calls can wait on a lease. Cancellation or the staging
+deadline frees a waiting slot immediately, without starting the cancelled work.
+An active batch finishes, but the server discards its result and sends no
+further batches for that call. Closing drains the queue before disposing of
+the encoder. If the worker exits, the next open starts a fresh session.
+
+The encoder returns 384 finite, L2-normalized float32 values. The Granite
+97M default uses the first token. Granite 311M uses the first 384 of that
+token's 768 coordinates before normalization. Bekko A8M and A25M use the
+mean of unmasked tokens. The full recipe and file pins identify the vector
+space, not just its dimensions. See `evals/README.md` in the source tree
+for the independent nine-direction comparison with the English control.
+
+Builds ship the generic tokenizer and CPU runtime, not weights or vocabulary.
+The [store](../../src/server/slices/repository-information/packs.ts) verifies
+each file on installation and every open. The graph bytes are transferred
+directly to the worker, not reopened by path.
+The container and desktop [keep only the host's CPU runtime](../../scripts/prune-inference.mjs)
+and omit the browser distribution and Windows DirectML, DXCompiler and DXIL
+libraries. Before signing or compression, the installed ONNX Runtime binaries
+total 46,218,000 bytes for Linux x64, 29,053,080 for Windows x64 and 89,446,696
+for macOS ARM64. The [native pins](../../src/server/slices/repository-information/native-runtime.ts)
+cover the binding and companion libraries, not just the JavaScript version.
+Packaging and cold opens verify the files; the encoder worker also checks
+which libraries the operating system loaded. The desktop bundle places the
+adapter and worker beside the sidecar. [Build checks](../../scripts/smoke-embedding.mjs)
+run local inference on a weight-free graph separately from server startup.
+
+**Why IBM Granite Embedding 97M Multilingual R2?** In the original evaluation on two frozen synthetic
+sets of 81 queries each, nine for every English, French and Chinese query/target
+pair, the first-party quint8 graph recovered all targets in the first eight
+places. The English BGE-small control recovered 41 of 81 in each set. We ranked
+21 sections and 13 sanitized declarations by cosine, using one input per call.
+Classic Git and scripted GitHub gave identical ranks; repeats are not extra samples.
+
+| Set | Granite first / top three / top eight | Granite MRR@8 | English control MRR@8 |
+|---|---|---|---|
+| Replay | 74 / 80 / 81 | .9510 | .2887 |
+| Fresh | 72 / 81 / 81 | .9403 | .2848 |
+
+On the fresh set, cross-language MRR rose from .1621 to .9383 and adding
+declarations reduced section MRR by .0093. The five files total 123,564,497
+bytes. Windows x64 measurements including repeats peaked at 557,816 KiB RSS
+and 2,467 ms for a cold process to verify and load. These are not portability,
+mixed-batch or arbitrary repository quality guarantees. The
+[permanent controls](../../src/server/slices/repository-information/evaluation.test-helper.ts)
+cover all six cross-language directions without shared query terms.
 
 #### Structural index capabilities
 
@@ -445,7 +537,7 @@ Before reading selected blobs, the [adapter](../../src/server/slices/repository-
 leases each required grammar and capture document from the verified pack
 store. It checks the grammar ABI and turns closed JSON mappings into fixed
 queries. Extraction runs offline, without builds, project plugins, repository
-code execution or inferred calls. Markdown requires no external assets.
+code execution or inferred calls. Markdown syntax needs no grammar pack.
 Records identify declarations by their original identifier byte span, not a body.
 File-scoped names use validated identifier components, not intervening text.
 If a scope is unrecognized, its declarations cannot become unqualified targets.

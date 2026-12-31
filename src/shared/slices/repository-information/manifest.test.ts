@@ -2,14 +2,18 @@ import { expect, it } from 'vitest';
 import { parseInformationManifest } from './manifest.js';
 
 const shard = { kind: 'records', path: 'records/0000.json', bytes: 128, digest: 'c'.repeat(64) };
+const embedding = {
+  modelId: 'fixture', modelRevision: 'a'.repeat(40), tokenizerVersion: 'fixture@1', dimensions: 384,
+  inputRecipe: 'file-local', pooling: 'cls', normalization: 'l2', quantization: 'int8', assetDigest: 'd'.repeat(64),
+};
 const markdown = { id: 'markdown', version: 4, adapter: 'markdown' } as const;
 const syntax = { id: 'syntax', version: 1, adapter: 'tree-sitter', abi: 15,
   grammarDigest: 'd'.repeat(64), rulesDigest: 'a'.repeat(64) } as const;
 const read = (value: unknown) => parseInformationManifest(value, [syntax, markdown]);
 const indexMetadata = {
-  policyVersion: 4, packs: [markdown, syntax],
-  chunkerVersion: 3, lexicalVersion: 2, graphVersion: 5, icuVersion: '78.3',
-  counts: { files: 1, sections: 1, symbols: 0, references: 0, skipped: 0,
+  policyVersion: 4, packs: [markdown, syntax], embedding,
+  chunkerVersion: 4, lexicalVersion: 2, graphVersion: 5, icuVersion: '78.3',
+  counts: { files: 1, sections: 1, symbols: 0, references: 0, skipped: 0, vectors: { sections: 1, symbols: 0 },
     coverage: { resolved: 0, ambiguous: 0, missing: 0, unsupported: 0, malformed: 0 } },
   profile: {
     formats: { markdown: 1, syntax: 0 },
@@ -20,7 +24,7 @@ const indexMetadata = {
   shards: [shard],
 };
 const manifest = {
-  schemaVersion: 4, repositoryId: 'fixture-repo',
+  schemaVersion: 5, repositoryId: 'fixture-repo',
   selectionDigest: 'b'.repeat(64),
   source: { ref: 'refs/heads/trunk', commit: 'a'.repeat(40) },
   lastIndexedAt: '2026-12-26T12:00:00.000Z', lastIndexedBy: { name: 'Fixture Author' }, indexMetadata,
@@ -44,7 +48,7 @@ it('requires the portable selection digest even when there are no shards', () =>
   const { selectionDigest, ...rest } = manifest;
   const empty = { ...rest, indexMetadata: { ...indexMetadata, shards: [],
     profile: { ...indexMetadata.profile, formats: { markdown: 0, syntax: 0 }, passages: 0 },
-    counts: { ...indexMetadata.counts, files: 0, sections: 0, skipped: 2 } } };
+    counts: { ...indexMetadata.counts, files: 0, sections: 0, skipped: 2, vectors: { sections: 0, symbols: 0 } } } };
   expect(() => read(empty)).toThrow();
   expect(() => read({ ...empty, selectionDigest: 'notes' })).toThrow();
   expect(() => read({ ...empty, selectionDigest, scopeDigest: selectionDigest })).toThrow();
@@ -61,11 +65,17 @@ it('admits only bounded counts of pruned references for approved inventory posit
 });
 
 it.each([
-  { schemaVersion: 1 }, { schemaVersion: 3 }, { lastIndexedAt: '2026-02-31T01:02:03Z' },
+  { schemaVersion: 1 }, { schemaVersion: 2 }, { schemaVersion: 3 }, { schemaVersion: 4 }, { lastIndexedAt: '2026-02-31T01:02:03Z' },
   { lastIndexedBy: { name: '  ' } }, { lastIndexedBy: { name: 'Fixture', email: 'extra' } },
   { source: { ...manifest.source, ref: 'refs/heads/software-factory-information' } },
   { source: { ...manifest.source, commit: 'a'.repeat(41) } },
   { indexMetadata: { ...indexMetadata, embedding: {} } },
+  { indexMetadata: { ...indexMetadata, embedding: undefined } },
+  { indexMetadata: { ...indexMetadata, embedding: { ...embedding, inputRecipe: ' ' } } },
+  { indexMetadata: { ...indexMetadata, embedding: { ...embedding, assetDigest: 'bad' } } },
+  { indexMetadata: { ...indexMetadata, embedding: { ...embedding, dimensions: 0 } } },
+  { indexMetadata: { ...indexMetadata, counts: { ...indexMetadata.counts, vectors: { sections: 0, symbols: 1 } } } },
+  { indexMetadata: { ...indexMetadata, counts: { ...indexMetadata.counts, vectors: { sections: 2, symbols: 0 } } } },
   { indexMetadata: { ...indexMetadata, rankingVersion: 1 } },
   { indexMetadata: { ...indexMetadata, icuVersion: 'not-a-version' } },
   { indexMetadata: { ...indexMetadata, typescriptVersion: '6.0' } },

@@ -5,7 +5,7 @@ import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import { createArtifactsModule, createGitHubAccessCoordinator, ProviderFailure } from '../../slices/artifacts/module.js';
 import {
-  createRepositoryInformationModule, githubPublication, githubSource, githubSourceMetadata, packStore,
+  createRepositoryInformationModule, githubPublication, githubSource, githubSourceMetadata, localEmbedding, packStore,
 } from '../../slices/repository-information/module.js';
 import {
   createCopilotCatalog,
@@ -60,6 +60,8 @@ export function createConfiguredPortal(
     registry: Registry;
     localSelections?: ReturnType<typeof createLocalSelections>;
     repositoriesRoot?: string;
+    embedding?: ReturnType<typeof localEmbedding>;
+    modelForConnection?: (id: string) => string;
     packsRoot?: string;
     keepSignedIn?: ManagementOptions['keepSignedIn'];
   },
@@ -170,10 +172,12 @@ export function createConfiguredPortal(
   function cleanCaches() {
     void sweep().catch(error => logEvent('warn', 'REPOSITORY_CLEANUP_FAILED', {}, error));
   }
+  const packs = setup.packsRoot ? packStore(setup.packsRoot, fetcher) : undefined;
+  const embedding = setup.embedding ?? localEmbedding(packs, setup.modelForConnection);
   const repositoryInformation = createRepositoryInformationModule({
-    db,
+    db, embedding,
     sessionOwner: session => identity.resolveRequester(session),
-    ...(setup.packsRoot && { packs: packStore(setup.packsRoot, fetcher) }),
+    ...(packs && { packs }),
     localGeneration(owner, id) {
       return repositoryAccess(id, owner) === 'valid' ? resolveRepository(id, owner)?.generation : undefined;
     },
@@ -629,6 +633,7 @@ export function createConfiguredPortal(
       workers.stop();
       await githubCache?.close();
       await workers.close();
+      await embedding.close?.();
     },
   };
 }

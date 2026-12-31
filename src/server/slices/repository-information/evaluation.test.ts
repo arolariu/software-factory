@@ -69,7 +69,7 @@ it('indexes a scripted GitHub default branch, detects stale evidence and publish
     },
   });
   const reader = githubSource('42', get);
-  const service = createRepositoryInformationModule({ db: deps.db, access: async () =>
+  const service = createRepositoryInformationModule({ ...deps, access: async () =>
     ({ git, reader, generation: 1, host: 'github.com', author: 'Fixture', writable: true }) });
   async function index(requestId: string) {
     const status = await service.discover(owner, id, new AbortController().signal);
@@ -114,10 +114,11 @@ it('reads GitHub source and information trees by the tree IDs returned for their
   expect(await git.readTree(head)).toEqual(new Map([['manifest.json', '{}']]));
 });
 
-it('publishes only structural data and refreshes only changed shards, including deletion to empty', async () => {
+it('publishes derived evidence and refreshes only changed shards, including deletion to empty', async () => {
   const texts = new Map(corpusV1);
   const { service, index, owner, connectionId: id, state } = await evaluationFixture(texts);
   expect((await index()).counts).toEqual({ files: 4, sections: 3, symbols: 1, references: 0, skipped: 0,
+    vectors: { sections: 3, symbols: 1 },
     coverage: { resolved: 0, ambiguous: 0, missing: 0, unsupported: 0, malformed: 0 } });
   const first = new Map(state.tree);
   const { files } = validateSnapshot(first);

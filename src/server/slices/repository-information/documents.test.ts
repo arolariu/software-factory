@@ -8,6 +8,94 @@ function extract(path: string, text: string) {
   return extractDocument({ path, size: Buffer.byteLength(text), blob: 'a'.repeat(40) }, text);
 }
 
+it('keeps anchors and byte spans across token splits', () => {
+  const text = '# Guide\r\n' + 'é🚀测量time '.repeat(400);
+  const original = extract('guide.md', text);
+  const budget = { maxTokens: 43, countTokens: (span: string) => Array.from(`passage: ${span}`).length + 2 };
+  const { records, passages } = extractDocument(original.file, text, budget);
+  const first = original.records[0]!;
+  expect(records.length).toBeGreaterThan(original.records.length);
+  expect(new Set(records.map(r => r.id)).size).toBe(records.length);
+  expect(first.kind === 'section' && records.every(r => r.kind === 'section' && r.sourceId === first.sourceId &&
+    r.anchorId === first.anchorId)).toBe(true);
+  const bytes = Buffer.from(text);
+  expect(records.map(r => bytes.subarray(r.start, r.end).toString())).toEqual(passages);
+  expect(passages.join('')).toBe(text);
+  for (const span of passages) {
+    expect(budget.countTokens(span)).toBeLessThanOrEqual(budget.maxTokens);
+    expect(Buffer.byteLength(span)).toBeLessThanOrEqual(4096);
+  }
+  expect(extractDocument(original.file, 'a🚀', { ...budget, maxTokens: 12 }).passages).toEqual(['a', '🚀']);
+  expect(() => extractDocument(original.file, '🚀', { ...budget, maxTokens: 11 })).toThrow('LIMIT_EXCEEDED');
+});
+
+it('keeps the original citation when only trailing whitespace exceeds the token budget', () => {
+  const text = '水🚀 \r\n';
+  const budget = { maxTokens: 2, countTokens: (span: string) => Array.from(span).length };
+  const { records, passages } = extractDocument(extract('guide.md', text).file, text, budget);
+  expect(records).toMatchObject([{ start: 0, end: 10, digest: sectionDigest('水🚀') }]);
+  expect(passages).toEqual(['水🚀']);
+});
+
+it('does not split a UTF-8 space or make empty evidence at the citation byte limit', () => {
+  const content = 'é'.repeat(2047);
+  const text = content + ' \u3000\n';
+  const { records, passages } = extract('guide.md', text);
+  expect(records).toMatchObject([{ start: 0, end: 4095, digest: sectionDigest(content) }]);
+  expect(passages).toEqual([content + ' ']);
+});
+
+it('measures and returns only the masked passage, never metadata or Markdown destinations', () => {
+  const text = '---\nmeta: hidden\n---\n# [Guide](hidden.md)\n[Read][ref] ![Map](hidden.png)\n\n[ref]: hidden.md';
+  const measured: string[] = [];
+  const doc = extractDocument(extract('a.md', text).file, text, {
+    maxTokens: 30, countTokens(span) { measured.push(span); return span.trim().length; },
+  });
+  expect(measured.length).toBeGreaterThan(0);
+  expect(measured.join('')).not.toMatch(/hidden|meta/iu);
+  expect(doc.passages.join('').replace(/\s+/gu, ' ').trim()).toBe('# Guide Read Map');
+});
+
+it('keeps nested autolinks and HTML out of image labels used as evidence', () => {
+  const text = '# Guide ![<https://hidden.example>](a) ![<i id="hidden">alt</i>](b) ![https://hidden.example](c) ' +
+    '![<hidden@example.org>](d) ![**<urn:hidden>**](e) ![hidden@example.org](f) ' +
+    '![&lt;img src="hidden"&gt;](g) ![`<urn:hidden>`](h) ![<b title="hidden">alt</b>][ref]\n\n[ref]: hidden.svg';
+  const doc = extract('guide.md', text);
+  expect(doc.passages.join('')).not.toContain('hidden');
+  expect(JSON.stringify(doc.records)).not.toContain('hidden');
+});
+
+it('retains literal comparisons in visible image text and section titles', () => {
+  const text = '# Chart ![x < y](chart.svg)\n# Trend ![水 > 2][ref]\n\n[ref]: trend.svg';
+  const { records, passages } = extract('guide.md', text);
+  expect(records.map(record => record.title)).toEqual(['Chart x < y', 'Trend 水 > 2']);
+  expect(passages.join('').replace(/\s+/gu, ' ').trim()).toBe('# Chart x < y # Trend 水 > 2');
+});
+
+it('keeps visible image labels in heading identities without redirecting a later anchor', () => {
+  const doc = extract('guide.md', '# Chart ![logo@2x](hidden)\n# Chart ![**Sales**](hidden)\n# Chart');
+  expect(doc.records.map(record => record.title)).toEqual(['Chart logo@2x', 'Chart Sales', 'Chart']);
+  expect(doc.records[2]).toMatchObject({ sourceId: extract('guide.md', '# Chart').records[0]!.sourceId,
+    anchorId: referenceKeys(extract('guide.md', '[Chart](#chart)'), () => true)[0]!.anchorId });
+  expect(doc.passages.join('')).not.toContain('hidden');
+});
+
+it('keeps searchable identifiers intact when the passage budget splits ordinary prose', () => {
+  const text = 'a '.repeat(350) + 'ChargeReversal' + ' b'.repeat(350);
+  const { records, passages } = extractDocument(extract('guide.md', text).file, text,
+    { maxTokens: 512, countTokens: span => Math.ceil(span.length / 2) + 2 });
+  expect(passages.join('')).toBe(text);
+  expect(records.flatMap(record => record.terms)).toEqual(expect.arrayContaining(['ChargeReversal', 'reversal']));
+});
+
+it('keeps long Unicode image labels at their original byte positions', () => {
+  const label = '中'.repeat(1600);
+  const text = `![${label}](hidden)`;
+  const doc = extract('guide.md', text);
+  expect(doc.passages.join('')).toBe(`  ${label}         `);
+  expect(doc.records.map(r => Buffer.from(text).subarray(r.start, r.end).toString()).join('')).toBe(text);
+});
+
 it('groups exact screened copies across files and batches without changing citation spans', () => {
   expect(sectionDigest('x\n')).toBe(sectionDigest('x'));
   expect(sectionDigest('one two')).not.toBe(sectionDigest('two one'));

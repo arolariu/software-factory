@@ -30,6 +30,9 @@ FROM npm-base AS prod-deps
 RUN --mount=type=secret,id=npm_config,required=true \
     NPM_CONFIG_USERCONFIG=/run/secrets/npm_config \
     npm ci --omit=dev --include=optional --ignore-scripts --strict-peer-deps --no-audit --no-fund
+COPY scripts/prune-inference.mjs ./scripts/
+COPY src/server/slices/repository-information/native-runtime.ts ./src/server/slices/repository-information/
+RUN --network=none node scripts/prune-inference.mjs node_modules
 
 FROM ${NODE_IMAGE} AS runtime
 # OpenSSL verifies TLS for the Copilot SDK runtime; Debian Bookworm's git (2.39.x >= 2.38)
@@ -46,6 +49,9 @@ RUN --network=none --mount=type=bind,from=build,source=/app/scripts,target=/buil
     node /build-scripts/verify-parser-runtime.mjs dist
 COPY scripts/healthcheck.sh ./healthcheck.sh
 USER node
+RUN --network=none --mount=type=bind,source=scripts/smoke-embedding.mjs,target=/app/scripts/smoke-embedding.mjs \
+    --mount=type=bind,source=src/server/slices/repository-information/fixture-model.test-helper.ts,target=/app/src/server/slices/repository-information/fixture-model.test-helper.ts \
+    node scripts/smoke-embedding.mjs dist/server/slices/repository-information/embeddings.js /app
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s \
     CMD ["timeout","2","bash","/app/healthcheck.sh"]

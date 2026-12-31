@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { expect, it, vi } from 'vitest';
 import { pairedRepositories } from './repository-parity.test-helper.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
@@ -9,14 +10,101 @@ import { connectedFixture } from '../../slices/repo-connectors/local-git/fixture
 import { createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { createConfiguredPortal } from './portal.js';
 import { legacySchemaText } from '../../slices/repository-information/legacy.js';
+import { cpuFixture, invalidTokenBatch, syntheticEmbedding, syntheticEncoder } from '../../slices/repository-information/encoder.test-helper.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it.each(['classic', 'github'] as const)('reports the failed adoption command before offering verification again on %s', async connector => {
+  const embedding = syntheticEmbedding();
+  const pair = await pairedRepositories(new Map([['README.md', '# Reviewed']]), embedding);
+  const { module, owner, id, review, index, republishExternally, costs } = pair[connector];
+  await index();
+  const head = republishExternally();
+  const adopt = async (requestId: string) => module.start(owner, id, { ...await review(requestId), action: 'adopt' });
+  vi.spyOn(embedding, 'open').mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  expect(await adopt('failed')).toMatchObject({ reason: 'MODEL_UNAVAILABLE', head });
+  expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0 });
+  expect((await module.status(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  expect((await module.recheck(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  expect(await adopt('retry')).toMatchObject({ state: 'current', reason: null, head });
+  expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0 });
+});
+
+it('reports the declaration token limit without publishing partial vectors on either connector', async () => {
+  const encoder = syntheticEncoder();
+  encoder.budget.countTokens = text => text === 'Ready(value)' ? 513 : 3;
+  const pair = await pairedRepositories(new Map([
+    ['README.md', '# Introduction'], ['view.js', 'export function Ready(value) { return value; }'],
+  ]), syntheticEmbedding(encoder));
+  for (const { module, id, owner, review, costs } of [pair.classic, pair.github]) {
+    const expected = {
+      reason: 'LIMIT_EXCEEDED', head: null,
+      limit: { resource: 'Declaration signature', actual: 513, maximum: 512, unit: 'tokens' },
+    };
+    expect(await module.start(owner, id, await review('oversized'))).toMatchObject(expected);
+    expect(await module.status(owner, id)).toMatchObject({ ...expected, phase: 'idle', operationId: null });
+    expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0 });
+  }
+});
+
+it.each(['classic', 'github'] as const)('does not dispatch after cancellation or a failed native batch on %s', async connector => {
+  const localEmbedding = await cpuFixture();
+  const embedding = { ...localEmbedding };
+  const pair = await pairedRepositories(new Map([['README.md', '# First']]), embedding);
+  const { module, id, owner, costs, head, index, review } = pair[connector];
+  await index();
+  const before = head();
+  pair.edit(new Map([['README.md', '# Second\n'.repeat(17)]]));
+  const phases: string[] = [];
+  const openings: AbortSignal[] = [];
+  embedding.open = async signal => {
+    openings.push(signal);
+    phases.push((await module.status(owner, id)).phase);
+    return localEmbedding.open(signal);
+  };
+  for (const reason of ['CANCELLED', 'MODEL_UNAVAILABLE']) {
+    const command = await review(reason);
+    const pending = Promise.withResolvers<() => void>();
+    const send = Worker.prototype.postMessage;
+    using dispatch = vi.spyOn(Worker.prototype, 'postMessage');
+    // Hold the first native request until cancellation, or force a real inference failure.
+    dispatch.mockImplementationOnce(function(this: Worker, batch) {
+      pending.resolve(() => send.call(this, reason === 'CANCELLED' ? batch : invalidTokenBatch));
+    });
+    const result = module.start(owner, id, command);
+    const release = await Promise.race([pending.promise, result.then(() => { throw new Error('No native batch'); })]);
+    try {
+      expect(await module.status(owner, id)).toMatchObject({ phase: 'embedding', operationId: reason });
+      if (reason === 'CANCELLED') await module.cancel(owner, id, command.requestId);
+    } finally {
+      release();
+    }
+    expect(await result).toMatchObject({ state: 'stale', reason, head: before });
+    expect(openings.at(-1)?.aborted).toBe(reason === 'CANCELLED');
+    expect(dispatch.mock.calls.length).toBe(1);
+    expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0, reads: [1] });
+    expect(head()).toBe(before);
+    await expect(module.start(owner, id, command)).rejects.toThrow();
+    expect(await module.status(owner, id)).toMatchObject({
+      state: 'stale', phase: 'idle', operationId: null, head: before, reason,
+    });
+  }
+  expect(await module.start(owner, id, await review('fresh'))).toMatchObject({ state: 'current', reason: null });
+  expect((await module.status(owner, id)).reason).toBeNull();
+  const { pushes, mutations, updates } = costs();
+  expect(pushes + mutations + updates).toBe(1);
+  expect(head()).not.toBe(before);
+  expect(phases).toEqual(['embedding', 'embedding', 'embedding']);
+});
+
 it('publishes and refreshes over 10 MiB and 1,000 changed shards through both configured connectors', async () => {
   const corpus = (revision: number) => new Map(Array.from({ length: 1001 }, (_, i) =>
     [`docs/${i}.md`, `# Guide ${i} edition ${revision}\n${'# Section\n'.repeat(18)}`]));
-  const pair = await pairedRepositories(new Map([...corpus(1), ['README.md', '# First'], ['empty.md', ' ']]));
+  const encoder = syntheticEncoder(8);
+  const encode = vi.spyOn(encoder, 'encode');
+  const pair = await pairedRepositories(new Map([...corpus(1), ['README.md', '# First'], ['empty.md', ' ']]),
+    syntheticEmbedding(encoder));
   const previous = new Map<string, string>();
   const digests = new Map<string, string[]>();
   for (const phase of ['cold', 'unchanged', 'edit', 'large']) {
@@ -36,6 +124,7 @@ it('publishes and refreshes over 10 MiB and 1,000 changed shards through both co
         }
         expect(costs()).toEqual(before);
       });
+      encode.mockClear();
       const result = await module.start(owner, id, command);
       pair.duringRead();
       expect(result).toMatchObject({ state: 'current', reason: null, counts: { files: 1002, skipped: 1 } });
@@ -43,6 +132,7 @@ it('publishes and refreshes over 10 MiB and 1,000 changed shards through both co
       const pack = phase === 'large' || phase === 'cold';
       const reads = phase === 'unchanged' ? [] : [phase === 'cold' ? 1003 : phase === 'edit' ? 1 : 1001];
       expect(cost.reads).toEqual(reads);
+      expect(encode).toHaveBeenCalledTimes(phase === 'cold' ? 1002 : phase === 'large' ? 1001 : phase === 'edit' ? 1 : 0);
       expect(polls).toBe(reads.length * 3);
       expect(cost).toMatchObject({ blobGets: 0, individual: 0, pushes: Number(github && pack),
         mutations: Number(github && phase === 'edit'), updates: Number(!github && phase !== 'unchanged') });
@@ -365,7 +455,7 @@ it('indexes, detects drift and refreshes committed sections through the configur
   const { db, data, root, git, owner, connector, binding, connectionId: id } = await connectedFixture();
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture' }]);
   const repositoriesRoot = join(data, 'repositories');
-  const portal = createConfiguredPortal(db, { origin: 'https://factory.example', registry, repositoriesRoot,
+  const portal = createConfiguredPortal(db, { origin: 'https://factory.example', registry, repositoriesRoot, embedding: syntheticEmbedding(),
     localSelections: createLocalSelections(db, data) }, openCredentialVault(join(data, 'vault.sqlite'), randomBytes(32)),
   randomBytes(32), vi.fn(async () => { throw new Error('offline'); }));
   const service = portal.portal.slices.repositoryInformation!;

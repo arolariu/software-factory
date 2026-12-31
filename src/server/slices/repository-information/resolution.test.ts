@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { languagePacks } from './catalog.js';
+import { syntheticEncoder } from './encoder.test-helper.js';
 import { collectInventory, selectInventory } from './inventory.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
 import { fixtureStore, seedFixture } from './syntax.test-helper.js';
@@ -32,7 +33,7 @@ const reader: SourceReader = {
 async function input(release = catalog) {
   const list = await collectInventory(reader, pin, signal, release);
   return { pin, reader, inventory: selectInventory(list, list.groups.filter(g => g.directory === '.').map(g => g.position)),
-    author: 'Fixture', now: () => new Date(0), prior: null };
+    author: 'Fixture', now: () => new Date(0), prior: null, encoder: syntheticEncoder() };
 }
 
 it('composes two new formats through approved inventory, byte spans, profiles and graph without binding calls', async () => {

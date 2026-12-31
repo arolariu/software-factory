@@ -7,7 +7,7 @@ import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { BeforeDispatchFailure, ProviderFailure } from '../artifacts/module.js';
 import { inspectTree, rebuildImported } from './adoption.js';
-import { discoveryCache } from './discovery.js';
+import { bindingDigest, discoveryCache } from './discovery.js';
 import { IndexLimit, selectionDigest, selectInventory } from './inventory.js';
 import { policyVersion } from './policy.js';
 import { publication, treeDigest } from './publication.js';
@@ -21,6 +21,12 @@ type LocalBinding = Pick<Context, 'owner' | 'id' | 'generation' | 'session' | 'r
 type Store = ReturnType<typeof informationStore>;
 type Reviewed = ReturnType<ReturnType<typeof discoveryCache>['reviewed']>;
 type Progress = Pick<InformationStatusDto, 'phase' | 'done' | 'total' | 'operationId'>;
+interface FailureNotice {
+  binding: string;
+  scope: string;
+  expires: number;
+  failure: ReturnType<typeof operationFailure>;
+}
 interface Job extends Progress {
   context: Context;
   controller: AbortController;
@@ -35,6 +41,11 @@ function advance(job: Job, phase: Progress['phase']) {
   job.durations.set(job.phase, (job.durations.get(job.phase) ?? 0) + now - job.phaseStart);
   job.phaseStart = now;
   job.phase = phase;
+}
+
+function selectionFor(deps: InformationDeps, id: string) {
+  const embedding = deps.embedding.forConnection?.(id) ?? deps.embedding;
+  return { embedding, requiresModel: !!embedding.pack, recipe: sha256Hex(canonicalJson(embedding.descriptor)) };
 }
 
 function createObserver(deps: InformationDeps, retry: { clear(id: string): void }, reviews: ReturnType<typeof discoveryCache>) {
@@ -56,7 +67,8 @@ function createObserver(deps: InformationDeps, retry: { clear(id: string): void 
       signal.throwIfAborted();
       const head = await git.head();
       const source = { ref: pin.ref, commit: pin.commit };
-      const ctx = { ...pinned, head, source, id, owner, reviews, packs: deps.packs, session: deps.sessionOwner && session };
+      const ctx = { ...pinned, head, source, id, owner, reviews, packs: deps.packs, session: deps.sessionOwner && session,
+        ...selectionFor(deps, id) };
       reviews.retire(owner, id, { fresh: ctx });
       return ctx;
     } catch (error) {
@@ -90,7 +102,7 @@ function failure(error: unknown): InformationStatusDto['reason'] {
     if (error.name === 'TimeoutError') return 'TIMEOUT';
     if (error.message === 'UNSAFE_CACHE' || error.message === 'CACHE_FULL') return 'CACHE_UNAVAILABLE';
     const reasons = ['FOREIGN_BRANCH', 'INCOMPATIBLE', 'LIMIT_EXCEEDED', 'HEAD_CHANGED',
-      'SOURCE_CHANGED', 'UNVERIFIED', 'ACCESS_DENIED', 'PUSH_REFUSED', 'CACHE_UNAVAILABLE', ...packReasons] as const;
+      'SOURCE_CHANGED', 'UNVERIFIED', 'ACCESS_DENIED', 'PUSH_REFUSED', 'CACHE_UNAVAILABLE', 'MODEL_UNAVAILABLE', ...packReasons] as const;
     return reasons.find(reason => reason === error.message) ?? 'FAILED';
   }
   return 'FAILED';
@@ -128,6 +140,13 @@ function denied(ctx: Context): InformationStatusDto {
   return { ...baseStatus(ctx), source: null, head: null, reason: 'ACCESS_DENIED' };
 }
 
+function contextChange(ctx: Context, fresh: Context): InformationStatusDto['reason'] {
+  if (ctx.key !== fresh.key || ctx.generation !== fresh.generation || fresh.author !== ctx.author) return 'ACCESS_DENIED';
+  if (ctx.recipe !== fresh.recipe) return 'PACK_REVIEW_CHANGED';
+  if (ctx.head !== fresh.head) return 'HEAD_CHANGED';
+  return canonicalJson(ctx.pin) === canonicalJson(fresh.pin) ? null : 'SOURCE_CHANGED';
+}
+
 // A verified parent permits a guarded rebuild, not necessarily admission of its contents.
 function knownHead(store: Store, ctx: Context) {
   const latest = store.latest(ctx.id, ctx.generation);
@@ -138,15 +157,16 @@ function knownHead(store: Store, ctx: Context) {
 function inspectSnapshot(store: Store, ctx: Context, tree: SnapshotTree, author: string) {
   const receipt = knownHead(store, ctx);
   const known = !!receipt;
-  const { manifest, prior } = inspectTree(tree, ctx.pin, author, known);
+  const { manifest, prior, structure } = inspectTree(tree, ctx.pin, author, known, ctx.embedding.descriptor);
   if (receipt && (receipt.scopeDigest || receipt.digest) && receipt.digest !== treeDigest(tree)) throw new Error('FOREIGN_BRANCH');
   let admitted = false;
-  if (prior && receipt?.scopeDigest) {
+  const supported = prior ?? structure;
+  if (supported && receipt?.scopeDigest) {
     const scope = scopeOf(store, ctx);
-    admitted = receipt.scopeDigest === scope.digest && prior.manifest.selectionDigest === selectionDigest(scope.groups);
+    admitted = receipt.scopeDigest === scope.digest && supported.manifest.selectionDigest === selectionDigest(scope.groups);
   }
-  const verify = !known || (!ctx.writable && !admitted && !!prior && manifest.source.ref === ctx.pin.ref);
-  return { manifest, prior, verify, admitted };
+  const verify = !known || (!ctx.writable && !admitted && !!supported && manifest.source.ref === ctx.pin.ref);
+  return { manifest, prior, structure, verify, admitted: admitted && !!prior };
 }
 
 function requireMatch(ctx: Context, command: InformationCommandDto) {
@@ -177,37 +197,60 @@ function reserve(store: Store, ctx: Context, command: InformationCommandDto, fin
   return { ...row, ...receipt };
 }
 
-async function previousSnapshot(store: Store, ctx: Context, adopted: boolean, action: InformationCommandDto['action']) {
+async function previousSnapshot(store: Store, ctx: Context, action: InformationCommandDto['action']) {
   if (!ctx.head) return { previous: new Map<string, string>(), prior: null };
   const previous = await ctx.git.readTree(ctx.head);
   const { author } = await ctx.git.commit(ctx.head);
-  const { manifest, prior, verify, admitted } = inspectSnapshot(store, ctx, previous, author);
+  const { manifest, prior, structure, verify, admitted } = inspectSnapshot(store, ctx, previous, author);
   if (verify !== (action === 'adopt')) throw new Error('HEAD_CHANGED');
   const { source } = manifest;
-  const rebuild = !verify && (!admitted || source.ref !== ctx.pin.ref || (adopted && source.commit !== ctx.pin.commit));
-  return { previous, prior: rebuild ? null : prior };
+  const rebuild = !verify && (!admitted || source.ref !== ctx.pin.ref);
+  return { previous, prior: rebuild ? null : prior, structure };
+}
+
+function unchanged(ctx: Context, action: InformationSelectionDto['action'],
+  prior: Awaited<ReturnType<typeof previousSnapshot>>['prior'], groups: readonly string[]) {
+  return action === 'reindex' && prior?.manifest.indexMetadata.graphVersion === 6 && prior.manifest.source.commit === ctx.pin.commit &&
+    prior.manifest.selectionDigest === selectionDigest(groups);
 }
 
 async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, action: InformationCommandDto['action'],
-  inventory: ReturnType<typeof selectInventory>, check: () => void) {
+  inventory: ReturnType<typeof selectInventory>, check: () => void, localVectors: boolean) {
   const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(15 * 60_000)]);
-  const { previous, prior } = await previousSnapshot(store, ctx, adopted, action);
+  const { previous, prior, structure } = await previousSnapshot(store, ctx, action);
   check();
-  const input: Parameters<typeof buildSnapshot>[0] = {
+  // An admitted head already binds this exact selection and recipe. execute still rechecks access and both refs.
+  if (unchanged(ctx, action, prior, inventory.groups)) return { verifiedDigest: treeDigest(previous) };
+  signal.throwIfAborted();
+  const input: Omit<Parameters<typeof buildSnapshot>[0], 'encoder'> = {
     checkReview: check,
-    reader: ctx.reader, packs: ctx.packs, pin: ctx.pin, author: ctx.author, prior, inventory, now: () => new Date(),
+    reader: ctx.reader, packs: ctx.packs, pin: ctx.pin, author: ctx.author, inventory, now: () => new Date(),
+    prior: localVectors ? prior : null,
+    // Re-screen an adopted head at a new tip without relying on access to its history.
+    rebuildStructure: adopted,
     progress(phase, done, total) {
       advance(job, phase);
       job.done = done;
       job.total = total;
     },
   };
-  if (action === 'adopt') {
-    if (!prior) throw new Error('INCOMPATIBLE');
-    await rebuildImported(prior, input, signal, check);
+  if (action === 'adopt' && structure) {
+    await rebuildImported(structure, input, signal, check);
     return { verifiedDigest: treeDigest(previous) };
   }
-  const result = await buildSnapshot(input, signal);
+  advance(job, 'embedding');
+  const encoder = await ctx.embedding.open(signal);
+  let result;
+  try {
+    check();
+    if (sha256Hex(canonicalJson(encoder.descriptor)) !== ctx.recipe) throw new Error('MODEL_UNAVAILABLE');
+    if (action === 'adopt') {
+      if (!prior) throw new Error('INCOMPATIBLE');
+      await rebuildImported(prior, { ...input, encoder }, signal, check);
+      return { verifiedDigest: treeDigest(previous) };
+    }
+    result = await buildSnapshot({ ...input, encoder }, signal);
+  } finally { await encoder.release?.(); }
   signal.throwIfAborted();
   const old = new Set(prior?.manifest.indexMetadata.shards.map(shard => shard.digest));
   const { counts, shards } = result.manifest.indexMetadata;
@@ -221,26 +264,46 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
 function retryBuffer(reviews: ReturnType<typeof discoveryCache>) {
   type Staged = Extract<Awaited<ReturnType<typeof stage>>, { tree: SnapshotTree }>;
   let item: { id: string; key: string; value: Staged; timer: NodeJS.Timeout } | undefined;
-  function clear(id?: string) {
-    if (id && item?.id !== id) return;
+  const failures = new Map<string, FailureNotice>();
+  function clearStage() {
     clearTimeout(item?.timer);
     item = undefined;
   }
   return {
-    clear,
+    clear(id?: string) {
+      if (id) failures.delete(id);
+      else failures.clear();
+      if (!id || item?.id === id) clearStage();
+    },
+    clearFailure(id: string) { failures.delete(id); },
+    // Polls outlive the POST. Keep only scoped, public failure details, never the job or its inputs.
+    rememberFailure(ctx: Context, scope: string, failure: FailureNotice['failure']) {
+      const { reason } = failure;
+      if (reason !== 'MODEL_UNAVAILABLE' && reason !== 'CANCELLED' && reason !== 'LIMIT_EXCEEDED' &&
+        !packReasons.some(code => code !== 'PACK_REVIEW_CHANGED' && code === reason)) return;
+      const notice = { binding: bindingDigest(ctx), scope, expires: Date.now() + 300_000, failure };
+      if (failures.size >= 8) failures.delete(failures.keys().next().value!);
+      failures.set(ctx.id, notice);
+      return notice;
+    },
+    recentFailure(ctx: Context, store: Store, notice = failures.get(ctx.id)) {
+      if (!notice || notice.expires <= Date.now() || notice.binding !== bindingDigest(ctx)) return;
+      if (notice.scope !== scopeOf(store, ctx).digest) return;
+      return notice.failure;
+    },
     rejected(owner: Requester, id: string, error: unknown) {
       if (failure(error) !== 'ACCESS_DENIED' && !invalidClassicBinding(error)) return;
-      clear(id);
+      this.clear(id);
       if (invalidClassicBinding(error) || error instanceof ProviderFailure || error instanceof BeforeDispatchFailure) reviews.retire(owner, id);
     },
     save(id: string, key: string, value: Staged) {
-      clear();
-      item = { id, key, value, timer: setTimeout(clear, 300_000).unref() };
+      clearStage();
+      item = { id, key, value, timer: setTimeout(clearStage, 300_000).unref() };
     },
     take(key: string) {
       if (!item || key !== item.key) return;
       const { value } = item;
-      clear();
+      clearStage();
       const { manifest } = validateSnapshot(value.tree);
       const tree = new Map(value.tree);
       tree.set('manifest.json', canonicalJson({ ...manifest, lastIndexedAt: new Date().toISOString() }));
@@ -250,14 +313,28 @@ function retryBuffer(reviews: ReturnType<typeof discoveryCache>) {
   };
 }
 
-async function localPlan(ctx: { packs?: InformationDeps['packs'] }, reviewed: Pick<Reviewed, 'inventory'>, selection: InformationSelectionDto) {
+async function localPlan(ctx: { packs?: InformationDeps['packs'] }, reviewed: Pick<Reviewed, 'inventory'>,
+  selection: InformationSelectionDto, model?: InformationDeps['embedding']['pack'] | 'unchanged') {
   if (!ctx.packs) return { reason: 'PACK_MISSING' } as const;
   try {
     const inventory = selectInventory(reviewed.inventory, selection.selected);
-    return await ctx.packs.plan(inventory.packs);
+    if (model === 'unchanged') return await ctx.packs.plan([]);
+    return await ctx.packs.plan(model ? [...inventory.packs, model] : inventory.packs);
   } catch (error) {
     if (error instanceof IndexLimit) return { reason: 'LIMIT_EXCEEDED', limit: error.limit } as const;
     return { reason: packFailure(error) };
+  }
+}
+
+async function planModel(store: Store, ctx: Context, action: InformationSelectionDto['action'], reviewed: Reviewed) {
+  if (!ctx.embedding.pack || !ctx.head) return ctx.embedding.pack;
+  // Inspect the pinned head before authorizing any transfer, never select a model from it.
+  try {
+    const { structure, prior } = await previousSnapshot(store, ctx, action);
+    if (unchanged(ctx, action, prior, reviewed.groups)) return 'unchanged' as const;
+    return action === 'adopt' && structure ? undefined : ctx.embedding.pack;
+  } catch {
+    throw new ApiFailure('ACTION_UNAVAILABLE');
   }
 }
 
@@ -279,12 +356,11 @@ async function install(job: Job, approved: PackPlanDto, revalidate: () => Promis
 }
 
 async function checkPacks(job: Job, command: InformationCommandDto, reviewed: Reviewed, approved: PackPlanDto,
-  revalidate: () => Promise<Context>, check: () => void) {
-  if (approved.missingBytes) await install(job, approved, revalidate, () => {
-    check();
-    reviewed.check();
-  });
-  const live = await localPlan(job.context, reviewed, command);
+  revalidate: () => Promise<Context>, checkReview: () => void) {
+  if (approved.missingBytes) await install(job, approved, revalidate, checkReview);
+  const model = job.context.embedding.pack;
+  const live = await localPlan(job.context, reviewed, command,
+    !approved.packs.length ? 'unchanged' : model && approved.packs.some(pack => pack.id === model.id) ? model : undefined);
   if ('reason' in live) throw new Error(live.reason);
   const expected = { ...approved, digest: live.digest, files: approved.files.map(file => ({ ...file, installed: true })),
     missingBytes: 0, storageBytes: 0 };
@@ -294,45 +370,59 @@ async function checkPacks(job: Job, command: InformationCommandDto, reviewed: Re
   return approved.missingBytes ? revalidate() : job.context;
 }
 
+// A restored database proves the recipe, not that this runtime reproduces the old float32 bytes.
+const encodedHeads = new WeakMap<InformationDeps['embedding'], Map<string, string>>();
+
+function rememberEncodedHead(runtime: InformationDeps['embedding'], id: string, head: string) {
+  const heads = encodedHeads.get(runtime) ?? new Map<string, string>();
+  heads.delete(id);
+  if (heads.size >= 64) heads.delete(heads.keys().next().value!);
+  heads.set(id, head);
+  encodedHeads.set(runtime, heads);
+}
+
 async function execute(deps: InformationDeps, store: Store, observe: Observer, ctx: Context, job: Job, retry: ReturnType<typeof retryBuffer>,
   row: ReturnType<typeof reserve>, command: InformationCommandDto, reviewed: Reviewed, approved?: PackPlanDto) {
   function check() {
     job.controller.signal.throwIfAborted();
     requireBinding(deps, ctx);
-    if (store.pending(ctx.key)?.sequence !== row.sequence || scopeOf(store, ctx).digest !== row.scopeDigest) {
+    if (store.pending(ctx.key)?.sequence !== row.sequence || scopeOf(store, ctx).digest !== row.scopeDigest ||
+      selectionFor(deps, ctx.id).recipe !== ctx.recipe) {
       throw new Error('PACK_REVIEW_CHANGED');
     }
   }
+  function checkReview() {
+    check();
+    reviewed.check();
+  }
   async function revalidate() {
     const fresh = await observe(ctx.owner, ctx.id);
-    if (ctx.key !== fresh.key || ctx.generation !== fresh.generation || fresh.author !== ctx.author) throw new Error('ACCESS_DENIED');
-    if (ctx.head !== fresh.head) throw new Error('HEAD_CHANGED');
-    if (canonicalJson(ctx.pin) !== canonicalJson(fresh.pin)) throw new Error('SOURCE_CHANGED');
+    const changed = contextChange(ctx, fresh);
+    if (changed) throw new Error(changed);
     requireMatch(fresh, command);
     check();
     return fresh;
   }
   const inventory = selectInventory(reviewed.inventory, command.selected);
   check();
-  const current = approved ? await checkPacks(job, command, reviewed, approved, revalidate, check) : ctx;
-  check();
-  reviewed.check();
+  const current = approved ? await checkPacks(job, command, reviewed, approved, revalidate, checkReview) : ctx;
+  checkReview();
   const key = sha256Hex(canonicalJson([reviewed.retryDigest, row.scopeDigest, command.selected, ctx.author]));
   const cached = command.action === 'adopt' ? undefined : retry.take(key);
-  const staged = cached ?? await stage(store, current, job, !!row.adopted, command.action, inventory, () => {
-    check();
-    reviewed.check();
-  });
+  const runtime = deps.embedding;
+  const staged = cached ?? await stage(store, current, job, !!row.adopted, command.action, inventory, checkReview,
+    encodedHeads.get(runtime)?.get(ctx.id) === ctx.head);
   advance(job, 'verifying');
   const fresh = await revalidate();
   if ('verifiedDigest' in staged) {
     reviewed.check();
-    return store.finish(job.sequence, ctx.head, staged.verifiedDigest);
+    store.finish(job.sequence, ctx.head, staged.verifiedDigest);
+    if (command.action === 'adopt' && ctx.head) rememberEncodedHead(runtime, ctx.id, ctx.head);
+    return;
   }
   const digest = treeDigest(staged.tree);
   const head = await fresh.git.publish({ ...row, digest }, staged.tree, staged.previous, () => {
-    check();
-    reviewed.check();
+    checkReview();
     store.dispatch(job.sequence, digest);
     job.sent = true;
     advance(job, 'publishing');
@@ -344,7 +434,8 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
     throw error;
   });
   check();
-  return store.finish(job.sequence, head);
+  store.finish(job.sequence, head);
+  rememberEncodedHead(runtime, ctx.id, head);
 }
 
 function freshness(manifest: ReturnType<typeof inspectTree>['manifest'], source: Context['source']) {
@@ -378,6 +469,7 @@ async function describe(deps: InformationDeps, store: Store, retry: ReturnType<t
     status.audit = { lastIndexedAt, lastIndexedBy, source: manifest.source };
     const { files, sections, symbols, references, skipped } = indexMetadata.counts;
     status.counts = { files, sections, symbols, references, skipped,
+      ...(manifest.schemaVersion === 5 && { vectors: manifest.indexMetadata.counts.vectors }),
       ...('coverage' in indexMetadata.counts && { coverage: indexMetadata.counts.coverage }) };
     if (verify) return { ...status, reason: 'ADOPTION_REQUIRED' };
     status.state = admitted ? freshness(manifest, source) : 'stale';
@@ -438,7 +530,7 @@ export function operations(deps: InformationDeps, store: Store) {
     const reviewed = reviews.reviewed(ctx, selection);
     requireAction(store, ctx, selection.action, reviewed);
     const issue = reviewed.inspect(ticket);
-    const view = await localPlan(ctx, reviewed, selection);
+    const view = await localPlan(ctx, reviewed, selection, await planModel(store, ctx, selection.action, reviewed));
     const fresh = await observe(owner, id, undefined, session);
     requireBinding(deps, fresh);
     requireAction(store, fresh, selection.action, reviewed);
@@ -454,8 +546,28 @@ export function operations(deps: InformationDeps, store: Store) {
     }
     const ctx = await observe(owner, id);
     const job = active.get(ctx.key);
-    return describe(deps, store, retry, ctx, job?.context.id === id && job.context.generation === ctx.generation ? job : undefined);
+    const result = await describe(deps, store, retry, ctx, job?.context.id === id && job.context.generation === ctx.generation ? job : undefined);
+    if (job || result.reason) return result;
+    const recent = retry.recentFailure(ctx, store);
+    if (!recent) return result;
+    requireBinding(deps, ctx);
+    return { ...result, ...recent };
   };
+  // A failed command needs a terminal outcome even if its notice no longer applies to polls.
+  async function failedStatus(ctx: Context, notice: FailureNotice, action: InformationCommandDto['action']): Promise<InformationStatusDto> {
+    if (!bindingCurrent(deps, ctx)) return denied(ctx);
+    const fresh = await observe(ctx.owner, ctx.id, undefined, ctx.session);
+    const result = await describe(deps, store, retry, fresh);
+    if (!bindingCurrent(deps, ctx)) return denied(ctx);
+    if (result.reason && result.reason !== 'ADOPTION_REQUIRED') return result;
+    requireBinding(deps, fresh);
+    const changed = contextChange(ctx, fresh);
+    if (changed === 'ACCESS_DENIED') retry.clear(ctx.id);
+    if (changed) return { ...result, reason: changed };
+    if (result.reason && action !== 'adopt') return result;
+    const recent = retry.recentFailure(fresh, store, notice);
+    return recent ? { ...result, ...recent } : { ...result, reason: 'FAILED' };
+  }
   async function recheck(owner: Requester, id: string) {
     const ctx = await observe(owner, id);
     const pending = store.pending(ctx.key);
@@ -480,7 +592,7 @@ export function operations(deps: InformationDeps, store: Store) {
     return { ...baseStatus(ctx, job), source: null, head: null };
   }
   function installedOnly(owner: Requester, id: string, command: InformationCommandDto, session?: string) {
-    if (command.planDigest) return;
+    if (command.planDigest || deps.embedding.pack) return;
     const local = reviews.localFiles(owner, id, deps.sessionOwner && session, command);
     if (!local || store.previous(id, local.generation, command.requestId)) return;
     requireBinding(deps, { owner, id, generation: local.generation, session: deps.sessionOwner && session, reviews });
@@ -489,14 +601,17 @@ export function operations(deps: InformationDeps, store: Store) {
       plan: 'reason' in view || !view.missingBytes ? view : { reason: 'PACK_MISSING' as const },
     }));
   }
-  async function preflight(ctx: Context, reviewed: Reviewed, command: InformationCommandDto, digest: string) {
-    const approved = reviewed.consume(digest);
-    const view = await localPlan(ctx, reviewed, command);
+  async function preflight(ctx: Context, reviewed: Reviewed, command: InformationCommandDto) {
+    const approved = command.planDigest && reviewed.consume(command.planDigest);
+    const view = await localPlan(ctx, reviewed, command, await planModel(store, ctx, command.action, reviewed));
     if ('reason' in view) return view;
+    if (!approved) return view.missingBytes ? { reason: 'PACK_MISSING' as const } : view;
     if (approved.digest !== view.digest) throw new ApiFailure('ACTION_UNAVAILABLE');
     return approved;
   }
-  async function outcome(ctx: Context, failed?: ReturnType<typeof operationFailure>): Promise<InformationStatusDto> {
+  async function outcome(ctx: Context, action: InformationCommandDto['action'], failed?: ReturnType<typeof operationFailure>,
+    notice?: FailureNotice): Promise<InformationStatusDto> {
+    if (notice) return failedStatus(ctx, notice, action);
     if (!bindingCurrent(deps, ctx)) return denied(ctx);
     const result = await status(ctx.owner, ctx.id);
     if (!bindingCurrent(deps, ctx) || result.generation !== ctx.generation) return denied(ctx);
@@ -512,8 +627,7 @@ export function operations(deps: InformationDeps, store: Store) {
   async function start(owner: Requester, id: string, command: InformationCommandDto, session?: string): Promise<InformationStatusDto> {
     const startedIn = epoch;
     // A digestless inspection only hashes local release files. Check live authority and both refs after it.
-    const local = installedOnly(owner, id, command, session);
-    const inspected = local && await local;
+    const inspected = await installedOnly(owner, id, command, session);
     let ctx = await observe(owner, id, undefined, session);
     if (startedIn !== epoch) return { ...baseStatus(ctx), reason: 'CANCELLED' };
     requireBinding(deps, ctx);
@@ -522,8 +636,8 @@ export function operations(deps: InformationDeps, store: Store) {
     requireMatch(ctx, command);
     const reviewed = reviews.reviewed(ctx, command);
     let approved = inspected?.plan;
-    if (command.planDigest) {
-      approved = await preflight(ctx, reviewed, command, command.planDigest);
+    if (command.planDigest || ctx.requiresModel) {
+      approved = await preflight(ctx, reviewed, command);
       ctx = await observe(owner, id, undefined, session);
       requireBinding(deps, ctx);
       requireMatch(ctx, command);
@@ -531,12 +645,14 @@ export function operations(deps: InformationDeps, store: Store) {
     } else inspected?.confirm();
     if (approved && 'reason' in approved) return { ...baseStatus(ctx), ...approved };
     const row = reserve(store, ctx, command, fingerprint, reviewed);
+    retry.clearFailure(id);
     if (row.scopeDigest !== reviewed.scopeDigest) retry.clear(id);
     const job: Job = { context: ctx, controller: new AbortController(), sequence: row.sequence, operationId: command.requestId,
       phase: 'reading', done: 0, total: 0, sent: false, phaseStart: performance.now(), durations: new Map() };
     active.set(ctx.key, job);
     const started = Date.now();
     let failed: ReturnType<typeof operationFailure> | undefined;
+    let notice: FailureNotice | undefined;
     try {
       await execute(deps, store, observe, ctx, job, retry, row, command, reviewed, approved);
     } catch (error) {
@@ -546,6 +662,7 @@ export function operations(deps: InformationDeps, store: Store) {
       if (job.phase === 'downloading' && failed.reason === 'CANCELLED') {
         return { ...baseStatus(ctx), source: null, head: null, ...failed };
       }
+      notice = retry.rememberFailure(ctx, row.scopeDigest, failed);
     } finally {
       active.delete(ctx.key);
       advance(job, 'idle');
@@ -554,7 +671,7 @@ export function operations(deps: InformationDeps, store: Store) {
       }
       logEvent('info', 'INFORMATION_OPERATION', { duration_ms: Date.now() - started, 'operation.outcome': failed?.reason ?? 'success' });
     }
-    return outcome(ctx, failed);
+    return outcome(ctx, command.action, failed, notice);
   }
   function clearRetry(id?: string) {
     retry.clear(id);

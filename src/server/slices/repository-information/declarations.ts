@@ -3,7 +3,7 @@ import { captureRules, formatFor } from './catalog.js';
 import { extractDocument } from './documents.js';
 import { bound } from './inventory.js';
 import { byteOffsets, evidenceIds, lexical, tokens } from './lexical.js';
-import type { ExtractedFile, InformationDeps, LanguagePack, PackFile, SourceFile } from './types.js';
+import type { ExtractedFile, InformationDeps, LanguagePack, PackFile, PassageBudget, SourceFile } from './types.js';
 
 type Rules = ReturnType<typeof captureRules>;
 interface Extractor {
@@ -167,7 +167,8 @@ async function load(pack: Extract<LanguagePack, { adapter: 'tree-sitter' }>, gra
   }
 }
 
-export async function extractors(packs: readonly LanguagePack[], store: InformationDeps['packs'], signal: AbortSignal) {
+export async function extractors(packs: readonly LanguagePack[], store: InformationDeps['packs'], signal: AbortSignal,
+  budget?: PassageBudget | null) {
   const selected = new Map<string, Extractor>();
   const files = new Map<string, Buffer>();
   const cleanup: (() => void)[] = [];
@@ -190,7 +191,7 @@ export async function extractors(packs: readonly LanguagePack[], store: Informat
       if (pack.adapter === 'markdown') {
         selected.set(pack.id, { async extract(file, text, abort) {
           abort.throwIfAborted();
-          return extractDocument(file, text);
+          return extractDocument(file, text, budget);
         } });
       } else {
         const { extractor, query } = await load(pack, await read(pack.files[0]), await read(pack.files[1]));
