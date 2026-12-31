@@ -1,7 +1,7 @@
 import type { EvidenceCandidate, EvidenceQuery, RankingPolicy } from './types.js';
 
 const identifier = /^[\p{L}_$][\p{L}\p{M}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{M}\p{N}_$]*)*$/u;
-type Admission = Pick<RankingPolicy, 'threshold' | 'corroboration' | 'corroborationRank'> & { version: number };
+type Admission = Pick<RankingPolicy, 'threshold' | 'corroboration' | 'corroborationRank'>;
 
 function quotedNames(text: string) {
   // Only backticks can touch surrounding words. Check both edges while matching
@@ -58,7 +58,7 @@ function lexicalSupport(text: string, { lexical, observations }: EvidenceCandida
   if (!rare.size) return false;
   if (rare.size >= 2 && matched.size === words.size) return true;
   // For partial overlap, require a substantial share and independent agreement.
-  if (policy.version !== 2 && rare.size === 1 && (!specific || words.size > 3)) return false;
+  if (rare.size === 1 && (!specific || words.size > 3)) return false;
   if (words.size > 3 && matched.size < words.size * 0.4) return false;
   return observations.some(o => o.channel === 'semantic' && o.rank <= policy.corroborationRank &&
     Number.isFinite(o.score) && o.score >= policy.corroboration);
@@ -70,7 +70,7 @@ export function classify(query: EvidenceQuery, candidate: EvidenceCandidate, pol
     const support = named(query, candidate);
     if (support) return support;
   }
-  if (policy.version !== 2 && !/[\p{L}\p{N}]/u.test(query.text)) return null;
+  if (!/[\p{L}\p{N}]/u.test(query.text)) return null;
   // Strong meaning can cross scripts without a single shared word. Rank alone
   // is insufficient: even an entirely unrelated corpus has a first neighbour.
   if (candidate.observations.some(o => o.channel === 'semantic' && Number.isFinite(o.score) && o.score >= policy.threshold)) {

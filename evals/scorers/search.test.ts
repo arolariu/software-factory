@@ -15,7 +15,7 @@ it('checks actual post-admission resolution and refuses substituted bytes even o
   onTestFinished(service.stop);
   expect((await index()).state).toBe('current');
   const records = inspect(repo, validateSnapshot(state.tree).files);
-  const run = () => measure(repo, records, { service, owner, id, commit: state.source }, 'current');
+  const run = () => measure(repo, records, { service, owner, id, commit: state.source }, 'fixture');
   expect((await run()).rows).toMatchObject([{ candidates: [0], ordered: [0], hits: [0], labels: ['direct'] }]);
   const resolve = service.resolve;
   using change = vi.spyOn(service, 'resolve').mockImplementationOnce(async (...args) => ({
@@ -41,7 +41,7 @@ async function copyProbe() {
   onTestFinished(service.stop);
   expect((await index()).state).toBe('current');
   const records = inspect(repo, validateSnapshot(state.tree).files);
-  const run = () => measure(repo, records, { service, owner, id, commit: state.source }, 'current');
+  const run = () => measure(repo, records, { service, owner, id, commit: state.source }, 'fixture');
   return { run, service, records, spans };
 }
 

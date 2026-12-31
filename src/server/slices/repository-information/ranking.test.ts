@@ -97,9 +97,9 @@ describe('rank', () => {
   describe('ranking policy', () => {
     const query = { text: 'unload the cargo' };
 
-    it('keeps the two-argument historical calculation versioned separately from any model-bound search', () => {
+    it('requires a bound model policy rather than silently using historical thresholds', () => {
       const input = [candidate('cargo', { observations: [{ channel: 'semantic', rank: 1, score: 0.6 }] })];
-      expect(rankWith(query, input)).toMatchObject({ queryPolicyVersion: 2, support: 'none' });
+      expect(() => Reflect.apply(rankWith, null, [query, input])).toThrow('INVALID_REQUEST');
       expect(rankWith(query, input, defaultRankingPolicy('bekko25'))).toMatchObject({ queryPolicyVersion: 3, support: 'related' });
       expect(() => Reflect.apply(rankWith, null, [query, input, undefined])).toThrow('INVALID_REQUEST');
     });

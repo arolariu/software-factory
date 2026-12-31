@@ -15,7 +15,6 @@ interface RankedEvidence {
 export const queryPolicyVersion = 3;
 const strength = { literal: 3, folded: 2, suffix: 1 };
 const fusionDefaults = { constant: 60, weights: { exact: 1, lexical: 1, semantic: 1 } };
-const versionTwo = { ...fusionDefaults, version: 2, threshold: 0.8, corroboration: 0.6, corroborationRank: 2, limit: 8 };
 
 // Lower scores require independent lexical agreement. Policy changes can
 // tighten these floors, not turn "nearest" into evidence for every query.
@@ -142,11 +141,8 @@ export function selectCandidates(_query: EvidenceQuery, candidates: readonly Evi
   return select(Array.from(groupById(candidates), ({ hit, best }) => score(hit, best, policy)));
 }
 
-/** @deprecated The two-argument API is the unbound policy-2 calculation, not a model-specific search. */
-export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidate[]): RankedEvidence;
-export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidate[], policy: RankingPolicy): RankedEvidence;
-export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidate[], ...settings: [] | [RankingPolicy]): RankedEvidence {
-  const policy = settings.length ? checkedRankingPolicy(settings[0]) : versionTwo;
+export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidate[], input: RankingPolicy): RankedEvidence {
+  const policy = checkedRankingPolicy(input);
   const { limit = policy.limit } = query;
   if (!Number.isInteger(limit) || limit < 1) throw new RangeError('INVALID_REQUEST');
   const eligible = [];
@@ -159,7 +155,7 @@ export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidat
     if (support) eligible.push({ ...item, hit: { ...item.hit, support } });
     else rejected++;
   }
-  const hits = select(eligible).slice(0, Math.min(policy.version === 2 ? 20 : policy.limit, limit));
+  const hits = select(eligible).slice(0, Math.min(policy.limit, limit));
   const support = hits.some(hit => hit.support === 'direct') ? 'direct' : hits.length ? 'related' : 'none';
   return {
     hits, support, rejected, queryPolicyVersion: policy.version,

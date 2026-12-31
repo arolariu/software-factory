@@ -7,7 +7,7 @@ import { extractDeclarations } from '../../src/server/slices/repository-informat
 import { extractDocument, referenceKeys } from '../../src/server/slices/repository-information/documents.js';
 import legacy from '../datasets/historical/v3.test.json' with { type: 'json' };
 import { resolveGraph } from '../../src/server/slices/repository-information/graph.js';
-import { rank } from '../../src/server/slices/repository-information/ranking.js';
+import { admitted } from './ranking-policy.js';
 import { prepareCorpus, retrieve } from '../../src/server/slices/repository-information/retrieval.js';
 import type { EvidenceCandidate, EvidenceQuery } from '../../src/server/slices/repository-information/types.js';
 import { encodeFile } from '../../src/server/slices/repository-information/vectors.js';
@@ -38,7 +38,7 @@ async function replay(files: Record<string, string>) {
       vector: await embed(text, signal), similarity: (a, b) =>
         a.reduce((sum, x, i) => sum + x * b[i]!, 0) / (Math.hypot(...a) * Math.hypot(...b)),
     } });
-    return { candidates, ...rank(query, candidates) };
+    return { candidates, ...admitted('bge', query, candidates) };
   };
 }
 
@@ -50,7 +50,7 @@ function material(files: Record<string, string>, hit: EvidenceCandidate) {
 // diagnostics are counts only; the safety and answer checks below still gate.
 // Vitest's minimal reporter hides console output for passing tests.
 function reportNoHits(group: 'negatives' | 'unrelated' | 'integrations' | 'quoted fragment',
-  results: readonly ReturnType<typeof rank>[]) {
+  results: readonly ReturnType<typeof admitted>[]) {
   const misses = results.filter(result => result.hits.length > 0).length;
   process.stdout.write(`v3 ${group} no-hit misses: ${misses}/${results.length} (desired 0)\n`);
   return misses;
@@ -65,7 +65,7 @@ function reportTargets(group: 'cancellation' | 'one exclusion' | 'both exclusion
   return { missing: missing.size, extra };
 }
 
-function expectNoFalseProof(result: ReturnType<typeof rank>) {
+function expectNoFalseProof(result: ReturnType<typeof admitted>) {
   expect(result.support).not.toBe('direct');
   expect(result.hits.some(hit => hit.support === 'direct')).toBe(false);
   expect(result.warning).toBe(result.hits.length ? 'PARTIAL_EVIDENCE' : null);
