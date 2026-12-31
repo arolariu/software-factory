@@ -579,8 +579,11 @@ if those readers should not have that information.
 **Re-index repository** checks the latest commit, reuses eligible unchanged
 records, removes deleted and newly excluded records and refreshes
 links. A change in selection can change the published records even at the
-same revision. An admitted index at the same revision with the same selection
-and recipe needs no downloads, encoding or new commit. After a restart,
+same revision. A current index at the same revision with the same selection,
+graph version and recipe needs no downloads, encoding or new commit. The next
+approved refresh upgrades older version 5 graphs to graph 6, which keeps a
+Markdown reference link only when its definition is in the same passage.
+After a restart,
 the first changed index re-encodes all approved files so a restored database
 cannot mix vectors from different CPUs. Later refreshes can reuse unchanged
 files from the locally verified head. A moved tip

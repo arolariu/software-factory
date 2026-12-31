@@ -84,7 +84,8 @@ export async function rebuildImported(
     now: () => new Date(snapshot.manifest.lastIndexedAt) };
   const structural = snapshot.manifest.schemaVersion === 4;
   if (!structural && !input.encoder) throw new Error('INCOMPATIBLE');
-  const rebuilt = structural ? null : await buildSnapshot({ ...selectedInput, encoder: input.encoder! }, signal);
+  const rebuilt = structural ? null : await buildSnapshot({ ...selectedInput, encoder: input.encoder!,
+    reproduceGraph5: snapshot.manifest.indexMetadata.graphVersion === 5 }, signal);
   const tree = rebuilt?.tree ?? await reproduceStructure(selectedInput, signal);
   // The canonical manifest includes every ordered shard digest, including the exact vector bytes.
   if (tree.get('manifest.json') !== canonicalJson(snapshot.manifest)) {
