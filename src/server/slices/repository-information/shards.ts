@@ -1,7 +1,7 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { names, nullable, strictObject } from '../../../shared/core/schemas.js';
-import { formatId, informationManifest, informationOid, parseInformationManifest, parseStructuralManifest, structuralManifest,
+import { formatId, informationManifest, informationOid, legacyManifest, parseInformationManifest, parseStructuralManifest, structuralManifest,
   type InformationManifestDto, type StructuralManifestDto } from '../../../shared/slices/repository-information/manifest.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { formatFor, languagePacks, packIdentities } from './catalog.js';
@@ -41,13 +41,23 @@ const structuralFile = strictObject({
     ...resolution }), { maxItems: 8192 }),
   inbound: Type.Integer({ minimum: 0 }),
 });
-export const structuralSchemaText = canonicalJson({ manifest: structuralManifest, shard: structuralFile });
 const fileSchema = strictObject({
   ...structuralFile.properties,
   vectors: Type.Array(strictObject({ id: digest, data: Type.String({ minLength: 1, maxLength: 21848 }) }), { maxItems: 4096 }),
 });
 export type IndexedFile = Static<typeof fileSchema>;
-export const schemaText = canonicalJson({ manifest: informationManifest, shard: fileSchema });
+// Preserve the exact published schema bytes unless the Git ref requires the wider character set.
+function schemaTexts(manifest: typeof informationManifest | typeof structuralManifest, shard: typeof structuralFile | typeof fileSchema) {
+  const source = legacyManifest.properties.source;
+  const original = canonicalJson({ manifest: strictObject({ ...manifest.properties, source }), shard });
+  const expanded = canonicalJson({ manifest, shard });
+  return {
+    matches: (text?: string) => text === original || text === expanded,
+    forRef: (ref: string) => Value.Check(source.properties.ref, ref) ? original : expanded,
+  };
+}
+export const structuralSchemaText = schemaTexts(structuralManifest, structuralFile);
+export const schemaText = schemaTexts(informationManifest, fileSchema);
 
 export function countsFor(files: readonly FileFacts[], skipped: number, coverage: ResolvedGraph['coverage'], malformed: number) {
   const counts = { files: files.length, sections: 0, symbols: 0, references: 0, skipped, coverage: { ...coverage, malformed } };
@@ -141,14 +151,15 @@ export function checkedGraph(files: (FileFacts & Pick<IndexedFile, 'edges' | 'in
   return graph;
 }
 
-function readManifest(tree: SnapshotTree, schema: string): unknown {
-  if (tree.get('schema.json') !== schema) throw new Error('Foreign branch content');
+function readManifest(tree: SnapshotTree): unknown {
   checkIndexBytes([...tree.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0));
   return JSON.parse(tree.get('manifest.json') ?? 'null');
 }
 
 function validateFiles<T extends Static<typeof structuralFile>>(tree: SnapshotTree, catalog: readonly LanguagePack[],
   manifest: InformationManifestDto | StructuralManifestDto, read: (value: unknown) => T) {
+  const schema = manifest.schemaVersion === 4 ? structuralSchemaText : schemaText;
+  if (tree.get('schema.json') !== schema.forRef(manifest.source.ref)) throw new Error('Foreign branch content');
   if (tree.get('manifest.json') !== canonicalJson(manifest)) throw new Error('Foreign branch content');
   const { shards, counts, profile, policyVersion } = manifest.indexMetadata;
   const packs = catalog.filter(pack => Object.hasOwn(profile.formats, pack.id));
@@ -171,7 +182,7 @@ function validateFiles<T extends Static<typeof structuralFile>>(tree: SnapshotTr
 }
 
 export function validateStructure(tree: SnapshotTree, catalog = languagePacks) {
-  const manifest = parseStructuralManifest(readManifest(tree, structuralSchemaText), packIdentities(catalog));
+  const manifest = parseStructuralManifest(readManifest(tree), packIdentities(catalog));
   const result = validateFiles(tree, catalog, manifest, file => {
     if (!Value.Check(structuralFile, file)) throw new Error('Invalid information shard');
     return file;
@@ -180,7 +191,7 @@ export function validateStructure(tree: SnapshotTree, catalog = languagePacks) {
 }
 
 export function validateSnapshot(tree: SnapshotTree, catalog = languagePacks) {
-  const manifest = parseInformationManifest(readManifest(tree, schemaText), packIdentities(catalog));
+  const manifest = parseInformationManifest(readManifest(tree), packIdentities(catalog));
   const result = validateFiles(tree, catalog, manifest, file => {
     if (!Value.Check(fileSchema, file)) throw new Error('Invalid information shard');
     return file;

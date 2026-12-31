@@ -34,8 +34,11 @@ grammar and capture-rule fixtures against the release catalog offline.
 The [tests](src/server/slices/repository-information/syntax.test-helper.ts)
 provision isolated stores; they do not read an installed factory’s packs.
 
-Builds and ordinary tests need no weights. They exercise the pinned CPU
-runtime and tokenizer with a [weight-free graph](src/server/slices/repository-information/fixture-model.test-helper.ts).
+The web build needs neither weights nor a supported inference CPU. Local
+embedding and native tests require Linux or Windows x64/arm64, or macOS
+arm64. On those hosts, run `node scripts/smoke-embedding.mjs dist/server/slices/repository-information/embeddings.js .`
+after `npm run build` as PR CI does. This exercises the pinned CPU runtime
+and tokenizer with a [weight-free graph](src/server/slices/repository-information/fixture-model.test-helper.ts).
 The build checks model attribution and writes `dist/server/INFERENCE-NOTICES.txt`.
 For changes to the [model catalog](src/server/slices/repository-information/model-catalog.ts),
 run `npm run eval -- production` with separately verified inputs as described

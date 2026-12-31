@@ -579,7 +579,11 @@ if those readers should not have that information.
 **Re-index repository** checks the latest commit, reuses eligible unchanged
 records, removes deleted and newly excluded records and refreshes
 links. A change in selection can change the published records even at the
-same revision. An identical result at the same revision needs no commit. A moved tip
+same revision. An admitted index at the same revision with the same selection
+and recipe needs no downloads, encoding or new commit. After a restart,
+the first changed index re-encodes all approved files so a restored database
+cannot mix vectors from different CPUs. Later refreshes can reuse unchanged
+files from the locally verified head. A moved tip
 makes the index stale immediately. There is no timer. Opening Settings, Sync
 and ordinary issue drafting never publish an index. To stop using it,
 stop indexing; no branch deletion or schema downgrade is needed. This release
