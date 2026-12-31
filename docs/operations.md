@@ -560,10 +560,11 @@ On a repository's **Information** tab, change a value to override it, or
 select **Override** beside **Factory default** to pin the current value. **Use default**
 removes just that override. **Reset all to Factory defaults** restores
 inheritance for this connection. Choose **Save settings** to apply the edits.
-If settings or access changed elsewhere, your edits stay visible. Check them
-before **Reload settings** replaces them. The repository picker and section
-tabs ask before discarding unsaved edits. Changing repositories does not change
-the work scope.
+If a save conflicts with another settings change, your edits stay visible.
+Check them before **Reload settings** replaces them. Adding another repository
+does not move the picker or discard the draft. Losing access or replacing the
+connection closes its old editor. The picker and section tabs ask before
+discarding unsaved edits. Changing repositories does not change the work scope.
 
 - **Languages and documents** controls eligibility, never permission. Automatic
   detection considers every supported format. You can explicitly choose

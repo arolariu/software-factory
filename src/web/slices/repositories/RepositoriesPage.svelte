@@ -49,7 +49,11 @@
   let returnTo = 'connection';
   let address = $state.raw(shell.url);
   const requested = $derived(address.searchParams.get('connection'));
-  const selected = $derived(requested === null ? connections?.[0] : connections?.find(item => item.id === requested));
+  let implicit = $state<string>();
+  const selected = $derived(connections?.find(item => item.id === (requested ?? implicit)) ??
+    (requested === null ? connections?.[0] : undefined));
+  // Pin only the ID: a refresh can reorder rows, but the live binding must still retire a stale editor.
+  $effect.pre(() => { implicit = requested === null ? selected?.id : undefined; });
   const binding = $derived(connectionBinding(selected));
   const tabs = $derived(repositoryTabs(selected));
   const active = $derived(tabs.find(tab => `#${tab.id}` === address.hash)?.id ?? 'connection');

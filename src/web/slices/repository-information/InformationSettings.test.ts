@@ -252,6 +252,50 @@ it('requires a new Factory impact preview for every change and saves its exact d
 
 const rebound = { ...repositories[1], generation: 2, name: 'Replacement', repoId: 'new' };
 
+it.each(['unchanged', 'rebound', 'denied'])('pins an implicit Classic Git selection when GitHub appears first (%s)', async change => {
+  const access = Promise.withResolvers<Response>();
+  const reads: string[] = [];
+  sessionStorage.setItem('factory.scope', 'other');
+  let generation = 1;
+  const writes = show(url => {
+    if (url === '/api/connections') return Response.json({ items: [repositories[1]] });
+    if (url === '/api/access-checks') return access.promise;
+    if (url.endsWith('/configuration')) {
+      reads.push(url);
+      return Response.json({ ...configuration, connectionId: url.split('/')[3], generation });
+    }
+    if (url.endsWith('/repository-information')) return Response.json({ ...indexStatus, generation });
+    return undefined;
+  }, '/repositories#information');
+  await checkbox('TypeScript').click();
+  await expect.element(save).toBeEnabled();
+  if (change === 'rebound') generation = 2;
+  const next = change === 'rebound' ? rebound : change === 'denied' ? { ...repositories[1], access: 'denied' } : repositories[1];
+  access.resolve(Response.json({ items: [repositories[0], next] }));
+  await vi.waitFor(() => expect(picker.element().querySelector('option[value="one"]')).not.toBeNull());
+  expect(picker.element()).toHaveProperty('value', 'two');
+  if (change === 'unchanged') {
+    await expect.element(checkbox('TypeScript')).not.toBeChecked();
+    await expect.element(save).toBeEnabled();
+    expect(sessionStorage.getItem('factory.scope')).toBe('other');
+    expect(reads).toHaveLength(1);
+    await picker.selectOptions('one');
+    await page.getByRole('dialog').getByRole('button', { name: 'Discard changes' }).click();
+    await expect.element(picker).toHaveValue('one');
+    expect(location.search).toBe('?connection=one');
+    expect(sessionStorage.getItem('factory.scope')).toBe('other');
+  } else if (change === 'rebound') {
+    await expect.element(page.getByRole('group', { name: 'Repository index for Replacement' })).toBeVisible();
+    await expect.element(checkbox('TypeScript')).toBeChecked();
+    await expect.element(save).toBeDisabled();
+  } else {
+    await expect.element(page.getByText('Access denied', { exact: true })).toBeVisible();
+    expect(save.query()).toBeNull();
+    expect(reads).toHaveLength(1);
+  }
+  expect(writes).toEqual([]);
+});
+
 it.each(['visible', 'pending'])('retires a %s Factory preview on rebinding without discarding the draft', async stage => {
   const access = Promise.withResolvers<Response>();
   const late = Promise.withResolvers<Response>();
