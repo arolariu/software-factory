@@ -1,3 +1,4 @@
+import { originalWords } from './lexical.js';
 import type { EvidenceCandidate, EvidenceQuery, RankingPolicy } from './types.js';
 
 const identifier = /^[\p{L}_$][\p{L}\p{M}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{M}\p{N}_$]*)*$/u;
@@ -27,7 +28,8 @@ function named(query: EvidenceQuery, candidate: EvidenceCandidate) {
   const name = lookup(query.text);
   if (nameMatch === 'literal' && name === title) return 'direct';
   if (nameMatch && name) return 'related';
-  if (nameMatch && quotedNames(query.text).some(match => match.name === title)) return 'related';
+  if (nameMatch && quotedNames(query.text).some(({ name }) =>
+    identifier.test(name) && `.${qualified(title)}`.endsWith(`.${qualified(name)}`))) return 'related';
   if (expandedNameMatch && query.expanded?.some(term => lookup(term) === title)) return 'related';
   return null;
 }
@@ -36,9 +38,20 @@ function fold(term: string) {
   return term.normalize('NFKC').toLowerCase();
 }
 
-function originalOverlap(text: string, lexical: EvidenceCandidate['lexical']) {
-  // Count distinct original words, not repetitions, generated aliases or expansions.
-  const words = new Set(fold(text).match(/[\p{L}\p{M}\p{N}_$]+/gu));
+function qualified(name: string) {
+  // Case mappings such as Greek final sigma depend on the surrounding letters.
+  return name.split('.').map(fold).join('.');
+}
+
+export function queryWords(text: string) {
+  const words = new Set<string>();
+  for (const [token] of text.matchAll(/[\p{L}\p{M}\p{N}_$]+/gu)) {
+    for (const word of originalWords(token)) words.add(fold(word));
+  }
+  return words;
+}
+
+function originalOverlap(words: ReadonlySet<string>, lexical: EvidenceCandidate['lexical']) {
   const matched = new Set<string>();
   const rare = new Set<string>();
   let specific = false;
@@ -49,12 +62,12 @@ function originalOverlap(text: string, lexical: EvidenceCandidate['lexical']) {
     if (item.documents <= lexical.documents / 4) rare.add(term);
     if (item.documents <= lexical.documents / 8) specific = true;
   }
-  return { words, matched, rare, specific };
+  return { matched, rare, specific };
 }
 
-function lexicalSupport(text: string, { lexical, observations }: EvidenceCandidate, policy: Admission) {
+function lexicalSupport(words: ReadonlySet<string>, { lexical, observations }: EvidenceCandidate, policy: Admission) {
   if (!observations.some(o => o.channel === 'lexical' && o.rank <= policy.corroborationRank)) return false;
-  const { words, matched, rare, specific } = originalOverlap(text, lexical);
+  const { matched, rare, specific } = originalOverlap(words, lexical);
   if (!rare.size) return false;
   if (rare.size >= 2 && matched.size === words.size) return true;
   // For partial overlap, require a substantial share and independent agreement.
@@ -64,7 +77,8 @@ function lexicalSupport(text: string, { lexical, observations }: EvidenceCandida
     Number.isFinite(o.score) && o.score >= policy.corroboration);
 }
 
-export function classify(query: EvidenceQuery, candidate: EvidenceCandidate, policy: Admission): 'direct' | 'related' | null {
+export function classify(query: EvidenceQuery, candidate: EvidenceCandidate, policy: Admission,
+  words = queryWords(query.text)): 'direct' | 'related' | null {
   if (!query.text.trim() || candidate.observations.every(o => o.channel === 'graph')) return null;
   if (candidate.kind === 'declaration') {
     const support = named(query, candidate);
@@ -76,7 +90,7 @@ export function classify(query: EvidenceQuery, candidate: EvidenceCandidate, pol
   if (candidate.observations.some(o => o.channel === 'semantic' && Number.isFinite(o.score) && o.score >= policy.threshold)) {
     return 'related';
   }
-  return lexicalSupport(query.text, candidate, policy) ? 'related' : null;
+  return lexicalSupport(words, candidate, policy) ? 'related' : null;
 }
 
 export function nameGaps(text: string, hits: readonly EvidenceCandidate[]) {
@@ -87,11 +101,11 @@ export function nameGaps(text: string, hits: readonly EvidenceCandidate[]) {
     if (hit.kind !== 'declaration' || !hit.signature) return [];
     // A visible member such as A.B in X.A.B is not an exact identity, but
     // neither is it absent. Dots bound complete components, not substrings.
-    for (const [name] of hit.signature.matchAll(/[\p{L}\p{M}\p{N}_$.]+/gu)) names.push(`.${fold(name)}.`);
+    for (const [name] of hit.signature.matchAll(/[\p{L}\p{M}\p{N}_$.]+/gu)) names.push(`.${qualified(name)}.`);
   }
   const gaps = [];
   for (const { name, start } of quotedNames(text)) {
-    const component = `.${fold(name)}.`;
+    const component = `.${qualified(name)}.`;
     if (!identifier.test(name) || names.some(material => material.includes(component))) continue;
     gaps.push({ start, end: start + name.length });
   }

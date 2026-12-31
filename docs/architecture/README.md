@@ -530,12 +530,15 @@ their full descriptors in server code; query settings cannot register one
 or override a release binding. An unknown or mismatched recipe fails the
 search. Neither policy changes the index or authorizes additional reads.
 
-Query policy 3 [admits](../../src/server/slices/repository-information/admission.ts)
+Query policy 4 [admits](../../src/server/slices/repository-information/admission.ts)
 **direct** support only for a literal declaration lookup. A related name,
 strong semantic similarity or sufficient lexical evidence can supply
 **related** context, not proof of behavior. A link alone never qualifies.
 Original name matches take priority over expansions. Each enabled direct
 channel contributes `weight / (constant + best rank)` once per evidence ID.
+Fusion compares the exact sums of these fractions. Lexical admission uses
+the indexer's original ICU words, not generated aliases. A quoted folded
+name or qualified suffix can supply related evidence only.
 Weights range from 0.01 to 100 (default 1); disabled channels require 0.
 The integer constant ranges from 1 to 1,000 (default 60). Best verified
 link rank and stable ID break ties. The reader skips duplicate keys and

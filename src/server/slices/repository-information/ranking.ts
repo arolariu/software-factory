@@ -1,5 +1,5 @@
 import { canonicalJson } from '../../core/security/digest.js';
-import { classify, nameGaps } from './admission.js';
+import { classify, nameGaps, queryWords } from './admission.js';
 import type { EvidenceCandidate, EvidenceQuery, PassageEncoder, RankingAdapter, RankingPolicy, RetrievalPolicy } from './types.js';
 
 type Observation = EvidenceCandidate['observations'][number];
@@ -14,7 +14,7 @@ interface RankedEvidence {
   queryPolicyVersion: number;
 }
 
-export const queryPolicyVersion = 3;
+export const queryPolicyVersion = 4;
 const strength = { literal: 3, folded: 2, suffix: 1 };
 const fusionDefaults = { constant: 60, weights: { exact: 1, lexical: 1, semantic: 1 } };
 
@@ -124,11 +124,10 @@ function groupById(candidates: readonly EvidenceCandidate[]) {
 }
 
 function score(hit: EvidenceCandidate, best: ReadonlyMap<string, Observation>, policy: Pick<RankingPolicy, 'weights' | 'constant'>) {
-  // Add in rank order so equivalent rank multisets tie even in floating point.
   const observations = [...best]
     .sort(([keyA, a], [keyB, b]) => a.rank - b.rank || compare(keyA, keyB))
     .map(([, item]) => item);
-  let fusion = 0;
+  let numerator = 0n, denominator = 1n;
   let graph = Number.MAX_SAFE_INTEGER;
   for (const { channel, rank } of observations) {
     // A link derives from a direct seed. Use it for navigation after direct RRF.
@@ -136,14 +135,20 @@ function score(hit: EvidenceCandidate, best: ReadonlyMap<string, Observation>, p
     else {
       const weight = policy.weights[channel];
       if (!weight) throw new RangeError('INVALID_REQUEST');
-      fusion += weight / (policy.constant + rank);
+      // The validated decimal weights (0.01–100) never use exponent notation.
+      // Sum at most three fractions exactly so roundoff cannot decide a tie.
+      const [whole, decimals = ''] = String(weight).split('.');
+      const divisor = BigInt(policy.constant + rank) * 10n ** BigInt(decimals.length);
+      numerator = numerator * divisor + BigInt(whole + decimals) * denominator;
+      denominator *= divisor;
     }
   }
-  return { hit: { ...hit, observations }, name: namePriority(hit), fusion, graph };
+  return { hit: { ...hit, observations }, name: namePriority(hit), numerator, denominator, graph };
 }
 
 function select<T extends ReturnType<typeof score>>(ranked: T[]) {
-  ranked.sort((a, b) => b.name - a.name || b.fusion - a.fusion || a.graph - b.graph || compare(a.hit.id, b.hit.id));
+  ranked.sort((a, b) => b.name - a.name || Number(b.numerator * a.denominator - a.numerator * b.denominator) ||
+    a.graph - b.graph || compare(a.hit.id, b.hit.id));
 
   const selected: T['hit'][] = [];
   const copies = new Set<string>();
@@ -168,12 +173,13 @@ export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidat
   const { limit = policy.limit } = query;
   if (!Number.isInteger(limit) || limit < 1) throw new RangeError('INVALID_REQUEST');
   const eligible = [];
+  const words = queryWords(query.text);
   let rejected = 0;
   // Channel fragments of one ID can corroborate each other. A rejected ID
   // must not suppress an eligible copy or overlapping span.
   for (const { hit, best } of groupById(candidates)) {
     const item = score(hit, best, policy);
-    const support = classify(query, item.hit, policy);
+    const support = classify(query, item.hit, policy, words);
     if (support) eligible.push({ ...item, hit: { ...item.hit, support } });
     else rejected++;
   }

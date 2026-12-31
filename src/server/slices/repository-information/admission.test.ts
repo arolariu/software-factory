@@ -17,6 +17,24 @@ const symbol: EvidenceCandidate = {
 };
 
 describe('classify', () => {
+  it('counts original ICU words without counting generated identifier aliases', () => {
+    const terms = ['数据', '分析'].map(term => ({ term, documents: 1, frequency: 1, original: true, expanded: false }));
+    const hit: EvidenceCandidate = { ...symbol, kind: 'section', nameMatch: null,
+      lexical: { documents: 8, length: 2, terms }, observations: [{ channel: 'lexical', rank: 1, score: 1 }] };
+    expect(classify({ text: '数据分析' }, hit)).toBe('related');
+    expect(classify({ text: '数据分析' }, { ...hit, lexical: { ...hit.lexical, terms: terms.slice(0, 1) },
+      observations: [...hit.observations, { channel: 'semantic', rank: 2, score: 0.65 }] })).toBe('related');
+    expect(classify({ text: 'dataAnalysis' }, { ...hit, lexical: { ...hit.lexical,
+      terms: terms.map((term, i) => ({ ...term, term: i ? 'analysis' : 'data' })) } })).toBeNull();
+  });
+
+  it('admits quoted folded names and whole suffixes as related only', () => {
+    const hit = { ...symbol, nameMatch: 'suffix' as const };
+    expect(classify({ text: 'use `$MOVE`' }, hit)).toBe('related');
+    expect(classify({ text: 'use `panel.$MOVE`' }, { ...hit, nameMatch: 'folded' })).toBe('related');
+    expect(classify({ text: '$move and `move`' }, hit)).toBeNull();
+  });
+
   it('uses the configured corroboration cutoff and rank for both channels, not expansions or links', () => {
     const query = { text: 'track a balloon' };
     const policy = defaultRankingPolicy('granite');
