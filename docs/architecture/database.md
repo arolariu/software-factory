@@ -20,13 +20,15 @@ How the data *behaves*, such as runs, brainstorms, the artifact branch and backu
 - **One server process** writes. Two operator commands, `setup-code` and `register-local-repo`, can
   write briefly while it runs.
 
-The current version is **v63**. The oldest version that can be upgraded is v56.
+The current version is **v64**. The oldest version that can be upgraded is v56.
 Version 60 adds recovery aliases and a partial index for pending issue receipts. Re-entering an unchanged
 submission after a reload can find its unresolved write without storing the draft body.
 Version 61 adds receipts for standalone GitHub pull request writes and a unique index
 that prevents overlapping pending writes for the same scoped source or pull request.
 Version 62 adds repository information receipts. Version 63 adds local scope and binds new
 receipts to it. Existing verified heads remain known for a rebuild but grant no approvals.
+Version 64 adds local Information defaults, overrides, request receipts and a processing revision
+on index receipts. A null revision keeps an unchanged v63 processing configuration usable.
 
 ## Conventions
 
@@ -100,6 +102,9 @@ must match the schema, name its columns and not read a whole large table. An ind
 |---|---|---|
 | `repository_information_operations` | Index publication receipts and locally verified information heads, scoped to one connection generation. No document text. | The connection is deleted |
 | `repository_information_scope` | Local approvals by connection generation, repository key, source ref, policy and exact folder/format digest. The revision changes with the selection. | Replaced by owner confirmation or cleared on disconnect |
+| `repository_information_defaults` | Versioned factory Information settings. An absent row selects the release defaults. | Replaced by an owner save |
+| `repository_information_configuration` | Sparse overrides and separate processing and query revisions by connection generation and repository key. | Cleared on disconnect or replacement |
+| `repository_information_requests` | Fingerprint and outcome of a settings save or pack command. No URLs, paths or file contents. | Retained for replay protection |
 
 ### Connectors
 
@@ -203,6 +208,7 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 | `run_plan_revisions.plan_json`, `run_review_rounds.verdict_json` | Versioned documents that are also published |
 | `run_activity_events.payload_json` | Dozens of kinds of event, each with its own fields |
 | `repository_rows.payload_json` | A copy of the provider's response, replaced as a whole |
+| `repository_information_defaults.settings_json`, `repository_information_configuration.override_json` | Checked policy documents read and replaced as a whole; sparse fields distinguish inheritance from explicit choices |
 | `job_pending_completions.run_doc_json` | A document waiting to be published |
 | `mcp_server_versions.settings_json`, `mcp_server_versions.declared_tools_json` | The shape depends on the transport. Compared as a whole. |
 | `mcp_tool_listings.tools_json` | Contains the server's own JSON Schemas |
@@ -232,6 +238,8 @@ documents name their columns, because `SELECT *` would compute these too.
 | `snapshot_<table>_insert`, `snapshot_<table>_update`, `snapshot_<table>_delete` | Mark a run of this installation as changed, so that its snapshot is published again: they raise the snapshot version. A time alone is no change. On `run_plan_revisions`, `run_pieces`, `run_piece_checks`, `run_piece_dependencies`, `run_piece_closed_pulls`, `run_sessions`, `run_review_rounds`, `run_cost_checkpoints`, `run_conflict_stages`, `run_conflict_attempts`, `run_effects` and `run_activity`. |
 | `current_connections` | Connections that new work may use: neither retired nor being removed |
 | `repository_information_scope_retired` | Remove local index approvals when removal starts, a connection retires or its generation changes. |
+| `repository_information_configuration_retired` | Retire settings on removal or binding replacement and clear approvals on identity or repository replacement. |
+| `repository_information_requests_confirmed_final` | Prevent a confirmed settings or pack request from being reopened. |
 
 A statement that changes `runs` itself raises the version itself. Queueing the publication stays in the code.
 
