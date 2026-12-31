@@ -195,6 +195,65 @@ it('requires a new Factory impact preview for every change and saves its exact d
     settings: { ...defaults.settings, formats: ['markdown'] } });
 });
 
+const rebound = { ...repositories[1], generation: 2, name: 'Replacement', repoId: 'new' };
+
+it.each(['visible', 'pending'])('retires a %s Factory preview on rebinding without discarding the draft', async stage => {
+  const access = Promise.withResolvers<Response>();
+  const late = Promise.withResolvers<Response>();
+  const result = () => Response.json({ version: 1, digest: plan.digest, affected: [{ connectionId: 'two', rebuild: true }] });
+  let previews = 0;
+  const writes = show(url => {
+    if (url === '/api/access-checks') return access.promise;
+    if (url.endsWith('/preview')) return ++previews === 1 && stage === 'pending' ? late.promise : result();
+    return undefined;
+  }, '/repositories#defaults');
+  await checkbox('TypeScript').click();
+  await button('Review impact').click();
+  await vi.waitFor(() => expect(previews).toBe(1));
+  const affected = page.getByRole('region', { name: 'Affected repositories' });
+  if (stage === 'visible') await expect.element(affected).toMatchTextContent(/Maps: Re-index/);
+  access.resolve(Response.json({ items: [repositories[0], rebound] }));
+  await expect.element(button('Review impact')).toBeEnabled();
+  late.resolve(result());
+  await new Promise(requestAnimationFrame);
+  expect(button('Save Factory defaults').query()).toBeNull();
+  await expect.element(checkbox('TypeScript')).not.toBeChecked();
+  expect(writes).toHaveLength(1);
+  await button('Review impact').click();
+  await expect.element(affected).toMatchTextContent(/Replacement: Re-index/);
+});
+
+it.each(['visible', 'pending'])('retires a %s pack review and reinspects affected IDs on rebinding', async stage => {
+  const access = Promise.withResolvers<Response>();
+  const late = Promise.withResolvers<Response>();
+  const result = () => Response.json({ version: 1, digest: plan.digest, action: 'download', packId: 'granite', plan,
+    affected: ['two'], sharedWith: [], expiresAt: Date.now() + 60_000 });
+  let plans = 0;
+  let reads = 0;
+  const writes = show(url => {
+    if (url === '/api/access-checks') return access.promise;
+    if (url.endsWith('/packs') && ++reads > 1) return Response.json({ ...storage,
+      packs: storage.packs.map(pack => ({ ...pack, affected: [] })) });
+    if (url.endsWith('/plan')) return ++plans === 1 && stage === 'pending' ? late.promise : result();
+    return undefined;
+  }, '/repositories#defaults');
+  await page.getByText('Pack storage', { exact: true }).click();
+  const download = button('Review download for Granite 97M Multilingual R2');
+  await download.click();
+  await vi.waitFor(() => expect(plans).toBe(1));
+  if (stage === 'visible') await expect.element(button('Download missing files')).toBeEnabled();
+  access.resolve(Response.json({ items: [repositories[0], rebound] }));
+  await expect.element(download).toBeEnabled();
+  late.resolve(result());
+  await new Promise(requestAnimationFrame);
+  expect(button('Download missing files').query()).toBeNull();
+  expect(page.getByText(/Affected repositories: .*Replacement/).query()).toBeNull();
+  expect(reads).toBe(2);
+  expect(writes).toHaveLength(1);
+  await download.click();
+  await expect.element(page.getByText(/Affected repositories: Replacement/)).toBeVisible();
+});
+
 it('preserves a conflicting Classic Git draft until a confirmed reload and clears sparse groups on reset', async () => {
   let conflict = true;
   const writes = show((url, _, init) => {

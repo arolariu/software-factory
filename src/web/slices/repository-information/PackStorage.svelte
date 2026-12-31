@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import type { InformationDefaultsDto } from '../../../shared/slices/repository-information/configuration.js';
   import type { PackProgressDto, PackReviewDto, PackSelectionDto, PackStorageDto } from '../../../shared/slices/repository-information/schemas.js';
   import { cancelDownload, readProgress, reviewPack, startPack } from './api.js';
   import PackSummary from './PackSummary.svelte';
   import { packProblems, size } from './settings.js';
 
-  let { storage, catalog, names, disabled, inspect, inspecting, storageMessage, active = $bindable(false) }: {
+  let { storage, catalog, names, disabled, inspect, inspecting, storageMessage, reviewSignal, active = $bindable(false) }: {
     storage: PackStorageDto | undefined;
     catalog: InformationDefaultsDto['catalog'];
     names: ReadonlyMap<string, string>;
@@ -14,6 +14,7 @@
     inspect: () => Promise<void>;
     inspecting: boolean;
     storageMessage: string;
+    reviewSignal: AbortSignal;
     active: boolean;
   } = $props();
   const controller = new AbortController();
@@ -57,15 +58,26 @@
     retry = true;
     active = false;
   }
+  $effect.pre(() => {
+    void reviewSignal;
+    untrack(() => {
+      if (!active || progress) return;
+      clearTimeout(expiry);
+      review = undefined;
+      active = false;
+      message = 'Repository connections changed. Review the affected repositories again.';
+    });
+  });
   async function plan(input: PackSelectionDto, button: HTMLButtonElement) {
+    const request = reviewSignal;
     trigger = button;
     selection = input;
     active = true;
     retry = false;
     message = 'Checking local files…';
     try {
-      const next = await reviewPack(input, signal);
-      if (signal.aborted) return;
+      const next = await reviewPack(input, request);
+      if (request.aborted) return;
       if ('reason' in next) { failed(next.reason === 'CANCELLED' ? 'Review cancelled.' : packProblems[next.reason]); return; }
       if (next.packId !== input.packId || next.action !== input.action || next.expiresAt <= Date.now()) {
         failed(packProblems.PACK_REVIEW_CHANGED);
@@ -76,7 +88,7 @@
       expiry = setTimeout(() => failed(packProblems.PACK_REVIEW_CHANGED), next.expiresAt - Date.now());
       await tick();
       heading?.focus();
-    } catch { if (!signal.aborted) failed('Could not review this pack. Refresh storage and check access.'); }
+    } catch { if (!request.aborted) failed('Could not review this pack. Refresh storage and check access.'); }
   }
   async function dismiss() {
     clearTimeout(expiry);
@@ -123,8 +135,8 @@
       progress = undefined;
       cancelling = false;
       if (!signal.aborted) {
-        await inspect();
         active = false;
+        await inspect();
       }
     }
   }

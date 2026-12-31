@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, type Snippet } from 'svelte';
+  import { getAbortSignal, onMount, tick, untrack, type Snippet } from 'svelte';
   import { repositoryLabel } from '../../../shared/core/repository-label.js';
   import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
   import type { InformationConfigurationDto, InformationDefaultsDto, InformationImpactDto,
@@ -7,6 +7,7 @@
   import type { PackStorageDto } from '../../../shared/slices/repository-information/schemas.js';
   import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
   import { accessProblem, PortalReadError } from '../../shell/http/client.js';
+  import { connectionBinding } from '../../shell/routing/access.js';
   import { previewDefaults, readConfiguration, readDefaults, readStorage, saveConfiguration, saveDefaults } from './api.js';
   import InformationFields from './InformationFields.svelte';
   import PackStorage from './PackStorage.svelte';
@@ -23,6 +24,8 @@
   const controller = new AbortController();
   const { signal } = controller;
   const names = $derived(new Map(connections.map(item => [item.id, repositoryLabel(item)])));
+  const bindings = $derived(!connection && JSON.stringify(connections.map(connectionBinding).sort()));
+  let reviewSignal = $state.raw<AbortSignal>();
   let saved = $state.raw<Snapshot>();
   let draft = $state.raw<InformationOverrideDto>({});
   let impact = $state.raw<InformationImpactDto>();
@@ -31,7 +34,7 @@
   let inspecting = $state(false);
   let packActive = $state(false);
   let inspection = 0;
-  let pending = $state(true);
+  let pending = $state<'settings' | 'preview' | null>('settings');
   let conflict = $state(false);
   let message = $state('');
   let error = $state('');
@@ -42,7 +45,7 @@
   const dirty = $derived(!!original && !sameSettings(original, draft));
   const value = $derived(saved && resolved(local?.defaults ?? saved.catalog.release, draft));
   const invalid = $derived(saved && value && validation(value, saved.catalog));
-  const locked = $derived(busy || pending || packActive);
+  const locked = $derived(busy || !!pending || packActive);
   const cannotSave = $derived(!dirty || !!invalid || locked || conflict);
   const rebuild = $derived(local && value && (value.model !== local.effective.model ||
     JSON.stringify(value.formats) !== JSON.stringify(local.effective.formats)));
@@ -101,13 +104,25 @@
     storageMessage = result && 'reason' in result && result.reason !== 'CANCELLED'
       ? packProblems[result.reason] : 'Cannot check storage. Check access and refresh storage.';
   }
+  // Affected IDs belong to one set of bindings, not to names looked up after a reconnect.
+  $effect.pre(() => {
+    if (!bindings) return;
+    reviewSignal = getAbortSignal();
+    untrack(() => {
+      if (!saved) return;
+      impact = undefined;
+      if (pending === 'preview') pending = null;
+      storage = undefined;
+      void inspect();
+    });
+  });
   async function load() {
-    pending = true;
+    pending = 'settings';
     try {
       const next = await (connection ? readConfiguration(connection.id, signal) : readDefaults(signal));
       if (!signal.aborted && accept(next)) void inspect();
     } catch (cause) { if (!signal.aborted) failed(cause); }
-    finally { pending = false; }
+    finally { pending = null; }
   }
   onMount(() => {
     void load();
@@ -132,12 +147,13 @@
   async function save() {
     if (!saved || !value || cannotSave) return;
     const proposal = { version: saved.version, expectedRevision: saved.revision, settings: value };
-    pending = true;
+    pending = !local && !impact ? 'preview' : 'settings';
+    const request = pending === 'preview' ? reviewSignal! : signal;
     error = '';
     try {
-      if (!local && !impact) {
-        const review = await previewDefaults(proposal, signal);
-        if (!signal.aborted) impact = review;
+      if (pending === 'preview') {
+        const review = await previewDefaults(proposal, request);
+        if (!request.aborted) impact = review;
         return;
       }
       const requestId = crypto.randomUUID();
@@ -146,11 +162,13 @@
         : await saveDefaults({ ...proposal, requestId, previewDigest: impact!.digest }, signal);
       if (signal.aborted) return;
       savedChanges(next);
-    } catch (cause) { if (!signal.aborted) failed(cause); }
+    } catch (cause) { if (!request.aborted) failed(cause); }
     finally {
-      pending = false;
-      await tick();
-      if (impact) saveButton?.focus();
+      if (!request.aborted) {
+        pending = null;
+        await tick();
+        if (impact) saveButton?.focus();
+      }
     }
   }
   function savedChanges(next: Snapshot) {
@@ -233,9 +251,9 @@
     <h2>Factory defaults</h2>
     <p>These Information settings apply wherever a repository has no override.</p>
     {@render editor()}
-    {#if saved}
-      <PackStorage catalog={saved.catalog} {storage} {names} {inspect} {inspecting} {storageMessage}
-        disabled={busy || pending || dirty || conflict} bind:active={packActive} />
+    {#if saved && reviewSignal}
+      <PackStorage catalog={saved.catalog} {storage} {names} {inspect} {inspecting} {storageMessage} {reviewSignal}
+        disabled={busy || !!pending || dirty || conflict} bind:active={packActive} />
     {/if}
   {/if}
 </div>

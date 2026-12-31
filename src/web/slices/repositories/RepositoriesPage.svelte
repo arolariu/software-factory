@@ -7,7 +7,7 @@
   import { bindRouteRead } from '../../shell/http/route-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
-  import { canCheckAccess, currentAccessTarget } from '../../shell/routing/access.js';
+  import { canCheckAccess, connectionBinding, currentAccessTarget } from '../../shell/routing/access.js';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { tabKeys } from '../../shell/ui/keys.js';
   import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
@@ -20,7 +20,7 @@
   import type { SettingsSnapshot } from '../settings/types.js';
   import { disconnectRepositoryAction, fetchConnections, runArtifactBranchLifecycleAction } from './api.js';
   import ArtifactBranch from './ArtifactBranch.svelte';
-  import { connectionBinding, connectionStatus, disconnectRequest, repositoryTabs } from './model.js';
+  import { connectionStatus, disconnectRequest, repositoryTabs } from './model.js';
   import type { ArtifactBranchAction } from './types.js';
 
   const { read }: { read: Pending<SettingsSnapshot> } = $props();

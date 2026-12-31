@@ -1,13 +1,6 @@
 import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
 
-export function connectionBinding(connection: ConnectionItemDto | undefined) {
-  if (!connection) return;
-  const { id, repoId, name, provider, host, repositoryUrl, accountLabel, state, access } = connection;
-  return JSON.stringify([id, repoId, connection.generation, name, provider, host, repositoryUrl, accountLabel, state, access,
-    'repositoryId' in connection && connection.repositoryId, 'targetBranch' in connection && connection.targetBranch]);
-}
-
 export function disconnectRequest(connection: ConnectionItemDto): ConfirmRequest {
   const detail = connection.provider === 'local_git'
     ? ['Classic Git', 'targetBranch' in connection && connection.targetBranch, 'repositoryId' in connection && connection.repositoryId]
