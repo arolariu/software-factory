@@ -111,7 +111,7 @@ export async function observe(deps: InformationDeps, observer: Pick<Reader, 'wat
     signal.throwIfAborted();
     return ctx;
   } catch (error) {
-    if (failure(error) === 'ACCESS_DENIED') {
+    if (failure(error) === 'ACCESS_DENIED' || invalidClassicBinding(error)) {
       reviews.retire(owner, id);
       observer.clear(id);
     }
@@ -127,6 +127,10 @@ export function packFailure(error: unknown) {
   if (error instanceof Error && error.name === 'TimeoutError') return 'PACK_TIMEOUT';
   if (error instanceof Error && 'code' in error && error.code === 'ENOSPC') return 'PACK_FULL';
   return packReasons.find(reason => error instanceof Error && reason === error.message) ?? 'PACK_STORAGE_FAILED';
+}
+
+function invalidClassicBinding(error: unknown) {
+  return error instanceof ApiFailure && ['LOCAL_GIT_CHANGED', 'LOCAL_GIT_DRIFT', 'LOCAL_GIT_UNSAFE'].includes(error.code);
 }
 
 export function failure(error: unknown): InformationStatusDto['reason'] {
@@ -350,9 +354,9 @@ function retryBuffer(reader: Reader, reviews: ReturnType<typeof discoveryCache>)
       return {
         observed: watch.observed,
         rejected(error: unknown) {
-          if (failure(error) === 'ACCESS_DENIED') {
+          if (failure(error) === 'ACCESS_DENIED' || invalidClassicBinding(error)) {
             clear(id);
-            if (error instanceof ProviderFailure || error instanceof BeforeDispatchFailure) reviews.retire(owner, id);
+            if (invalidClassicBinding(error) || error instanceof ProviderFailure || error instanceof BeforeDispatchFailure) reviews.retire(owner, id);
           }
           if (!(error instanceof WriteDenied)) watch.rejected(error);
         },
@@ -365,7 +369,9 @@ function retryBuffer(reader: Reader, reviews: ReturnType<typeof discoveryCache>)
     clearFailure(id: string) { failures.delete(id); },
     // Polls outlive the POST. Keep only scoped, public failure details, never the job or its inputs.
     rememberFailure(ctx: Context, scope: string, failure: FailureNotice['failure']) {
-      if (failure.reason !== 'MODEL_UNAVAILABLE' && failure.reason !== 'CANCELLED' && failure.reason !== 'LIMIT_EXCEEDED') return;
+      const { reason } = failure;
+      if (reason !== 'MODEL_UNAVAILABLE' && reason !== 'CANCELLED' && reason !== 'LIMIT_EXCEEDED' &&
+        !packReasons.some(code => code !== 'PACK_REVIEW_CHANGED' && code === reason)) return;
       const notice = { binding: bindingDigest(ctx), scope, expires: Date.now() + 300_000, failure };
       if (failures.size >= 8) failures.delete(failures.keys().next().value!);
       failures.set(ctx.id, notice);
@@ -782,6 +788,7 @@ export function operations(deps: InformationDeps, store: Store, reader: ReturnTy
       reader.stop();
       retry.clear();
     }
+    for (const job of active.values()) if ((!id || job.context.id === id) && !job.sent) job.controller.abort();
     for (const [controller, connection] of reviewing) if (!id || id === connection) controller.abort();
     if (id) reviews.invalidate(id);
     else reviews.clear();
@@ -789,7 +796,6 @@ export function operations(deps: InformationDeps, store: Store, reader: ReturnTy
   function stop() {
     epoch++;
     clearRetry();
-    for (const job of active.values()) if (!job.sent) job.controller.abort();
   }
   return { status: guarded(status), discover: guarded(discover), plan: guarded(plan), start: guarded(start),
     cancel: guarded(cancel), recheck: guarded(recheck), stop, clearRetry, settingsChanged };
