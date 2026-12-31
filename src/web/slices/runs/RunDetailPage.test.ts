@@ -1293,7 +1293,7 @@ it.each(['COPILOT_REAUTH_REQUIRED', 'REAUTH_REQUIRED'])('keeps Classic Git run r
     ...sampleDetail,
     run: { ...sampleDetail.run, workMode: 'factory_managed', state: 'needs_auth', issueUrl: '/issues?repo=r1&issue=43' },
     attention: { code, note: null },
-    pendingItems: [{ ...sampleDetail.pendingItems[0], id: 'reconnect', type: 'reconnect', kind: 'action',
+    pendingItems: [{ ...sampleDetail.pendingItems?.[0], id: 'reconnect', type: 'reconnect', kind: 'action',
       label: 'Reconnect', actionLabel: 'Reconnect', detail: 'Repository or Copilot access expired' }],
   }));
   instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
