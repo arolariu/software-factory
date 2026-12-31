@@ -64,9 +64,9 @@ function requireOwner(deps: InformationDeps, owner: Requester, session: string) 
 function reviewCache(deps: InformationDeps, store: Store) {
   // One outstanding decision per session. A later inspection also supersedes a slow one.
   const pending = new Map<string, { review?: Review }>();
-  function check(owner: Requester, session: string, review: Review) {
+  function check(owner: Requester, session: string, review: Review, removed = 0) {
     requireOwner(deps, owner, session);
-    if (Date.now() >= review.view.expiresAt || deps.packs?.revision() !== review.revision ||
+    if (Date.now() >= review.view.expiresAt || deps.packs?.revision() !== review.revision + removed ||
       usage(deps, store, owner).digest !== review.settings) throw new ApiFailure('ACTION_UNAVAILABLE');
   }
   async function plan(owner: Requester, session: string, input: PackSelectionDto): Promise<PackReviewDto | PackProblemDto> {
@@ -141,11 +141,17 @@ export function packManagement(deps: InformationDeps, store: Store) {
     if (!review) return status;
     const controller = new AbortController();
     active.set(requestId, { progress: status, session: sessionKey(owner, session), controller });
-    const check = () => reviews.check(owner, session, review);
     try {
       const { plan, action } = review.view;
-      if (action === 'remove') await packs.removeReviewed(review.pack, plan.digest, check);
-      else await packs.install(plan, controller.signal, async done => { status.done = done; }, check);
+      if (action === 'remove') {
+        await packs.removeReviewed(review.pack, plan.digest, removed => {
+          status.done = removed;
+          reviews.check(owner, session, review, removed);
+          controller.signal.throwIfAborted();
+        });
+      } else {
+        await packs.install(plan, controller.signal, async done => { status.done = done; }, () => reviews.check(owner, session, review));
+      }
       store.finish(requestId, true);
       return progress(requestId);
     } catch (error) {

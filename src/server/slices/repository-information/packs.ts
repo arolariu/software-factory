@@ -351,21 +351,30 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
     }
   }
 
-  async function removeIdle(keys: string[], authorize?: (current: Awaited<ReturnType<typeof inventory>>) => Promise<void>) {
+  async function removeIdle(keys: string[], review?: { packs: Pack[]; digest: string; check(removed: number): void }) {
     if (queue.busy() || removing || keys.some(key => live.has(key))) throw new Error('PACK_BUSY');
     removing = true;
     try {
       const current = await scan('remove');
-      if (authorize) await authorize(current);
+      if (review) {
+        const { view } = await inspect(review.packs, current, undefined, undefined, true);
+        if (view.digest !== review.digest) throw new Error('PACK_REVIEW_CHANGED');
+      }
       const { paths } = current;
+      let removed = 0;
       for (const key of keys) {
         const path = paths.get(key);
         if (!path) continue;
+        review?.check(removed);
         await unlink(path);
         sequence++;
+        removed++;
         paths.delete(key);
         const folder = dirname(path);
-        if (![...paths.values()].some(entry => dirname(entry) === folder)) await rmdir(folder);
+        if (![...paths.values()].some(entry => dirname(entry) === folder)) {
+          review?.check(removed);
+          await rmdir(folder);
+        }
       }
     } finally { removing = false; }
   }
@@ -373,13 +382,9 @@ export function packStore(root: string, fetcher: typeof fetch, release: readonly
   async function remove(file: PackFile) {
     await removeIdle([authority.resolve(file).sha256]);
   }
-  async function removeReviewed(pack: Pack, digest: string, check: () => void) {
+  async function removeReviewed(pack: Pack, digest: string, check: (removed: number) => void) {
     const packs = authority.select([pack]);
-    await removeIdle(packs[0]!.files.map(file => file.sha256), async current => {
-      const { view } = await inspect(packs, current, undefined, undefined, true);
-      if (view.digest !== digest) throw new Error('PACK_REVIEW_CHANGED');
-      check();
-    });
+    await removeIdle(packs[0]!.files.map(file => file.sha256), { packs, digest, check });
   }
 
   return { plan, install, seed, lease, remove, storage, removalPlan, removeReviewed, revision: () => sequence };

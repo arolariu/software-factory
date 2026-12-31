@@ -396,7 +396,9 @@ under the same path requires the review digest, CSRF and a new request ID.
 It waits for completion. While active, poll `GET /operations/:id` or cancel
 a download with `POST /operations/:id/cancel`. A failed or interrupted command
 requires a new review and ID; recheck local storage first. Removal never evicts
-a live lease or races a writer. Neither action grants source consent, changes
+a live lease or races a writer. It checks the session, expiry, settings and store
+revision before each deletion. Interruption can leave a partially installed pack.
+Neither action grants source consent, changes
 the selected recipe or writes a Git ref.
 
 The [repository information slice](../../src/server/slices/repository-information/module.ts)

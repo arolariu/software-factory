@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync } from 'node:fs';
+import { unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -9,6 +10,11 @@ import { languagePacks } from './catalog.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
 import { packStore } from './packs.js';
 import { registerInformationRoutes } from './routes.js';
+
+vi.mock('node:fs/promises', async original => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, unlink: vi.fn(fs.unlink) };
+});
 
 async function fixture() {
   const { deps, service, owner, state, connectionId } = await evaluationFixture();
@@ -85,6 +91,34 @@ it('removes only reviewed idle assets and accounts for shared rules and affected
   expect((await confirm((await remove()).digest, 'remove')).json().state).toBe('confirmed');
   expect((await status()).json().storageBytes).toBe(0);
   expect((await review('typescript', 'remove')).statusCode).toBe(409);
+});
+
+it.each(['session', 'expiry', 'settings', 'shutdown'] as const)('stops removal between files on %s change', async change => {
+  const { review, confirm, status, service, deps, owner, connectionId } = await fixture();
+  await confirm((await review()).json().digest);
+  const remove = async () => (await review('typescript', 'remove')).json();
+  const plan = await remove();
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  vi.mocked(unlink).mockImplementationOnce(async path => {
+    await fs.unlink(path);
+    if (change === 'session') deps.sessionOwner = () => null;
+    if (change === 'expiry') clock.mockReturnValue(plan.expiresAt);
+    if (change === 'settings') {
+      const { binding } = service.configuration(owner, connectionId);
+      service.saveConfiguration(owner, connectionId, { version: 1, requestId: 'edit', expectedRevision: 0,
+        defaultsRevision: 0, binding, override: { formats: ['markdown'] } });
+    }
+    if (change === 'shutdown') service.stop();
+  });
+  const result = await confirm(plan.digest, 'remove');
+  if (change === 'shutdown') expect(result.json()).toEqual({ reason: 'CANCELLED' });
+  else expect(result.statusCode).toBe(change === 'session' ? 403 : 409);
+  deps.sessionOwner = () => owner;
+  expect((await status()).json().packs).toContainEqual(expect.objectContaining({ id: 'typescript', state: 'partial' }));
+  expect((await confirm(plan.digest, 'remove')).statusCode).toBe(409);
+  expect((await confirm((await remove()).digest, 'retry')).json().state).toBe('confirmed');
+  expect((await status()).json().storageBytes).toBe(0);
 });
 
 it('checks expiry, current settings and owner before each request and rejects stale retries', async () => {
