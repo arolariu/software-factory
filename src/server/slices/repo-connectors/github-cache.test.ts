@@ -291,6 +291,13 @@ it('honors an exact head lease if the remote changes between dispatch and push',
     .rejects.toThrow('PUSH_REFUSED');
   expect(git('branch', '--list', branch)).toBe('');
 });
+it('prepares the exact default branch including trailing non-ASCII whitespace', async () => {
+  const { owner, cache, git, local } = fixture();
+  git('branch', '-m', 'reviewed\u00a0');
+  await cache.prepare(owner, 'id');
+  expect(git('--git-dir', local(), 'rev-parse', '--verify', 'refs/heads/reviewed\u00a0')).toBe(git('rev-parse', 'HEAD'));
+});
+
 it('coalesces preparation, follows the default branch and fetches the optional information ref only', async () => {
   const { git, root, local, cache, owner, checks } = fixture();
   const first = git('rev-parse', 'HEAD');
