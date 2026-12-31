@@ -6,7 +6,7 @@ import { logEvent } from '../../core/telemetry/logger.js';
 import { snapshotCache } from './cache.js';
 import { bindingDigest } from './discovery.js';
 import { contextChange, failure, knownHead, observationState, observe, requireBinding, scopeOf, selectionFor, withEncoder } from './operations.js';
-import { checkedExclusions, checkedRetrievalPolicy, defaultRetrievalPolicy, retrievalChannels, retrieve } from './retrieval.js';
+import { checkedExclusions, checkedRetrievalPolicy, defaultRetrievalPolicy, maxReaders, retrievalChannels, retrieve } from './retrieval.js';
 import { EvidenceFailure, readSelection, selected } from './selection.js';
 import type { informationStore } from './store.js';
 import {
@@ -157,6 +157,7 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
   const stop = () => clear();
   const observer = observationState(store, { watch, clear, stop });
   async function current(owner: Requester, id: string, signal: AbortSignal, warmOnly = false) {
+    if (active.size >= maxReaders) throw new Error('CACHE_UNAVAILABLE');
     // Capture identities, not just digests: an old observation must not
     // retire a new incarnation of the same binding after restoration.
     const previous = knownKeys(owner, id);

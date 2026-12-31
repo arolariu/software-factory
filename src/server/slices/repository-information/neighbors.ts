@@ -59,7 +59,7 @@ function origins(seeds: readonly EvidenceCandidate[]) {
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
-export function neighbors(corpus: Corpus, seeds: readonly EvidenceCandidate[], blocked: ReadonlySet<string>,
+export function neighbors(corpus: Corpus, seeds: readonly EvidenceCandidate[], blocked: Pick<ReadonlySet<number>, 'has'>,
   signal: AbortSignal, policy: RetrievalPolicy): readonly EvidenceCandidate[] {
   signal.throwIfAborted();
   const selected = new Set<string>();

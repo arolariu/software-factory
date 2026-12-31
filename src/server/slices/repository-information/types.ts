@@ -205,7 +205,7 @@ export interface Corpus {
     readonly file: Readonly<SourceFile>;
     readonly record: Readonly<EvidenceRecord>;
     readonly duplicateKey: string;
-    readonly exclusionKey: string;
+    readonly exclusionKey: number;
   }[];
   readonly bytes: number;
   lookup(id: string): Corpus['entries'][number] | undefined;

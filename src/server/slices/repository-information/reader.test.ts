@@ -963,6 +963,18 @@ it('charges shared file metadata once and accounts for retained record text and 
   expect(charge(file.path, 'a' + text) - base).toBeGreaterThanOrEqual(480);
 });
 
+it('bounds concurrent warm exclusion work and releases the slot on disposal', async () => {
+  const { index, reader, current, owner, id, state } = await fixture();
+  await index();
+  const excluded = [validateSnapshot(state.tree).files.find(file => file.file.path === 'guide.md')!.records[0]!.sourceId];
+  const search = () => reader.candidates(owner, id, { text: '温', excluded }, signal);
+  using leases = new DisposableStack();
+  for (let i = 0; i < 16; i++) leases.use(await current());
+  expect(await search()).toMatchObject({ snapshot: null, reason: 'CACHE_UNAVAILABLE' });
+  leases.dispose();
+  expect((await search()).candidates.map(item => item.path)).toEqual(['calcul.js']);
+});
+
 it('keeps idle evidence grants when a fifth cold snapshot cannot be verified', async () => {
   const { reader, index, connect, adopt, owner, id, access } = await fixture();
   await index();
