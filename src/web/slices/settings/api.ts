@@ -8,6 +8,7 @@ import {
 import type {
   FlowStatus,
   InstanceSettings,
+  RepositoryFlowResult,
   SetupStatus,
   UpdateInstanceSettings,
 } from '../../../shared/slices/settings/schemas.js';
@@ -164,7 +165,7 @@ const completeDeviceAuthorizationFlow = (
   signal: AbortSignal,
   traceContext?: Context,
 ) =>
-  mutateSettingsJson<void>(
+  mutateSettingsJson<RepositoryFlowResult | undefined>(
     `/api/authorization/flows/${flowId}/complete`,
     'POST',
     signal,
@@ -295,7 +296,7 @@ export function startDeviceFlowAction(intent: AuthorizationIntent, signal: Abort
 export const checkDeviceFlowAction = (
   flowId: string,
   signal: AbortSignal,
-  onReady: (ctx: Context) => Promise<void>,
+  onReady: (connectionId?: string) => Promise<void>,
   onState?: (state: FlowStatus['state']) => void,
 ) =>
   trackAction(
@@ -305,8 +306,8 @@ export const checkDeviceFlowAction = (
       const { state } = await fetchDeviceFlowStatus(flowId, signal, ctx);
       onState?.(state);
       if (state === 'ready') {
-        await completeDeviceAuthorizationFlow(flowId, signal, ctx);
-        await onReady(ctx);
+        const completed = await completeDeviceAuthorizationFlow(flowId, signal, ctx);
+        await onReady(completed?.connectionId);
       }
       return state;
     },

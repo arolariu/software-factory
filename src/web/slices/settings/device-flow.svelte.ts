@@ -8,7 +8,7 @@ import type { DeviceApprovalFlow } from './types.js';
 export function createDeviceFlow(
   signal: AbortSignal,
   perform: (work: () => Promise<void>) => Promise<void>,
-  complete: () => Promise<void>,
+  complete: (connectionId?: string) => Promise<void>,
   cancelled?: (ctx: Context) => Promise<void>,
 ) {
   let flow = $state<DeviceApprovalFlow>();
@@ -26,10 +26,10 @@ export function createDeviceFlow(
       if (!signal.aborted) resume(next);
     }),
     check: (current: DeviceApprovalFlow) => perform(async () => {
-      await checkDeviceFlowAction(current.flowId, signal, async () => {
+      await checkDeviceFlowAction(current.flowId, signal, async (connectionId) => {
         if (signal.aborted) return;
         resume(undefined);
-        await complete();
+        await complete(connectionId);
       }, (next) => { state = next; });
     }),
     cancel: (current: DeviceApprovalFlow) => perform(() =>

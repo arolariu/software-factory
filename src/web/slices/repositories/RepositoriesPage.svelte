@@ -117,16 +117,18 @@
     else connectButton?.focus();
   }
 
-  async function complete() {
-    const previous = connections;
+  async function complete(connectionId?: string) {
     const connectingNew = connecting;
     repo = '';
     postConnectPoll = true;
     attempts = 0;
     await refresh();
-    if (lifetime.signal.aborted) return;
-    const added = connections?.find(item => !previous?.some(old => old.id === item.id));
-    if (connectingNew) choose(added?.id ?? null, 'connection');
+    if (lifetime.signal.aborted || !connectingNew) return;
+    if (connectionId) choose(connectionId, 'connection');
+    else {
+      choose(requested, 'connect');
+      message = 'Could not identify the connected repository. Close the form and choose the repository to check access.';
+    }
   }
 
   async function finishApproval(cancel: boolean) {

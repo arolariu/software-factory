@@ -66,6 +66,10 @@ export const FlowStatus = strictObject({
 /** Static wire DTO for `GET /api/authorization/flows/:id`. */
 export type FlowStatus = Static<typeof FlowStatus>;
 
+/** Confirmed repository binding returned by a completed repository device flow. */
+export const RepositoryFlowResult = strictObject({ connectionId: id });
+export type RepositoryFlowResult = Static<typeof RepositoryFlowResult>;
+
 const version = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const teamRunsMode = Type.Enum(TEAM_RUNS_MODES);
 const factoryManagedMaxConcurrent = Type.Integer({

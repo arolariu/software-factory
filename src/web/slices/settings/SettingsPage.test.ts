@@ -1851,7 +1851,7 @@ it('polls post-connect null artifact branch rows until settled and skips polling
     if (path === '/api/authorization/flows/flow-connect') return json({ state: 'ready' });
     if (path === '/api/authorization/flows/flow-connect/complete' && init?.method === 'POST') {
       stage = 1;
-      return noContent();
+      return json({ connectionId: 'c-new' });
     }
     return base(url, init);
   });

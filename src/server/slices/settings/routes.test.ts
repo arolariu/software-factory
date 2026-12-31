@@ -350,10 +350,11 @@ describe('registerSettingsRoutes', () => {
       url: `/api/authorization/flows/${repoFlowId}/complete`,
       headers: ownerHeaders,
     });
-    expect(completeRepo.statusCode).toBe(204);
     expect(syncConnection).toHaveBeenCalledOnce();
     expect(initializeArtifactBranch).toHaveBeenCalledOnce();
     const connectionId = syncConnection.mock.calls[0]![1] as string;
+    expect(completeRepo.statusCode).toBe(200);
+    expect(completeRepo.json()).toEqual({ connectionId });
 
     // Start & cancel a reconnect flow
     wire.mockResolvedValueOnce(

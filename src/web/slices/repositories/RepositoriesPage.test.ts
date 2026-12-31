@@ -101,6 +101,35 @@ it('guards a draft URL, preserves it on cancelled approval and restores focus', 
   await expect.element(connect).toHaveFocus();
 });
 
+it.each([true, false])('never guesses the repository when a URL reuses a non-first ID (confirmed: %s)', async confirmed => {
+  const existing = { ...hosted, id: 'existing', name: 'Charts', repoId: 'charts', repositoryUrl: 'https://github.com/atlas/charts' };
+  let completed = false;
+  show('/repositories#connect', (url, init) => {
+    if (url === '/api/connections' || url === '/api/access-checks') {
+      return Response.json({ items: completed ? [hosted, { ...existing, generation: 2 }, local] : [hosted, existing] });
+    }
+    if (url === '/api/authorization/flows' && init?.method === 'POST') {
+      return Response.json({ flowId: 'approval', browserInstructions: { userCode: 'TEST-CODE' } });
+    }
+    if (url === '/api/authorization/flows/approval') return Response.json({ state: 'ready' });
+    if (url === '/api/authorization/flows/approval/complete') {
+      completed = true;
+      return confirmed ? Response.json({ connectionId: 'existing' }) : new Response(null, { status: 204 });
+    }
+    return undefined;
+  });
+  await page.getByLabelText('GitHub repository URL').fill(existing.repositoryUrl);
+  await page.getByRole('button', { name: 'Connect GitHub' }).click();
+  await page.getByRole('button', { name: 'Check approval' }).click();
+  if (confirmed) {
+    await expect.element(picker).toHaveValue('existing');
+    expect(location.search).toBe('?connection=existing');
+  } else {
+    await expect.element(page.getByText(/could not identify the connected repository/i)).toBeVisible();
+    expect(picker.query()).toBeNull();
+  }
+});
+
 it('cancels stale information reads when choosing another connection', async () => {
   const pending = Promise.withResolvers<Response>();
   let first: AbortSignal | undefined;
