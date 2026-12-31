@@ -3,11 +3,14 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { cpuFixture, syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
 import { neighbors } from './neighbors.js';
-import { bulkCosine, exclusions, prepareCorpus, retrieve } from './retrieval.js';
+import { bulkCosine, defaultRetrievalPolicy, exclusions, prepareCorpus, retrieve } from './retrieval.js';
 import { validateSnapshot } from './snapshot.js';
-import type { EmbeddingLease, EvidenceCandidate, EvidenceQuery } from './types.js';
+import type { EmbeddingLease, EvidenceCandidate, EvidenceQuery, RetrievalPolicy } from './types.js';
 
 const signal = new AbortController().signal;
+const lexicalOnly = {
+  exact: false, lexical: true, semantic: false, graph: false, perChannel: 64, graphSeeds: 8, graphFanOut: 8,
+} as const;
 
 async function fixture(files: Map<string, string>, encoder = syntheticEncoder()) {
   const base = await evaluationFixture(files, syntheticEmbedding(encoder));
@@ -24,6 +27,75 @@ function channel(candidates: readonly EvidenceCandidate[], name: EvidenceCandida
   return candidates.flatMap(candidate => candidate.observations.filter(item => item.channel === name)
     .map(item => ({ ...item, candidate }))).sort((a, b) => a.rank - b.rank);
 }
+
+it('runs selected channels only', async () => {
+  const { service, owner, connectionId: id, deps, encoder, reads, state } = await fixture(new Map([
+    ['a.md', '# Relay\n[see](link.md#end)'], ['link.md', '# End'], ['relay.js', 'function Relay() {}'],
+  ]));
+  const run = (policy: RetrievalPolicy) => service.candidates(owner, id, { text: 'Relay' }, signal, policy);
+  const before = reads.mock.calls.length;
+  const infer = vi.spyOn(encoder, 'query');
+  const open = vi.spyOn(deps.embedding, 'open');
+  const release = vi.spyOn(encoder, 'release');
+  const policy = { ...lexicalOnly, perChannel: 1, semantic: false };
+  const pending = run(policy);
+  policy.semantic = true;
+  policy.perChannel = 64;
+  const lexical = await pending;
+  expect(lexical.reason).toBeNull();
+  expect(lexical.candidates).toMatchObject([{ observations: [{ channel: 'lexical', rank: 1 }] }]);
+  expect((await run({ ...lexicalOnly, exact: true, lexical: false })).candidates)
+    .toMatchObject([{ path: 'relay.js', observations: [{ channel: 'exact', score: 3 }] }]);
+  expect(open).not.toHaveBeenCalled();
+  expect(infer).not.toHaveBeenCalled();
+  await expect(run({ ...lexicalOnly, lexical: false, graph: true })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  infer.mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  expect(await run(policy)).toEqual({ candidates: [], reason: 'MODEL_UNAVAILABLE', snapshot: null });
+  expect(release).toHaveBeenCalledOnce();
+  expect(channel((await run(policy)).candidates, 'semantic')).toHaveLength(3);
+  expect(release).toHaveBeenCalledTimes(2);
+  expect(reads.mock.calls.length).toBe(before);
+  expect(state.writes).toBe(1);
+});
+
+it('rejects malformed policies before accessing the repository', async () => {
+  const { service, owner, connectionId: id, deps } = await fixture(new Map([['a.md', 'relay']]));
+  const access = vi.spyOn(deps, 'access');
+  for (const invalid of [
+    null, [], {}, { ...lexicalOnly, lexical: false }, { ...lexicalOnly, unknown: true },
+    ...['exact', 'lexical', 'semantic', 'graph'].map(key => ({ ...lexicalOnly, [key]: 1 })),
+    ...['perChannel', 'graphSeeds', 'graphFanOut'].flatMap(key =>
+      [0, 1.5, NaN, Infinity, '1', key === 'perChannel' ? 65 : 9].map(value => ({ ...lexicalOnly, [key]: value }))),
+  ]) {
+    await expect(service.candidates(owner, id, { text: 'relay' }, signal, invalid as RetrievalPolicy))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  expect(access).not.toHaveBeenCalled();
+});
+
+it('caps independent observations including graph origins, seeds and fan-out before issuing grants', async () => {
+  const links = '[a](target.md#a) [b](target.md#b) [c](target.md#c) [d](target.md#d)';
+  const { service, owner, connectionId: id } = await fixture(new Map([
+    ['guide.md', [1, 2, 3, 4].map(n => `# Relay ${n}\n${links}`).join('\n')],
+    ['target.md', '# A\n# B\n# C\n# D'],
+    ['code.js', 'class Unit { Relay() {} }\nfunction Relay() {}\nfunction relay() {}'],
+  ]));
+  const run = (policy: RetrievalPolicy) => service.candidates(owner, id, { text: 'Relay' }, signal, policy);
+  const hybrid = await run({ ...lexicalOnly, exact: true, semantic: true, graph: true, perChannel: 2 });
+  for (const name of ['exact', 'lexical', 'semantic', 'graph'] as const) {
+    expect(channel(hybrid.candidates, name).map(hit => hit.rank)).toEqual([1, 2]);
+  }
+  expect(channel(hybrid.candidates, 'exact').map(hit => hit.candidate.nameMatch)).toEqual(['literal', 'folded']);
+  const bounded = await run({ ...lexicalOnly, graph: true, graphSeeds: 2, graphFanOut: 3 });
+  const graph = channel(bounded.candidates, 'graph');
+  expect(graph.map(hit => hit.rank)).toEqual([1, 2, 3, 4, 5, 6]);
+  expect(new Set(graph.map(hit => hit.originId)).size).toBe(2);
+  expect(graph.slice(0, 3).map(hit => hit.candidate.id)).toEqual(graph.slice(3).map(hit => hit.candidate.id));
+  const narrow = await run({ ...lexicalOnly, graph: true, graphSeeds: 1, graphFanOut: 1 });
+  expect(channel(narrow.candidates, 'graph')).toHaveLength(1);
+  await expect(service.resolve(owner, id, { snapshot: narrow.snapshot!, id: graph[1]!.candidate.id }, signal))
+    .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+});
 
 it('finds a literal beyond the BM25 cap and a translation without shared words', async () => {
   const files = new Map([
@@ -277,12 +349,12 @@ it('checks canonical seed eligibility, graph-only provenance and cancellation be
   const seed = candidates.find(item => item.path === 'a.md')!;
   const blocked = await exclusions(corpus, [seed.id], signal);
   const forged = { ...seed, duplicateKey: 'unknown' };
-  expect(neighbors(corpus, [forged], blocked, signal)).toHaveLength(0);
-  expect(neighbors(corpus, [{ ...seed, id: '0'.repeat(64) }], blocked, signal)).toHaveLength(0);
-  const next = neighbors(corpus, [seed], new Set(), signal);
+  expect(neighbors(corpus, [forged], blocked, signal, defaultRetrievalPolicy)).toHaveLength(0);
+  expect(neighbors(corpus, [{ ...seed, id: '0'.repeat(64) }], blocked, signal, defaultRetrievalPolicy)).toHaveLength(0);
+  const next = neighbors(corpus, [seed], new Set(), signal, defaultRetrievalPolicy);
   expect(next).toMatchObject([{ path: 'b.md', observations: [{ channel: 'graph', originId: seed.id }] }]);
-  expect(neighbors(corpus, next, new Set(), signal)).toHaveLength(0);
-  expect(() => neighbors(corpus, [seed], blocked, AbortSignal.abort())).toThrow();
+  expect(neighbors(corpus, next, new Set(), signal, defaultRetrievalPolicy)).toHaveLength(0);
+  expect(() => neighbors(corpus, [seed], blocked, AbortSignal.abort(), defaultRetrievalPolicy)).toThrow();
 });
 
 it('bounds exclusions before reading or copying oversized input and accepts 256 canonical IDs', async () => {
@@ -319,15 +391,15 @@ it('interrupts scoring from a timer while concurrent scans keep independent orde
   const vector = Float32Array.of(0, 1);
   let scored = 0;
   const interrupted = async () => {
-    await retrieve(corpus, query, vector, () => {
+    await retrieve(corpus, query, controller.signal, { model: { vector, similarity: () => {
       if (++scored === 1) setImmediate(() => controller.abort());
       return 1;
-    }, controller.signal);
+    } } });
   };
   const [, first, second] = await Promise.all([
     expect(interrupted()).rejects.toMatchObject({ name: 'AbortError' }),
-    retrieve(corpus, query, vector, () => -1, signal),
-    retrieve(corpus, { ...query, excluded: [ids[0]!] }, vector, () => -1, signal),
+    retrieve(corpus, query, signal, { model: { vector, similarity: () => -1 } }),
+    retrieve(corpus, { ...query, excluded: [ids[0]!] }, signal, { model: { vector, similarity: () => -1 } }),
   ]);
   expect(scored).toBeLessThan(ids.length);
   for (const name of ['exact', 'lexical', 'semantic'] as const) {
@@ -352,7 +424,7 @@ it('preserves unrounded CPU cosine scores and ID ties without replacing custom s
   const corpus = prepareCorpus(files, 3);
   onTestFinished(corpus.close);
   const dense = async (similarity: EmbeddingLease['similarity']) =>
-    channel(await retrieve(corpus, { text: 'delta' }, vector, similarity, signal), 'semantic');
+    channel(await retrieve(corpus, { text: 'delta' }, signal, { model: { vector, similarity } }), 'semantic');
   const similarity = bulkCosine(cos_sim);
   expect(similarity(vector, passage)).toBe(cos_sim(vector, passage));
   const scores = await dense(similarity);
@@ -453,7 +525,8 @@ it('charges the FTS pages even when only frequency values grow and releases the 
     expect(large.bytes).toBeGreaterThan(small.bytes);
     const query = { text: 'guide' };
     const vector = await encoder.query(query.text, signal);
-    expect(channel(await retrieve(small, query, vector, encoder.similarity, signal), 'lexical')).toHaveLength(64);
+    const hits = await retrieve(small, query, signal, { model: { vector, similarity: encoder.similarity } });
+    expect(channel(hits, 'lexical')).toHaveLength(64);
   } finally {
     small.close();
     large.close();

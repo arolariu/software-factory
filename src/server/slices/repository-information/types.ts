@@ -126,6 +126,16 @@ export interface EvidenceQuery {
   limit?: number;
 }
 
+export interface RetrievalPolicy {
+  readonly exact: boolean;
+  readonly lexical: boolean;
+  readonly semantic: boolean;
+  readonly graph: boolean;
+  readonly perChannel: number;
+  readonly graphSeeds: number;
+  readonly graphFanOut: number;
+}
+
 type NameMatch = 'literal' | 'folded' | 'suffix' | null;
 
 export interface EvidenceCandidate extends Pick<EvidenceRecord, 'id' | 'sourceId' | 'start' | 'end' | 'kind' | 'title'> {

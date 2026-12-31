@@ -222,6 +222,19 @@ it('finds the same pinned answer spans through independent channels on both prov
       expect(result.reason).toBeNull();
       const target = result.candidates.find(item => item.path === path && item.start === start && item.end === end);
       expect(target?.observations.map(item => item.channel).sort()).toEqual(expected);
+      const policy = { exact: text === 'Archiveur', lexical: text === 'marée' || text === 'accordage',
+        semantic: text === 'tidal level' || text === 'kiln settings', graph: !!guide, perChannel: 1, graphSeeds: 1, graphFanOut: 1 };
+      const ablation = await module.candidates(owner, id, { text }, signal, policy);
+      const match = ablation.candidates.find(hit => hit.id === target!.id);
+      const kept = policy.graph ? 'graph' : policy.exact ? 'exact' : policy.lexical ? 'lexical' : 'semantic';
+      expect(match?.observations).toEqual(target!.observations.filter(item => item.channel === kept));
+      expect(ablation.candidates.flatMap(hit => hit.observations)).toHaveLength(guide ? 2 : 1);
+      if (guide) {
+        const direct = await module.candidates(owner, id, { text }, signal, { ...policy, graph: false });
+        expect(direct.candidates.map(hit => hit.path)).toEqual([guide]);
+      }
+      expect(costs()).toMatchObject({ reads: [...before.reads, ...observed.map(() => 1)],
+        pushes: before.pushes, mutations: before.mutations, updates: before.updates });
       const selection = { snapshot: result.snapshot!, id: target!.id };
       if (guide) {
         const origin = result.candidates.find(item => item.path === guide)!;

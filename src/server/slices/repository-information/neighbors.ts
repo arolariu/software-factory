@@ -1,9 +1,7 @@
 import type { IndexedFile } from './shards.js';
-import type { Corpus, EvidenceCandidate } from './types.js';
+import type { Corpus, EvidenceCandidate, RetrievalPolicy } from './types.js';
 
 type Entry = Corpus['entries'][number];
-const maxSeeds = 8;
-const maxTargets = 8;
 
 export function linkIndex(files: readonly IndexedFile[], entries: readonly Entry[]) {
   const records = new Map(entries.map(entry => [entry.record.id, entry]));
@@ -60,7 +58,7 @@ function origins(seeds: readonly EvidenceCandidate[]) {
 }
 
 export function neighbors(corpus: Corpus, seeds: readonly EvidenceCandidate[], blocked: ReadonlySet<string>,
-  signal: AbortSignal): readonly EvidenceCandidate[] {
+  signal: AbortSignal, policy: RetrievalPolicy): readonly EvidenceCandidate[] {
   signal.throwIfAborted();
   const selected = new Set<string>();
   const results: EvidenceCandidate[] = [];
@@ -75,9 +73,10 @@ export function neighbors(corpus: Corpus, seeds: readonly EvidenceCandidate[], b
       signal.throwIfAborted();
       if (blocked.has(target.exclusionKey)) continue;
       results.push(candidate(corpus, target, [{ channel: 'graph', rank: results.length + 1, score: 1, originId: id }]));
-      if (++count === maxTargets) break;
+      if (results.length === policy.perChannel) return results;
+      if (++count === policy.graphFanOut) break;
     }
-    if (selected.size === maxSeeds) break;
+    if (selected.size === policy.graphSeeds) break;
   }
   return results;
 }

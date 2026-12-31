@@ -476,14 +476,27 @@ runs at a time with up to eight waiting readers. Warm discovery still verifies
 access and both tips but reads no source blobs.
 
 The [retriever](../../src/server/slices/repository-information/retrieval.ts)
-keeps independent observations for exact declaration names, lexical BM25,
-multilingual vector similarity and verified links, up to 64 per channel.
-Only eligible direct hits seed a single hop: eight distinct seeds, up to
-eight linked records each. A link is navigation, not proof of a claim.
+keeps independent ranks and scores for exact declaration names, lexical
+FTS5/BM25 matches, multilingual vector similarity and verified links. The
+server can pass a `RetrievalPolicy` to `candidates`. It is copied and
+validated before the first read. The default enables all four channels.
+At least one direct channel must be enabled. The per-channel limit is 1–64
+observations (default 64, at most 256 total), not a final result count.
+Only eligible direct hits seed one hop, with 1–8 distinct seeds and 1–8
+targets per seed (both default 8). Only an explicit link between verified
+records qualifies; a file link never identifies a declaration.
+
+Changing the policy reuses the same verified corpus. Disabling semantic
+search skips query inference and opens no model on a warm read. A cold
+adopted version 5 snapshot still requires an exact local rebuild, including
+its vectors. Indexing, verification and search share one bounded encoder
+runtime. A failed channel fails the query rather than returning partial
+observations.
+
 Query exclusions remove evidence IDs, entire source IDs and equivalent
 copies before channel limits and traversal. Approved corpus statistics stay
-fixed. Markdown passages with identical
-byte width, first-occurrence terms and frequencies are blocked together,
+fixed. Markdown passages with identical byte width, first-occurrence terms
+and frequencies are blocked together,
 even when a path-derived title or batch-dependent vector differs. This can
 exclude distinct text with indistinguishable lexical projections.
 

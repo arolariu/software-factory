@@ -406,6 +406,73 @@ it('rebuilds an adopted selection with the injected encoder only on cold verific
   expect(state.writes).toBe(1);
 });
 
+it('still reproduces adopted v5 bytes for a cold lexical search and never opens an encoder for a warm one', async () => {
+  const { deps, service, owner, id, index, state, access } = await fixture();
+  onTestFinished(service.stop);
+  const encoder = syntheticEncoder(16);
+  const selected = syntheticEmbedding(encoder);
+  const fallback = syntheticEmbedding();
+  const wrong = vi.spyOn(fallback, 'open');
+  deps.embedding = { ...fallback, forConnection: connection => connection === id ? selected : fallback };
+  await index();
+  state.head = 'c'.repeat(40);
+  const page = await service.discover(owner, id, signal);
+  expect((await service.start(owner, id, { ...await reviewAll(service, owner, id), requestId: 'adopted',
+    action: 'adopt', expectedSource: page.source, expectedHead: page.head, generation: state.generation })).state).toBe('current');
+  const policy = { exact: false, lexical: true, semantic: false, graph: false, perChannel: 1, graphSeeds: 1, graphFanOut: 1 };
+  const search = () => service.candidates(owner, id, { text: 'mer' }, signal, policy);
+  const open = vi.spyOn(selected, 'open');
+  const query = vi.spyOn(encoder, 'query');
+  const release = vi.spyOn(encoder, 'release');
+  open.mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  expect(await search()).toEqual({ reason: 'MODEL_UNAVAILABLE', candidates: [], snapshot: null });
+  const cold = await search();
+  expect(cold.candidates).toMatchObject([{ observations: [{ channel: 'lexical' }] }]);
+  const read = vi.spyOn(access.reader, 'read');
+  open.mockRejectedValue(new Error('MODEL_UNAVAILABLE'));
+  expect((await search()).candidates).toEqual(cold.candidates);
+  expect(read).not.toHaveBeenCalled();
+  expect(query).not.toHaveBeenCalled();
+  expect(wrong).not.toHaveBeenCalled();
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(release).toHaveBeenCalledOnce();
+  expect(state.writes).toBe(1);
+});
+
+it('refuses out-of-budget observations from a selected adapter instead of issuing an oversized grant', async () => {
+  const { deps, store, owner, id, index } = await fixture(new Map([
+    ['guide.md', '# Relay\n[x](target.md#x) [y](target.md#y)\n# Relay two\n[x](target.md#x) [y](target.md#y)'],
+    ['target.md', '# X\n# Y'],
+  ]));
+  await index();
+  const policy = { ...retrieval.defaultRetrievalPolicy, exact: false, semantic: false, perChannel: 1 };
+  const { lexical, graph } = retrieval.retrievalChannels;
+  const reader = evidenceReader(deps, store, {
+    ...retrieval.retrievalChannels,
+    async exact() { throw new Error('Exact disabled'); },
+    async semantic() { throw new Error('Semantic disabled'); },
+    lexical: input => lexical({ ...input, limit: 2 }),
+    graph: (corpus, seeds, blocked, signal) => graph(corpus, seeds, blocked, signal, retrieval.defaultRetrievalPolicy),
+  });
+  onTestFinished(reader.stop);
+  const over = { reason: 'LIMIT_EXCEEDED', candidates: [], snapshot: null };
+  expect(await reader.candidates(owner, id, { text: 'Relay' }, signal, policy)).toEqual(over);
+  expect(await reader.candidates(owner, id, { text: 'two' }, signal, policy)).toEqual(over);
+  expect.soft(await reader.candidates(owner, id, { text: 'two' }, signal,
+    { ...policy, perChannel: 4, graphFanOut: 1 })).toEqual(over);
+  expect.soft(await reader.candidates(owner, id, { text: 'Relay' }, signal,
+    { ...policy, perChannel: 4, graphSeeds: 1 })).toEqual(over);
+  const direct = await reader.candidates(owner, id, { text: 'two' }, signal, { ...policy, graph: false });
+  expect(direct.candidates).toMatchObject([{ title: 'Relay two', observations: [{ channel: 'lexical' }] }]);
+  const unproven = evidenceReader(deps, store, {
+    ...retrieval.retrievalChannels,
+    graph: (...args) => graph(...args).map(hit => ({ ...hit, observations: [] })),
+  });
+  onTestFinished(unproven.stop);
+  expect(await unproven.candidates(owner, id, { text: 'two' }, signal, policy))
+    .toEqual({ reason: 'UNVERIFIED', candidates: [], snapshot: null });
+});
+
 it('reuses the checked graph and statistics when only the selection changes', async () => {
   const { index, reader, owner, id, access, state } = await fixture(new Map([
     ['map.md', '# Plan\n[voie](route.js#voir)'], ['route.js', 'export function voir() {}'],

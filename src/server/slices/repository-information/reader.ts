@@ -6,12 +6,12 @@ import { logEvent } from '../../core/telemetry/logger.js';
 import { snapshotCache } from './cache.js';
 import { bindingDigest } from './discovery.js';
 import { contextChange, failure, knownHead, observationState, observe, requireBinding, scopeOf, selectionFor, withEncoder } from './operations.js';
-import { checkedExclusions, retrieve } from './retrieval.js';
+import { checkedExclusions, checkedRetrievalPolicy, defaultRetrievalPolicy, retrievalChannels, retrieve } from './retrieval.js';
 import { EvidenceFailure, readSelection, selected } from './selection.js';
 import type { informationStore } from './store.js';
 import {
   SourceFailure, type CandidateResult, type Corpus, type EvidenceQuery, type EvidenceSelection, type InformationDeps,
-  type ResolvedEvidence, type SnapshotKey,
+  type ResolvedEvidence, type RetrievalPolicy, type SnapshotKey,
 } from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>>;
@@ -56,8 +56,10 @@ function checkedQuery(query: EvidenceQuery): EvidenceQuery {
   return { text: query.text, limit, expanded: query.expanded?.slice() ?? [], excluded };
 }
 
-async function discover(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus, query: EvidenceQuery, signal: AbortSignal) {
+async function discover(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus, query: EvidenceQuery, signal: AbortSignal,
+  policy: RetrievalPolicy, channels: typeof retrievalChannels) {
   if (!corpus.entries.length || !query.text.trim()) return [];
+  if (!policy.semantic) return retrieve(corpus, query, signal, { policy, channels });
   return withEncoder(ctx, signal, ctx.check, async encoder => {
     if (!encoder.query || !encoder.similarity) throw new Error('MODEL_UNAVAILABLE');
     if (encoder.budget.countTokens(query.text) > encoder.budget.maxTokens) throw new Error('LIMIT_EXCEEDED');
@@ -65,7 +67,7 @@ async function discover(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus
     ctx.check();
     if (!isFloat32Array(vector) || vector.length !== ctx.embedding.descriptor.dimensions ||
         !vector.every(Number.isFinite) || Math.abs(Math.hypot(...vector) - 1) > 1e-5) throw new Error('MODEL_UNAVAILABLE');
-    return retrieve(corpus, query, vector, encoder.similarity, signal);
+    return retrieve(corpus, query, signal, { policy, channels, model: { vector, similarity: encoder.similarity } });
   });
 }
 
@@ -105,7 +107,7 @@ async function checked(deps: InformationDeps, store: Store, read: () => Promise<
   return ctx;
 }
 
-export function evidenceReader(deps: InformationDeps, store: Store) {
+export function evidenceReader(deps: InformationDeps, store: Store, channels = retrievalChannels) {
   const cache = snapshotCache();
   const active = new Set<ActiveRead>();
   function invalidate(id: string | undefined, cacheKey: SnapshotKey | undefined, reason: unknown) {
@@ -215,12 +217,14 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       return failed(error);
     }
   }
-  async function candidates(owner: Requester, id: string, input: EvidenceQuery, signal: AbortSignal): Promise<CandidateResult> {
+  async function candidates(owner: Requester, id: string, input: EvidenceQuery, signal: AbortSignal,
+    selection = defaultRetrievalPolicy): Promise<CandidateResult> {
     const query = checkedQuery(input);
+    const policy = checkedRetrievalPolicy(selection);
     let count = 0;
     try {
       using lease = await current(owner, id, signal);
-      const matches = await discover(lease.ctx, lease.corpus, query, lease.signal).catch(lease.failed);
+      const matches = await discover(lease.ctx, lease.corpus, query, lease.signal, policy, channels).catch(lease.failed);
       await lease.verify();
       lease.check();
       const reason = !lease.corpus.entries.length ? 'EMPTY' : matches.length ? null : 'NO_MATCH';
