@@ -20,7 +20,10 @@ const shard = strictObject({
 
 const provenance = {
   repositoryId: label,
-  source: informationSource,
+  source: strictObject({
+    ref: Type.String({ pattern: '^refs/heads/[^\\s\\x00-\\x1f\\x7f]+$', maxLength: 512 }),
+    commit: informationOid,
+  }),
   lastIndexedAt: at,
   lastIndexedBy: strictObject({ name: label }),
 };
@@ -87,6 +90,7 @@ const packIdentity = Type.Union([
 export const informationManifest = strictObject({
   schemaVersion: Type.Literal(4),
   ...provenance,
+  source: informationSource,
   selectionDigest: digest,
   indexMetadata: strictObject({
     policyVersion: version, chunkerVersion: version, graphVersion: version, lexicalVersion: version,

@@ -1,7 +1,7 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { names, nullable, strictObject } from '../../../shared/core/schemas.js';
-import { formatId, informationManifest, informationOid, parseInformationManifest,
+import { formatId, informationManifest, informationOid, legacyManifest, parseInformationManifest,
   type InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { formatFor, languagePacks, packIdentities } from './catalog.js';
@@ -41,7 +41,15 @@ const fileSchema = strictObject({
   inbound: Type.Integer({ minimum: 0 }),
 });
 export type IndexedFile = Static<typeof fileSchema>;
-export const schemaText = canonicalJson({ manifest: informationManifest, shard: fileSchema });
+// Preserve the exact published schema bytes unless the Git ref requires the wider character set.
+const originalSource = legacyManifest.properties.source;
+const originalSchema = canonicalJson({
+  manifest: strictObject({ ...informationManifest.properties, source: originalSource }), shard: fileSchema,
+});
+const expandedSchema = canonicalJson({ manifest: informationManifest, shard: fileSchema });
+export function schemaText(ref: string) {
+  return Value.Check(originalSource.properties.ref, ref) ? originalSchema : expandedSchema;
+}
 
 export function countsFor(files: readonly FileFacts[], skipped: number, coverage: ResolvedGraph['coverage'], malformed: number) {
   const counts = { files: files.length, sections: 0, symbols: 0, references: 0, skipped, coverage: { ...coverage, malformed } };
@@ -136,10 +144,10 @@ export function checkedGraph(files: (FileFacts & Pick<IndexedFile, 'edges' | 'in
 }
 
 export function validateSnapshot(tree: SnapshotTree, catalog = languagePacks) {
-  if (tree.get('schema.json') !== schemaText) throw new Error('Foreign branch content');
   checkIndexBytes([...tree.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0));
   const raw: unknown = JSON.parse(tree.get('manifest.json') ?? 'null');
   const manifest = parseInformationManifest(raw, packIdentities(catalog));
+  if (tree.get('schema.json') !== schemaText(manifest.source.ref)) throw new Error('Foreign branch content');
   if (tree.get('manifest.json') !== canonicalJson(manifest)) throw new Error('Foreign branch content');
   const { shards, counts, profile, policyVersion } = manifest.indexMetadata;
   const packs = catalog.filter(pack => Object.hasOwn(profile.formats, pack.id));
