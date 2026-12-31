@@ -100,7 +100,8 @@ function pack(input: BuildInput, approved: Entry[], malformed: number, prunedRef
   const skipped = input.inventory.skipped + input.inventory.files.length - approved.length;
   const graph = resolveGraph(approved);
   const files = approved.map((entry, i) => ({ ...entry, ...graph.entries[i]! }));
-  const tree = new Map([['schema.json', input.encoder ? schemaText : structuralSchemaText]]);
+  const schema = input.encoder ? schemaText : structuralSchemaText;
+  const tree = new Map([['schema.json', schema.forRef(input.pin.ref)]]);
   let total = 0;
   const shards = files.map((file, index) => {
     const path = `records/${String(index).padStart(4, '0')}.json`;
