@@ -45,6 +45,20 @@ async function copyProbe() {
   return { run, service, records, spans };
 }
 
+it('distinguishes a narrowed abstention on replay even without any copy leak', async () => {
+  const { run, service } = await copyProbe();
+  const first = await run();
+  const { search } = service;
+  service.search = async (...args) => {
+    const result = await search(...args);
+    return args[2].excluded?.length ? { ...result, hits: [], support: 'none', warning: null,
+      snapshot: null, reason: 'BELOW_THRESHOLD' } : result;
+  };
+  const repeat = await run();
+  expect(repeat.rows[0]!.excluded).toBe(0);
+  expect(repeat.rows).not.toEqual(first.rows);
+});
+
 it.each(['direct', 'missing warning', 'outside discovery'])('rejects a narrowed selection with %s', async fault => {
   const { run, service } = await copyProbe();
   const { search, candidates } = service;
