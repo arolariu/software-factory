@@ -13,7 +13,7 @@
   import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
   import GitHubCache from '../repo-connectors/GitHubCache.svelte';
   import LocalGitConnect from '../repo-connectors/LocalGitConnect.svelte';
-  import RepositoryIndex from '../repository-information/RepositoryIndex.svelte';
+  import InformationSettings from '../repository-information/InformationSettings.svelte';
   import SetupClaimPanel from '../settings/components/SetupClaimPanel.svelte';
   import { ARTIFACT_POLL_INTERVAL_MS, MAX_ARTIFACT_POLL_ATTEMPTS, SETTINGS_ACTION_ERROR_MESSAGE } from '../settings/constants.js';
   import { createDeviceFlow } from '../settings/device-flow.svelte.js';
@@ -38,12 +38,16 @@
   let input = $state<HTMLInputElement>();
   let picker = $state<HTMLSelectElement>();
   let reconnect = $state<HTMLButtonElement>();
+  let defaultsButton = $state<HTMLButtonElement>();
+  let information = $state<ReturnType<typeof InformationSettings>>();
+  let returnTo = 'connection';
   let address = $state.raw(shell.url);
   const requested = $derived(address.searchParams.get('connection'));
   const selected = $derived(requested === null ? connections?.[0] : connections?.find(item => item.id === requested));
   const binding = $derived(connectionBinding(selected));
   const tabs = $derived(repositoryTabs(selected));
   const active = $derived(tabs.find(tab => `#${tab.id}` === address.hash)?.id ?? 'connection');
+  const defaults = $derived(address.hash === '#defaults');
   const connecting = $derived(address.hash === '#connect' || connections?.length === 0);
   let accessAtRead = shell.accessVersion;
   const lifetime = bindRouteRead('factory:repositories', () => {
@@ -56,7 +60,7 @@
   const busy = $derived(acting || lifetime.pending);
   const approval = createDeviceFlow(lifetime.signal, perform, complete);
   const target = $derived(approval.flow?.target);
-  const approving = $derived(target?.purpose === 'repository' && ('reconnect' in target
+  const approving = $derived(!defaults && target?.purpose === 'repository' && ('reconnect' in target
     ? address.hash !== '#connect' && active === 'connection' && (selected?.id ?? requested) === target.reconnect.id
     : connecting));
   const changed = $derived.by(() => {
@@ -103,7 +107,38 @@
   }
 
   $effect(() => { address = shell.url; });
-  onMount(() => shell.guardLeave?.(() => repo.trim() ? 'an unsaved repository URL' : false));
+  onMount(() => shell.guardLeave?.(() => information?.unsaved() ? 'unsaved Information settings' :
+    repo.trim() ? 'an unsaved repository URL' : false));
+
+  async function mayLeave() {
+    const editor = information;
+    const current = address;
+    const accepted = await shell.confirm?.({ title: 'Discard changes?', message: 'You have unsaved Information settings.',
+      confirmLabel: 'Discard changes', cancelLabel: 'Keep editing' });
+    return accepted && editor === information && current === address && !lifetime.signal.aborted;
+  }
+
+  async function changeTab(id: string, tab: string) {
+    if (tab === active && id === selected?.id) return;
+    const switching = selected?.id !== id;
+    if (information?.unsaved()) {
+      if (switching && picker) picker.value = selected!.id;
+      if (!await mayLeave()) {
+        if (switching) picker?.focus();
+        else document.getElementById(`repo-tab-${active}`)?.focus();
+        return;
+      }
+    }
+    choose(id, tab);
+  }
+
+  async function toggleDefaults() {
+    if (information?.unsaved() && !await mayLeave()) return;
+    if (!defaults) returnTo = connecting ? 'connect' : active;
+    choose(requested, defaults ? returnTo : 'defaults');
+    await tick();
+    defaultsButton?.focus();
+  }
 
   function choose(id: string | null, tab: string) {
     const url = new URL(address);
@@ -117,10 +152,11 @@
 
   function switchRepository(id: string) {
     const next = connections?.find(item => item.id === id);
-    choose(id, repositoryTabs(next).some(tab => tab.id === active) ? active : 'connection');
+    void changeTab(id, repositoryTabs(next).some(tab => tab.id === active) ? active : 'connection');
   }
 
   async function toggleConnect(open: boolean) {
+    if (information?.unsaved() && !await mayLeave()) return;
     repo = '';
     choose(requested, open ? 'connect' : 'connection');
     await tick();
@@ -265,7 +301,11 @@
 
 <PageHeader title={pageTitles.repositories}>
   {#snippet actions()}
-    {#if owner && !approving && connections?.length}
+    {#if owner && !approving && connections}
+      <button type="button" bind:this={defaultsButton} disabled={busy} aria-expanded={defaults}
+        onclick={toggleDefaults}>{defaults ? 'Back to repositories' : 'Factory defaults'}</button>
+    {/if}
+    {#if owner && !approving && !defaults && connections?.length}
       <button type="button" bind:this={connectButton} disabled={busy} aria-expanded={connecting}
         onclick={() => toggleConnect(!connecting)}>{connecting ? 'Close' : 'Connect repository'}</button>
     {/if}
@@ -285,7 +325,13 @@
 {/if}
 {#if owner && !approving && (connections || connecting)}
   <section class="sheet repositories" aria-label="Repository management">
-    {#if connecting}
+    {#if defaults && connections}
+      <div class="content">
+        {#key shell.drafts}
+          <InformationSettings bind:this={information} {connections} confirm={shell.confirm} {busy} />
+        {/key}
+      </div>
+    {:else if connecting}
       <div class="content">
         <h2>Connect repository</h2>
         {#if connections?.length === 0}<p class="muted">No repositories connected yet.</p>{/if}
@@ -322,11 +368,11 @@
       </div>
       {#if selected}
         {@const connection = selected}
-        <div class="proof-tabs" role="tablist" aria-label="Repository sections" use:tabKeys={i => choose(connection.id, tabs[i]!.id)}>
+        <div class="proof-tabs" role="tablist" aria-label="Repository sections" use:tabKeys={i => void changeTab(connection.id, tabs[i]!.id)}>
           {#each tabs as tab (tab.id)}
             <button type="button" role="tab" id={`repo-tab-${tab.id}`} aria-selected={active === tab.id}
               aria-controls={`repo-panel-${tab.id}`} tabindex={active === tab.id ? 0 : -1}
-              onclick={() => choose(connection.id, tab.id)}>{tab.label}</button>
+              onclick={() => changeTab(connection.id, tab.id)}>{tab.label}</button>
           {/each}
         </div>
         {#key binding}
@@ -369,7 +415,9 @@
                 {:else if active === 'local-copy' && connection.generation}
                   <GitHubCache id={connection.id} generation={connection.generation} {busy} />
                 {:else if active === 'information'}
-                  <RepositoryIndex {connection} confirm={shell.confirm} {busy} />
+                  {#key shell.drafts}
+                    <InformationSettings bind:this={information} {connection} connections={connections!} confirm={shell.confirm} {busy} />
+                  {/key}
                 {/if}
               {/if}
             </div>

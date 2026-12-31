@@ -1,0 +1,250 @@
+<script lang="ts">
+  import { onMount, tick, type Snippet } from 'svelte';
+  import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
+  import type { InformationConfigurationDto, InformationDefaultsDto, InformationImpactDto,
+    InformationOverrideDto } from '../../../shared/slices/repository-information/configuration.js';
+  import type { PackStorageDto } from '../../../shared/slices/repository-information/schemas.js';
+  import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
+  import { accessProblem, PortalReadError } from '../../shell/http/client.js';
+  import { previewDefaults, readConfiguration, readDefaults, readStorage, saveConfiguration, saveDefaults } from './api.js';
+  import InformationFields from './InformationFields.svelte';
+  import RepositoryIndex from './RepositoryIndex.svelte';
+  import { resolved, sameSettings, size, validation } from './settings.js';
+
+  let { connection, connections, confirm, busy }: {
+    connection?: ConnectionItemDto;
+    connections: readonly ConnectionItemDto[];
+    confirm: ((request: ConfirmRequest) => Promise<boolean>) | undefined;
+    busy: boolean;
+  } = $props();
+  type Snapshot = InformationConfigurationDto | InformationDefaultsDto;
+  const controller = new AbortController();
+  const { signal } = controller;
+  let saved = $state.raw<Snapshot>();
+  let draft = $state.raw<InformationOverrideDto>({});
+  let impact = $state.raw<InformationImpactDto>();
+  let storage = $state.raw<PackStorageDto>();
+  let pending = $state(true);
+  let conflict = $state(false);
+  let message = $state('');
+  let error = $state('');
+  let revision = $state(0);
+  let saveButton = $state<HTMLButtonElement>();
+  const local = $derived(saved && 'override' in saved ? saved : undefined);
+  const original = $derived(saved && ('override' in saved ? saved.override : saved.settings));
+  const dirty = $derived(!!original && !sameSettings(original, draft));
+  const value = $derived(saved && resolved(local?.defaults ?? saved.catalog.release, draft));
+  const invalid = $derived(saved && value && validation(value, saved.catalog));
+  const locked = $derived(busy || pending);
+  const cannotSave = $derived(!dirty || !!invalid || locked || conflict);
+  const rebuild = $derived(local && value && (value.model !== local.effective.model ||
+    JSON.stringify(value.formats) !== JSON.stringify(local.effective.formats)));
+  const estimates = $derived.by(() => {
+    const { formats, models } = saved!.catalog;
+    const selection = value!;
+    const files = [...formats.filter(pack => pack.bytes && (!selection.formats || selection.formats.includes(pack.id))),
+      ...models.filter(item => item.id === selection.model)];
+    return files.map(item => {
+      const pack = storage?.packs.find(pack => pack.id === item.id);
+      const installed = pack && pack.state !== 'invalid' ? pack.installedBytes : 0;
+      return { ...item, missing: Math.max(0, item.bytes - installed) };
+    });
+  });
+  const estimate = $derived(size(estimates.reduce((total, pack) => total + pack.missing, 0)));
+
+  export function unsaved() { return dirty; }
+  function update(next: InformationOverrideDto) {
+    draft = next;
+    impact = undefined;
+    message = '';
+    if (!conflict) error = '';
+  }
+  function stale() {
+    conflict = true;
+    impact = undefined;
+    error = 'Settings or repository access changed. Reload settings and review your changes again.';
+  }
+  function accept(next: Snapshot) {
+    if (connection && (!('override' in next) || next.connectionId !== connection.id ||
+      (connection.generation && next.generation !== connection.generation) || (local && local.binding !== next.binding))) {
+      stale();
+      return false;
+    }
+    if (!next.catalog) throw new Error('Missing catalog');
+    conflict = false;
+    saved = next;
+    update('override' in next ? next.override : next.settings);
+    return true;
+  }
+  function failed(cause: unknown) {
+    impact = undefined;
+    if (cause instanceof PortalReadError && cause.status === 409) stale();
+    else if (accessProblem(cause)) error = 'Check access and sign in again before reloading settings.';
+    else if (cause instanceof PortalReadError && cause.status === 400) {
+      error = 'Check channel weights and model limits, including overrides on repositories that inherit these settings.';
+    } else error = 'Could not confirm Information settings. Check your connection and reload settings.';
+  }
+  async function inspect() {
+    const result = await readStorage(signal).catch(() => undefined);
+    if (!signal.aborted) storage = result && 'packs' in result ? result : undefined;
+  }
+  async function load() {
+    pending = true;
+    try {
+      const next = await (connection ? readConfiguration(connection.id, signal) : readDefaults(signal));
+      if (!signal.aborted && accept(next)) void inspect();
+    } catch (cause) { if (!signal.aborted) failed(cause); }
+    finally { pending = false; }
+  }
+  onMount(() => {
+    void load();
+    return () => controller.abort();
+  });
+  async function reload() {
+    if (dirty && !await confirm?.({ title: 'Discard changes?', message: 'Reloading replaces your edits with the saved settings.',
+      confirmLabel: 'Discard changes', cancelLabel: 'Keep editing' })) return;
+    if (signal.aborted) return;
+    revision++;
+    await load();
+  }
+  async function verify(request: AbortSignal) {
+    const current = local!;
+    const next = await readConfiguration(current.connectionId, request);
+    if (request.aborted) return false;
+    if (next.connectionId === current.connectionId && next.binding === current.binding && next.generation === current.generation &&
+      next.revision === current.revision && next.defaultsRevision === current.defaultsRevision) return true;
+    stale();
+    return false;
+  }
+  async function save() {
+    if (!saved || !value || cannotSave) return;
+    const proposal = { version: saved.version, expectedRevision: saved.revision, settings: value };
+    pending = true;
+    error = '';
+    try {
+      if (!local && !impact) {
+        const review = await previewDefaults(proposal, signal);
+        if (!signal.aborted) impact = review;
+        return;
+      }
+      const requestId = crypto.randomUUID();
+      const next = local ? await saveConfiguration(local.connectionId, { requestId, version: local.version,
+        expectedRevision: local.revision, defaultsRevision: local.defaultsRevision, binding: local.binding, override: draft }, signal)
+        : await saveDefaults({ ...proposal, requestId, previewDigest: impact!.digest }, signal);
+      if (signal.aborted) return;
+      savedChanges(next);
+    } catch (cause) { if (!signal.aborted) failed(cause); }
+    finally {
+      pending = false;
+      await tick();
+      if (impact) saveButton?.focus();
+    }
+  }
+  function savedChanges(next: Snapshot) {
+    const needsIndex = rebuild;
+    if (!accept(next)) return;
+    revision++;
+    message = needsIndex ? 'Settings saved. Review folders to rebuild the index.' : 'Settings saved.';
+    void inspect();
+  }
+</script>
+
+{#snippet editor(actions?: Snippet, title = 'Index estimate')}
+  {#if saved && value}
+    <div class="columns">
+      <fieldset disabled={locked} aria-label={connection ? 'Repository settings' : 'Factory defaults'}>
+        <InformationFields catalog={saved.catalog} {value} {draft} factory={!connection} {update} />
+      </fieldset>
+      <aside aria-label="Information costs">
+        <h3>{title}</h3>
+        <p>Estimated download and extra storage if all enabled formats are used.</p>
+        <dl>
+          {#each estimates as item (item.id)}
+            <div><dt>{item.label}</dt><dd>{item.missing ? size(item.missing) : 'Reuse'}</dd></div>
+          {/each}
+          <div class="total"><dt>Up to</dt><dd>{estimate}</dd></div>
+        </dl>
+        {#if !storage}<p>Full sizes shown until local storage can be checked.</p>{/if}
+        <p>Verified files are reused. Review folders for exact costs and licenses before downloading.</p>
+        <p>Fast drafting needs no packs.</p>
+      </aside>
+    </div>
+    {#if impact}
+      <section aria-label="Affected repositories">
+        <h3>Affected repositories</h3>
+        {#each impact.affected as change (change.connectionId)}
+          <p>{connections.find(item => item.id === change.connectionId)?.name ?? change.connectionId}:
+            {change.rebuild ? 'Re-index required' : 'Applies to the next search'}</p>
+        {:else}<p>No existing repository changes.</p>{/each}
+      </section>
+    {/if}
+  {/if}
+  <div aria-live="polite" class="notice">
+    {#if pending}{saved ? 'Checking settings…' : 'Loading Information settings…'}
+    {:else if error}<span class="error">{error}</span>
+    {:else if invalid}<span class="error">{invalid}</span>
+    {:else if dirty}
+      {#if !connection}Review the impact before saving. Disabling a format clears its folder approvals.
+      {:else if rebuild}Re-index required. Disabling a format clears its folder approvals.
+      {:else}Applies to the next search. No re-index required.{/if}
+    {:else}{message || 'Saving settings never downloads packs or approves folders.'}{/if}
+  </div>
+  <div class="controls">
+    {#if error}<button type="button" disabled={locked} onclick={reload}>Reload settings</button>{/if}
+    {#if saved && original}
+      {#if dirty}<button type="button" disabled={locked} onclick={() => update(original!)}>Discard changes</button>{/if}
+      {#if connection && Object.keys(draft).length}
+        <button type="button" disabled={locked} onclick={() => update({})}>Reset all to Factory defaults</button>
+      {:else if !connection && !sameSettings(draft, saved.catalog.release)}
+        <button type="button" disabled={locked} onclick={() => update(saved!.catalog.release)}>Reset to release defaults</button>
+      {/if}
+      <button type="button" class:primary={!connection} bind:this={saveButton}
+        disabled={cannotSave} onclick={save}>
+        {connection ? 'Save settings' : impact ? 'Save Factory defaults' : 'Review impact'}
+      </button>
+    {/if}
+    {#if actions}
+      {#if value && !dirty}<span class="short">{`Up to ${estimate}`}</span>{/if}
+      {@render actions()}
+    {/if}
+  </div>
+{/snippet}
+
+<div class="settings">
+  {#if connection}
+    {#key revision}
+      <RepositoryIndex {connection} {confirm} {editor} {verify} busy={locked || !local || conflict || dirty || !!invalid} onComplete={inspect} />
+    {/key}
+  {:else}
+    <h2>Factory defaults</h2>
+    <p>These Information settings apply wherever a repository has no override.</p>
+    {@render editor()}
+  {/if}
+</div>
+
+<style>
+  .settings { container-type: inline-size; overflow-wrap: anywhere; }
+  h2 { font-size: var(--text-decision); margin: 0; }
+  h3 { font-size: var(--text-section); margin: 0; }
+  p { margin: var(--space-2) 0; max-inline-size: 70ch; }
+  .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 32%); margin-block: var(--space-3); }
+  fieldset { min-inline-size: 0; border: 0; padding: 0 var(--space-5) 0 0; margin: 0; }
+  aside { align-self: start; position: sticky; inset-block-start: var(--space-2); padding: var(--space-4);
+    background: var(--quiet); min-inline-size: 0; font-variant-numeric: tabular-nums; }
+  aside p, .notice, .short { color: var(--muted); font-size: var(--text-label); }
+  dl { margin-block: var(--space-3); }
+  dl div { display: flex; justify-content: space-between; gap: var(--space-2); border-block-start: 1px solid var(--line); padding-block: var(--space-2); }
+  dd { margin: 0; white-space: nowrap; font-weight: 600; }
+  .total { color: var(--action); font-weight: 650; }
+  .notice { margin-block: var(--space-3); }
+  .error { color: var(--danger); }
+  .controls { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: var(--space-2); }
+  .short { display: none; }
+  @container (max-width: 48rem) {
+    .columns { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+    fieldset { padding: 0; }
+    aside { position: static; }
+    .short { display: inline; }
+    .controls { justify-content: start; }
+  }
+</style>

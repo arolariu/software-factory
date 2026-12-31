@@ -1,0 +1,431 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
+import Portal from '../../routes/Portal.test-helper.svelte';
+import '../../portal.css';
+import { configuration, defaults, discovery, indexStatus, plan, repositories, storage } from './information.test-helper.js';
+
+const original = location.href;
+const button = (name: string) => page.getByRole('button', { name, exact: true });
+const checkbox = (name: string) => page.getByRole('checkbox', { name, exact: true });
+const numeric = (name: string) => page.getByRole('spinbutton', { name, exact: true });
+const picker = page.getByRole('combobox', { name: 'Repository', exact: true });
+const review = button('Review folders and formats');
+const save = button('Save settings');
+let app: ReturnType<typeof mount>;
+let root: HTMLDivElement;
+afterEach(async () => {
+  await unmount(app);
+  root.remove();
+  sessionStorage.removeItem('factory.scope');
+  history.replaceState(null, '', original);
+  vi.unstubAllGlobals();
+});
+
+function show(respond?: (url: string, body: unknown, init?: RequestInit) => Response | Promise<Response> | undefined,
+  path = '/repositories?connection=one#information') {
+  history.replaceState(null, '', path);
+  root = document.createElement('div');
+  document.body.append(root);
+  const writes: { url: string; body: unknown }[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    const body: unknown = init?.body && JSON.parse(String(init.body));
+    if (url.includes('repository-information') && body) writes.push({ url, body });
+    const override = respond?.(url, body, init);
+    if (override) return override;
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', signInAvailable: true });
+    if (url === '/api/authorization/flows') return Response.json({ flow: null });
+    if (url === '/api/settings/instance') return Response.json({ repositoryEnabled: true, copilotEnabled: true,
+      teamRuns: 'off', visualEvidenceEnabled: false, deviceLabel: 'Host' });
+    if (url === '/api/connections' || url === '/api/access-checks') return Response.json({ items: repositories });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/configuration')) return Response.json({ ...configuration, connectionId: url.split('/')[3] });
+    if (url.endsWith('/repository-information')) return Response.json(indexStatus);
+    if (url.endsWith('/defaults')) return Response.json(defaults);
+    if (url.endsWith('/packs')) return Response.json(storage);
+    if (url.endsWith('/discover')) return Response.json(discovery);
+    if (url.endsWith('/plan')) return Response.json(plan);
+    return Response.json({ items: [], defaultAccountId: null });
+  });
+  app = mount(Portal, { target: root });
+  return writes;
+}
+
+it('does not turn a language checkbox into a source approval', async () => {
+  const formats = ['markdown', 'typescript'];
+  const writes = show((url, _, init) => url.endsWith('/configuration') && init?.method === 'PUT'
+    ? Response.json({ ...configuration, revision: 3, effective: { ...defaults.settings, formats }, override: { formats } }) : undefined);
+  await checkbox('C#').click();
+  await expect.element(review).toBeDisabled();
+  expect(root.textContent).toContain('Re-index');
+  await save.click();
+  await expect.element(review).toBeEnabled();
+  expect(writes).toEqual([{ url: '/api/connections/one/repository-information/configuration',
+    body: { version: 1, override: { formats }, binding: configuration.binding, defaultsRevision: 8,
+      expectedRevision: 2, requestId: expect.any(String) } }]);
+  await button('Use default for Languages and documents').click();
+  await expect.element(checkbox('C#')).toBeChecked();
+  await button('Discard changes').click();
+  await expect.element(checkbox('C#')).not.toBeChecked();
+});
+
+it('discards a late review after switching repositories', async () => {
+  const late = Promise.withResolvers<Response>();
+  const writes = show(url => url.endsWith('/discover') ? late.promise : undefined);
+  await expect.element(checkbox('C#')).toBeVisible();
+  await review.click();
+  await expect.element(button('Cancel review')).toBeVisible();
+  await picker.selectOptions('two');
+  await expect.element(page.getByRole('group', { name: 'Repository index for Maps' })).toBeVisible();
+  late.resolve(Response.json(discovery));
+  await new Promise(requestAnimationFrame);
+  expect(root.textContent).not.toContain('./lib');
+  expect(writes).toHaveLength(1);
+});
+
+it('shows model costs without starting a download', async () => {
+  const writes = show();
+  const models = page.getByRole('combobox', { name: 'Embedding model' });
+  await expect.element(models).toHaveValue('granite');
+  const held = models.element().querySelector('option[value="bekko8"]');
+  expect(held).toHaveProperty('disabled', true);
+  expect(held?.textContent).toContain('164.5 MB');
+  await expect.element(page.getByText('123.6 MB', { exact: true }).first()).toBeVisible();
+  await expect.element(page.getByText(/Fast drafting/)).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+it('saves sparse search edits and validates the model floors without approving files', async () => {
+  const writes = show();
+  await page.getByText('Retrieval', { exact: true }).click();
+  await checkbox('Semantic').click();
+  await numeric('Candidates per channel').fill('12');
+  await page.getByText('Ranking', { exact: true }).click();
+  await numeric('Result limit').fill('11');
+  await numeric('Semantic threshold').fill('0.7');
+  await expect.element(save).toBeDisabled();
+  await button('Use default for Semantic threshold').click();
+  await numeric('Exact weight').fill('1.5');
+  await expect.element(page.getByText(/next search.*no re-index/i)).toBeVisible();
+  await save.click();
+  await expect.element(save).toBeDisabled();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.body).toMatchObject({ override: { retrieval: { semantic: false, perChannel: 12 },
+    ranking: { weights: { semantic: 0, exact: 1.5 }, limit: 11 } } });
+});
+
+it('guards picker, tab, connect, defaults and route changes and restores keyboard focus', async () => {
+  await page.viewport(1080, 720);
+  show();
+  await checkbox('TypeScript').click();
+  await picker.selectOptions('two');
+  await button('Keep editing').click();
+  await expect.element(picker).toHaveValue('one');
+  const tab = page.getByRole('tab', { name: 'Information' });
+  await tab.click();
+  await userEvent.keyboard('{Home}');
+  await button('Keep editing').click();
+  await expect.element(tab).toHaveFocus();
+  for (const action of [button('Connect repository'), button('Factory defaults'),
+    page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Settings', exact: true })]) {
+    await action.click();
+    await button('Keep editing').click();
+    await expect.element(checkbox('TypeScript')).not.toBeChecked();
+  }
+  await picker.selectOptions('two');
+  await page.getByRole('dialog').getByRole('button', { name: 'Discard changes' }).click();
+  await expect.element(picker).toHaveValue('two');
+  await expect.element(checkbox('TypeScript')).toBeChecked();
+});
+
+it('requires a new Factory impact preview for every change and saves its exact digest', async () => {
+  const digest = 'e'.repeat(64);
+  const writes = show(url => url.endsWith('/preview') ? Response.json({ version: 1, digest, affected: [
+    { connectionId: 'one', rebuild: true }, { connectionId: 'two', rebuild: false },
+  ] }) : undefined);
+  await button('Factory defaults').click();
+  await checkbox('TypeScript').click();
+  await button('Review impact').click();
+  const affected = page.getByRole('region', { name: 'Affected repositories' });
+  await expect.element(affected).toMatchTextContent(/Navigator: Re-index required/);
+  await expect.element(affected).toMatchTextContent(/Maps: Applies to the next search/);
+  await checkbox('C#').click();
+  expect(button('Save Factory defaults').query()).toBeNull();
+  await button('Review impact').click();
+  await button('Save Factory defaults').click();
+  await expect.element(button('Review impact')).toBeDisabled();
+  expect(writes.map(write => write.url)).toEqual(['/api/repository-information/defaults/preview',
+    '/api/repository-information/defaults/preview', '/api/repository-information/defaults']);
+  expect(writes[2]?.body).toEqual({ version: 1, expectedRevision: 8, requestId: expect.any(String), previewDigest: digest,
+    settings: { ...defaults.settings, formats: ['markdown'] } });
+});
+
+it('preserves a conflicting Classic Git draft until a confirmed reload and clears sparse groups on reset', async () => {
+  let conflict = true;
+  const writes = show((url, _, init) => {
+    if (!url.endsWith('/configuration')) return;
+    if (init?.method === 'PUT' && conflict) return Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 409 });
+    return Response.json({ ...configuration, connectionId: 'two', generation: 1,
+      override: { model: 'granite', retrieval: { graph: false }, ranking: { weights: { lexical: 2 } } },
+      revision: conflict ? 2 : 3 });
+  }, '/repositories?connection=two#information');
+  await button('Use default for Embedding model').click();
+  await page.getByText('Retrieval', { exact: true }).click();
+  await button('Use default for Verified links').click();
+  await page.getByText('Ranking', { exact: true }).click();
+  await button('Use default for Lexical weight').click();
+  await checkbox('Markdown').click();
+  await save.click();
+  await expect.element(button('Reload settings')).toBeEnabled();
+  await expect.element(save).toBeDisabled();
+  await expect.element(checkbox('Markdown')).not.toBeChecked();
+  await button('Reload settings').click();
+  await button('Keep editing').click();
+  await expect.element(checkbox('Markdown')).not.toBeChecked();
+  conflict = false;
+  await button('Reload settings').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Discard changes' }).click();
+  await expect.element(checkbox('Markdown')).toBeChecked();
+  await button('Reset all to Factory defaults').click();
+  await save.click();
+  await expect.element(save).toBeDisabled();
+  expect(writes).toMatchObject([{ body: { expectedRevision: 2 } }, { body: { expectedRevision: 3 } }]);
+  expect(writes.map(item => (item.body as { override: object }).override)).toEqual([{ formats: ['csharp', 'typescript'] }, {}]);
+  expect(writes[0]?.url).toContain('/two/');
+});
+
+it('saves explicit automatic detection over narrowed defaults and pins individual inherited settings', async () => {
+  const narrow = { ...defaults.settings, formats: ['markdown'] };
+  const writes = show(url => url.endsWith('/configuration') ? Response.json({ ...configuration, defaults: narrow, effective: narrow }) : undefined);
+  await button('Use automatic detection').click();
+  await expect.element(checkbox('C#')).toBeChecked();
+  await button('Override Embedding model').click();
+  await page.getByText('Retrieval', { exact: true }).click();
+  await button('Override Exact').click();
+  await checkbox('Verified links').click();
+  await page.getByText('Ranking', { exact: true }).click();
+  await button('Override Result limit').click();
+  await numeric('Corroboration score').fill('0.77');
+  await save.click();
+  await expect.element(save).toBeDisabled();
+  expect(writes[0]?.body).toMatchObject({ override: { formats: null, model: 'granite', retrieval: { exact: true, graph: false },
+    ranking: { limit: 8, corroboration: 0.77 } } });
+});
+
+it('does not send impossible channel, weight, range or format combinations', async () => {
+  const writes = show();
+  await checkbox('TypeScript').click();
+  await checkbox('C#').click();
+  await checkbox('Markdown').click();
+  await expect.element(save).toBeDisabled();
+  await checkbox('Markdown').click();
+  await page.getByText('Retrieval', { exact: true }).click();
+  for (const name of ['Exact', 'Lexical', 'Semantic']) await checkbox(name).click();
+  await expect.element(save).toBeDisabled();
+  await checkbox('Exact').click();
+  await numeric('Link seeds').fill('9');
+  await expect.element(save).toBeDisabled();
+  await button('Use default for Link seeds').click();
+  await page.getByText('Ranking', { exact: true }).click();
+  await numeric('Lexical weight').fill('0.7');
+  await expect.element(save).toBeDisabled();
+  await numeric('Lexical weight').fill('0');
+  await numeric('Exact weight').fill('0');
+  await expect.element(save).toBeDisabled();
+  await button('Use default for Exact weight').click();
+  await expect.element(save).toBeEnabled();
+  await numeric('Corroboration score').fill('0.98');
+  await expect.element(save).toBeDisabled();
+  expect(writes).toHaveLength(0);
+});
+
+it.each([400, 403, 503, 204])('does not discard edits on an invalid or unconfirmed save (%i)', async status => {
+  show((url, _, init) => url.endsWith('/configuration') && init?.method === 'PUT' ? new Response(null, { status }) : undefined);
+  await checkbox('TypeScript').click();
+  await save.click();
+  await expect.element(button('Reload settings')).toBeVisible();
+  await expect.element(checkbox('TypeScript')).not.toBeChecked();
+  await expect.element(review).toBeDisabled();
+});
+
+it('rechecks the binding and settings before folder discovery and before dispatch', async () => {
+  let revision = 3;
+  let reads = 0;
+  const writes = show(url => url.endsWith('/configuration')
+    ? Response.json({ ...configuration, revision: ++reads === 1 ? 2 : revision }) : undefined);
+  await review.click();
+  await expect.element(button('Reload settings')).toBeEnabled();
+  expect(writes).toEqual([]);
+  await button('Reload settings').click();
+  await review.click();
+  await button('Select this page').click();
+  await button('Download and index').click();
+  revision++;
+  await page.getByRole('dialog').getByRole('button', { name: 'Download and index' }).click();
+  await expect.element(button('Reload settings')).toBeVisible();
+  expect(writes.map(item => item.url.split('/').at(-1))).toEqual(['discover', 'plan']);
+});
+
+it('handles a stale connection and a missing catalog without opening folder review', async () => {
+  let reads = 0;
+  show(url => url.endsWith('/configuration') ? Response.json(++reads === 1 ? { ...configuration, generation: 5 } :
+    reads === 2 ? { ...configuration, catalog: null } : configuration) : undefined);
+  await expect.element(review).toBeDisabled();
+  await button('Reload settings').click();
+  await expect.element(page.getByText(/Could not confirm Information settings/)).toBeVisible();
+  await button('Reload settings').click();
+  await expect.element(review).toBeEnabled();
+});
+
+it('allows factory provisioning before connecting and guards a changed default on return', async () => {
+  const writes = show(url => {
+    if (url === '/api/connections' || url === '/api/access-checks') return Response.json({ items: [] });
+    if (url.endsWith('/defaults')) return Response.json({ ...defaults, settings: { ...defaults.settings, formats: ['typescript'] } });
+    if (url.endsWith('/preview')) return Response.json({ version: 1, digest: plan.digest, affected: [] });
+    if (url.endsWith('/packs')) return Response.json({ reason: 'PACK_STORAGE_FAILED' });
+    return undefined;
+  }, '/repositories');
+  await button('Factory defaults').click();
+  await button('Reset to release defaults').click();
+  await button('Review impact').click();
+  await expect.element(page.getByText(/No existing repository changes/)).toBeVisible();
+  await button('Back to repositories').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Discard changes' }).click();
+  await expect.element(page.getByText(/No repositories connected/)).toBeVisible();
+  expect(writes).toHaveLength(1);
+});
+
+it('keeps the estimate to the right or immediately before actions at narrow widths and text zoom', async () => {
+  show();
+  const costs = page.getByRole('complementary', { name: 'Information costs' });
+  const fields = page.getByRole('group', { name: 'Repository settings' });
+  const viewport = [innerWidth, innerHeight] as const;
+  try {
+    for (const width of [1440, 1080, 616, 390, 320]) {
+      await page.viewport(width, 720);
+      await expect.element(costs).toBeVisible();
+      const a = fields.element().getBoundingClientRect(), b = costs.element().getBoundingClientRect();
+      if (width >= 1080) expect(b.left).toBeGreaterThanOrEqual(a.right - 1);
+      else {
+        expect(b.top).toBeGreaterThanOrEqual(a.bottom);
+        expect(review.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(b.bottom);
+      }
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    }
+    await page.viewport(1080, 720);
+    document.documentElement.style.fontSize = '200%';
+    await page.getByText('Ranking', { exact: true }).click();
+    await expect.element(numeric('Result limit')).toBeVisible();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth);
+  } finally {
+    document.documentElement.style.removeProperty('font-size');
+    await page.viewport(...viewport);
+  }
+});
+
+it('adapts to new ready model recipes and validates their own thresholds before saving', async () => {
+  const catalog = { ...defaults.catalog, models: [...defaults.catalog.models, { ...defaults.catalog.models[0]!,
+    id: 'other', label: 'Other', bytes: 42000, minimumThreshold: 0.9, minimumCorroboration: 0.8 }] };
+  const writes = show(url => url.endsWith('/configuration') ? Response.json({ ...configuration, catalog }) : undefined);
+  await page.getByRole('combobox', { name: 'Embedding model' }).selectOptions('other');
+  await expect.element(save).toBeDisabled();
+  await page.getByText('Ranking', { exact: true }).click();
+  await numeric('Semantic threshold').fill('0.91');
+  await numeric('Corroboration score').fill('0.8');
+  await save.click();
+  await expect.element(save).toBeDisabled();
+  expect(writes[0]?.body).toMatchObject({ override: { model: 'other', ranking: { threshold: 0.91, corroboration: 0.8 } } });
+});
+
+it('sends only the reviewed plan digest with an explicit folder command', async () => {
+  const writes = show(url => url.endsWith('/operations') ? Response.json({ ...indexStatus, state: 'current' }) : undefined);
+  await review.click();
+  await button('Select this page').click();
+  await button('Download and index').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Download and index' }).click();
+  await expect.element(review).toBeEnabled();
+  expect(writes.at(-1)?.body).toEqual({ action: 'index', planDigest: plan.digest, selected: [0], requestId: expect.any(String),
+    generation: 1, expectedSource: indexStatus.source, expectedHead: null, discovery: discovery.fingerprint });
+});
+
+it('rejects a late save bound to a different connection, preserving the owner’s original draft', async () => {
+  show((url, _, init) => url.endsWith('/configuration') && init?.method === 'PUT'
+    ? Response.json({ ...configuration, binding: 'a'.repeat(64), override: { formats: ['markdown'] } }) : undefined);
+  await button('Override Languages and documents').click();
+  await save.click();
+  await expect.element(button('Reload settings')).toBeEnabled();
+  await checkbox('TypeScript').click();
+  await expect.element(checkbox('C#')).toBeChecked();
+  await expect.element(save).toBeDisabled();
+});
+
+it.each(['load', 'preview', 'save'])('retires a pending %s on navigation', async stage => {
+  const waiting = Promise.withResolvers<Response>();
+  let request: AbortSignal | undefined;
+  show((url, _, init) => {
+    if (stage === 'preview' ? url.endsWith('/preview') :
+      url.endsWith('/configuration') && (stage === 'save' ? init?.method === 'PUT' : !request)) {
+      request = init?.signal ?? undefined;
+      return waiting.promise;
+    }
+    return undefined;
+  });
+  if (stage === 'preview') await button('Factory defaults').click();
+  if (stage !== 'load') {
+    await checkbox('Markdown').click();
+    await (stage === 'preview' ? button('Review impact') : save).click();
+  }
+  await vi.waitFor(() => expect(request?.aborted).toBe(false));
+  if (stage === 'preview') await button('Back to repositories').click();
+  else await picker.selectOptions('two');
+  if (stage !== 'load') await page.getByRole('dialog').getByRole('button', { name: 'Discard changes' }).click();
+  await vi.waitFor(() => expect(request?.aborted).toBe(true));
+  if (stage === 'preview') waiting.resolve(Response.json({ version: 1, digest: plan.digest, affected: [] }));
+  else waiting.reject(new Error('Retired request'));
+  await new Promise(requestAnimationFrame);
+  await expect.element(checkbox('Markdown')).toBeChecked();
+  expect(button('Reload settings').query()).toBeNull();
+});
+
+it('blocks adoption until an explicit selection of a ready model and the matching original scope', async () => {
+  show(url => {
+    if (url.endsWith('/configuration')) return Response.json({ ...configuration, override: { model: 'bekko8' } });
+    if (url.endsWith('/repository-information')) return Response.json({ ...indexStatus, state: 'blocked', reason: 'ADOPTION_REQUIRED' });
+    return undefined;
+  });
+  await expect.element(page.getByText('Verification', { exact: true })).toBeVisible();
+  await expect.element(review).toBeDisabled();
+  await page.getByRole('combobox', { name: 'Embedding model' }).selectOptions('granite');
+  await expect.element(save).toBeEnabled();
+});
+
+it('does not submit an index command after losing access during final verification', async () => {
+  let fail = false;
+  const writes = show(url => fail && url.endsWith('/configuration') ? new Response(null, { status: 403 }) : undefined);
+  await review.click();
+  await button('Select this page').click();
+  await button('Download and index').click();
+  fail = true;
+  await page.getByRole('dialog').getByRole('button', { name: 'Download and index' }).click();
+  await expect.element(page.getByText(/Check repository permissions/)).toBeVisible();
+  expect(writes).toHaveLength(2);
+});
+
+it('keeps a newer folder review when a cancelled final verification arrives late', async () => {
+  const waiting = Promise.withResolvers<Response>();
+  let reads = 0;
+  const writes = show(url => url.endsWith('/configuration') && ++reads === 3 ? waiting.promise : undefined);
+  await review.click();
+  await button('Select this page').click();
+  await button('Download and index').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Download and index' }).click();
+  await vi.waitFor(() => expect(reads).toBe(3));
+  await button('Cancel review').click();
+  await review.click();
+  await expect.element(button('Select this page')).toBeVisible();
+  waiting.reject(new Error('Retired verification'));
+  await new Promise(requestAnimationFrame);
+  await expect.element(button('Select this page')).toBeVisible();
+  expect(writes).toHaveLength(3);
+});

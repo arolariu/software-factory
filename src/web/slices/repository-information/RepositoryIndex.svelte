@@ -1,16 +1,19 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, type Snippet } from 'svelte';
   import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
   import { INFORMATION_BRANCH } from '../../../shared/slices/repository-information/manifest.js';
-  import type { InformationDiscoveryDto, InformationStatusDto, PackPlanDto } from '../../../shared/slices/repository-information/schemas.js';
+  import type { InformationCommandDto, InformationDiscoveryDto, InformationStatusDto, PackPlanDto } from '../../../shared/slices/repository-information/schemas.js';
   import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
   import { accessProblem, problemCode } from '../../shell/http/client.js';
   import { cancelIndex, discoverIndex, planIndex, readIndex, recheckIndex, startIndex } from './api.js';
 
-  let { connection, confirm, busy }: {
+  let { connection, confirm, busy, editor, verify, onComplete }: {
     connection: ConnectionItemDto;
     confirm: ((request: ConfirmRequest) => Promise<boolean>) | undefined;
     busy: boolean;
+    editor?: Snippet<[Snippet, string]>;
+    verify?: (request: AbortSignal) => Promise<boolean>;
+    onComplete?: () => void;
   } = $props();
   const controller = new AbortController();
   const { signal } = controller;
@@ -66,6 +69,7 @@
   let status = $state.raw<InformationStatusDto>();
   let error = $state('');
   let pending = $state(false);
+  let verifying = $state.raw<AbortController>();
   let cancelRequest = $state<string>();
   const cancelling = $derived(!!cancelRequest && cancelRequest === status?.operationId);
   let heading: HTMLElement;
@@ -174,6 +178,8 @@
   }
   function resetReview() {
     resetPlan();
+    verifying?.abort();
+    verifying = undefined;
     loading?.abort();
     loading = undefined;
     review = undefined;
@@ -198,6 +204,17 @@
       (error ? heading : review?.groups.length ? selectButton : closeButton)?.focus();
     }
   }
+  function acceptPage(next: InformationDiscoveryDto, offset = 0) {
+    if (!matches(next)) {
+      error = 'The repository or connection changed. Recheck the index and review again.';
+      return;
+    }
+    review = next;
+    if (!visited.has(offset)) {
+      choose(next.groups.filter(group => group.approved), true);
+      visited.add(offset);
+    }
+  }
   async function discover(start?: number) {
     if (loading || busy || !available) return;
     version++;
@@ -205,22 +222,14 @@
     const request = AbortSignal.any([signal, loading.signal]);
     const page = review && start !== undefined ? { fingerprint: review.fingerprint, offset: start } : undefined;
     try {
+      if (verify && !page && !await verify(request)) return;
       const next = await discoverIndex(connection.id, request, page);
       if (request.aborted) return;
       if ('reason' in next) {
         const limit = next.limit;
         error = limit ? `${limit.resource}: ${limit.actual.toLocaleString()} ${limit.unit} exceeds the limit of ` +
           `${limit.maximum.toLocaleString()}. Reduce eligible content and retry.` : messages[next.reason];
-      } else if (!matches(next)) {
-        error = 'The repository or connection changed. Recheck the index and review again.';
-      } else {
-        const offset = start ?? 0;
-        review = next;
-        if (!visited.has(offset)) {
-          choose(next.groups.filter(group => group.approved), true);
-          visited.add(offset);
-        }
-      }
+      } else acceptPage(next, start);
     } catch (cause) {
       if (!request.aborted) failed(cause);
     } finally {
@@ -244,6 +253,16 @@
         (audit && audit.source.ref !== source?.ref ? `. Previous source: ${audit.source.ref}.` : ''),
     };
   }
+  async function verifySettings() {
+    verifying = new AbortController();
+    const request = AbortSignal.any([verifying.signal, signal]);
+    try {
+      if (await verify!(request)) return true;
+    } catch (cause) { if (!request.aborted) failed(cause); }
+    finally { if (!request.aborted) verifying = undefined; }
+    if (!request.aborted) resetReview();
+    return false;
+  }
   async function start() {
     if (!status?.source || !confirm || !ready || !review) return;
     const { source, head, generation } = status;
@@ -257,18 +276,23 @@
     const accepted = await confirm(confirmation(status, intent));
     if (!stillReviewed()) return;
     if (!accepted) { submitButton?.focus(); return; }
+    if (verify && (!await verifySettings() || !stillReviewed())) return;
     resetReview();
+    await dispatch({ generation, requestId: crypto.randomUUID(), action: intent,
+      discovery, selected: positions, expectedHead: head, expectedSource: source, ...(reviewed && { planDigest: reviewed.digest }) });
+  }
+  async function dispatch(command: InformationCommandDto) {
     pending = true;
     schedule();
     try {
-      const result = await startIndex(connection.id, { generation, requestId: crypto.randomUUID(), action: intent,
-        discovery, selected: positions, expectedHead: head, expectedSource: source, ...(reviewed && { planDigest: reviewed.digest }) }, signal);
+      const result = await startIndex(connection.id, command, signal);
       if (!signal.aborted) accept(result);
     } catch (cause) {
       if (!signal.aborted) failed(cause);
     } finally {
       version++;
       pending = false;
+      if (!signal.aborted) onComplete?.();
       cancelRequest = undefined;
       schedule();
       await tick();
@@ -287,6 +311,30 @@
     }
   }
 </script>
+
+{#snippet controls()}
+  <div class="actions">
+    {#if loading || review}
+      <button type="button" bind:this={closeButton} onclick={closeReview}>Cancel review</button>
+    {:else if active && !error}
+      {#if !publishing}
+        <button type="button" disabled={!status?.operationId || cancelling} onclick={cancel}>Cancel indexing</button>
+      {/if}
+    {:else}
+      {#if retryable && !error}
+        <button type="button" bind:this={reviewButton} disabled={busy} onclick={retry}>Retry review</button>
+      {:else if available}
+        <button type="button" class="primary" bind:this={reviewButton} disabled={busy || !confirm} onclick={() => discover()}>
+          Review folders and formats
+        </button>
+      {/if}
+      {#if status || error}
+        <button type="button" disabled={busy} aria-label={`Recheck repository index for ${connection.name}`}
+          onclick={() => void load(true)}>Recheck index</button>
+      {/if}
+    {/if}
+  </div>
+{/snippet}
 
 <div class="index" role="group" aria-label={`Repository index for ${connection.name}`}>
   <div class="row">
@@ -318,27 +366,7 @@
         {:else if status.reason} {messages[status.reason]}{/if}
       {:else}Checking index{/if}
     </span>
-    <div class="actions">
-      {#if loading || review}
-        <button type="button" bind:this={closeButton} onclick={closeReview}>Cancel review</button>
-      {:else if active && !error}
-        {#if !publishing}
-          <button type="button" disabled={!status?.operationId || cancelling} onclick={cancel}>Cancel indexing</button>
-        {/if}
-      {:else}
-        {#if retryable && !error}
-          <button type="button" bind:this={reviewButton} disabled={busy} onclick={retry}>Retry review</button>
-        {:else if available}
-          <button type="button" bind:this={reviewButton} disabled={busy || !confirm} onclick={() => discover()}>
-            Review folders and formats
-          </button>
-        {/if}
-        {#if status || error}
-          <button type="button" disabled={busy} aria-label={`Recheck repository index for ${connection.name}`}
-            onclick={() => void load(true)}>Recheck index</button>
-        {/if}
-      {/if}
-    </div>
+    {#if !editor || loading || review || active}{@render controls()}{/if}
   </div>
   {#if status && !error && !active}
     {#if status.source}
@@ -352,6 +380,9 @@
     {#if status.counts && !review}
       <p>{summary(status.counts)}</p>
     {/if}
+  {/if}
+  {#if editor && !loading && !review && !active}
+    {@render editor(controls, action === 'adopt' ? 'Verification' : action === 'index' ? 'First index' : 'Re-index estimate')}
   {/if}
   {#if review && !loading}
     <p>{review.skipped.toLocaleString()} skipped before review. Ignored, unsupported and oversized files are excluded.
@@ -413,7 +444,7 @@
           <button type="button" disabled={busy} onclick={preview}>Retry pack review</button>
         {:else}
           <button type="button" class="primary" bind:this={submitButton} aria-haspopup="dialog"
-            disabled={!ready || !confirm} onclick={start}>{submitLabel}</button>
+            disabled={!ready || !!verifying || !confirm} onclick={start}>{submitLabel}</button>
         {/if}
       </div>
     {/if}
@@ -422,11 +453,11 @@
 
 <style>
   .index {
-    display: grid; gap: 4px; padding: 7px 10px; background: var(--canvas); border-radius: var(--radius);
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px;
     overflow-wrap: anywhere; container-type: inline-size;
   }
   .row, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-  .actions { margin-inline-start: auto; }
+  .row .actions { margin-inline-start: auto; }
   p { margin: 0; font-size: var(--text-label); }
   .packs { min-inline-size: 0; font-variant-numeric: tabular-nums; }
   .packs p { padding-block: var(--space-1); border-top: 1px solid var(--line); }
