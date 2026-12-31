@@ -349,6 +349,12 @@ it.each(['download', 'timeout', 'invalid', 'cancel', 'logout', 'reconnect', 'sou
       expiry: 'PACK_REVIEW_CHANGED', lateExpiry: 'PACK_REVIEW_CHANGED', scope: 'PACK_REVIEW_CHANGED',
     }[change]);
     expect(JSON.stringify(result)).not.toContain('private');
+    if (['download', 'timeout', 'invalid'].includes(change)) {
+      const poll = () => app.inject({ url, headers }).then(response => response.json());
+      expect(await poll()).toMatchObject({ state: 'not_indexed', reason: result.reason });
+      clock.mockReturnValue(Date.now() + 300_001);
+      expect((await poll()).reason).toBeNull();
+    }
     expect(read).not.toHaveBeenCalled();
     expect(state.writes).toBe(0);
     live = true;
@@ -360,7 +366,7 @@ it.each(['download', 'timeout', 'invalid', 'cancel', 'logout', 'reconnect', 'sou
     }
   });
 
-it('cancels only the bound pending download without remote reads during a GitHub outage', async () => {
+it.each(['cancel', 'reconnect'])('cancels only the bound pending download without remote reads during a GitHub outage (%s)', async action => {
   const { app, url, headers, owner, connectionId: id, service, state, deps, discover } =
     await authenticatedRoutes(new Map([['a.ts', 'class A {}']]));
   const root = mkdtempSync(join(tmpdir(), 'offline-cancel-'));
@@ -390,12 +396,18 @@ it('cancels only the bound pending download without remote reads during a GitHub
     await expect.soft(service.cancel(owner, id, 'wrong')).rejects.toThrow('ACTION_UNAVAILABLE');
     state.generation++;
     await expect.soft(service.cancel(owner, id, 'offline')).rejects.toThrow('ACCESS_DENIED');
-    state.generation--;
     expect(signal.aborted).toBe(false);
-    const reply = await post('/operations/offline/cancel', {});
-    expect.soft(reply.statusCode).toBe(200);
+    if (action === 'reconnect') {
+      service.clearRetry('other');
+      expect(signal.aborted).toBe(false);
+      service.clearRetry(id);
+    } else {
+      state.generation--;
+      const reply = await post('/operations/offline/cancel', {});
+      expect.soft(reply.statusCode).toBe(200);
+      expect(reply.json()).toMatchObject({ phase: 'downloading', source: null, head: null, counts: null, audit: null });
+    }
     expect.soft(signal.aborted).toBe(true);
-    expect(reply.json()).toMatchObject({ phase: 'downloading', source: null, head: null, counts: null, audit: null });
   } finally { resume.resolve(); await work; }
   expect(await work).toMatchObject({ reason: 'CANCELLED', source: null, head: null });
   expect(offline).not.toHaveBeenCalled();

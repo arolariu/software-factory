@@ -648,8 +648,8 @@ pack store and repair or reinstall the application and CPU libraries.
 Then review the folders and formats again and confirm a fresh operation.
 Rechecking status alone does not retry a write. Ordinary issue drafting
 does not open this encoder.
-If you reopen Settings, the factory can show a cancellation, a model failure
-or an indexing limit with its measured values for five minutes for the same
+If you reopen Settings, the factory can show a cancellation, a pack or model
+failure, or an indexing limit with its measured values for five minutes for the same
 connection, revisions and approval. A new attempt clears the notice.
 The factory keeps up to eight such notices in memory; restarting clears them.
 If the source or index head moves before a failed command finishes checking
