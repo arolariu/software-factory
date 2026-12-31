@@ -3,7 +3,7 @@ import { repositoryLabel } from '../../../shared/core/repository-label.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
-import { createArtifactsModule, createGitHubAccessCoordinator } from '../../slices/artifacts/module.js';
+import { createArtifactsModule, createGitHubAccessCoordinator, ProviderFailure } from '../../slices/artifacts/module.js';
 import {
   createRepositoryInformationModule, githubPublication, githubSource, githubSourceMetadata, localEmbedding, packStore,
 } from '../../slices/repository-information/module.js';
@@ -197,9 +197,15 @@ export function createConfiguredPortal(
       const { connection, subject, token } = resolved;
       const { host } = connection.target;
       const api = coordinator.client(connection, token, owner, id, 6 * 1024 ** 2, 32 * 1024 ** 2, subject);
-      const verified = githubSourceMetadata(await api.request(''));
+      const verified = githubSourceMetadata(await api.request('').catch((error: unknown) => {
+        if (error instanceof ProviderFailure && [401, 403, 404].includes(error.status)) {
+          deny(id, owner, connection.generation);
+          throw new ApiFailure('ACCESS_DENIED');
+        }
+        throw error;
+      }));
       if (verified.repositoryId !== connection.repositoryId) {
-        repositoryInformation.clearRetry(id);
+        deny(id, owner, connection.generation);
         throw new ApiFailure('NOT_FOUND');
       }
       observed?.(verified.observation);
