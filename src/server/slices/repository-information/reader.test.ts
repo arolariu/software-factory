@@ -5,6 +5,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson } from '../../core/security/digest.js';
 import * as telemetry from '../../core/telemetry/logger.js';
+import { ProviderFailure } from '../artifacts/module.js';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
 import { cpuFixture, syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture, reviewAll } from './evaluation.test-helper.js';
@@ -235,6 +236,15 @@ it('does not mistake a malformed checked tree for a generic provider failure', a
   state.tree.set('schema.json', '{}');
   expect(await service.candidates(owner, id, { text: '温' }, signal))
     .toEqual({ reason: 'UNVERIFIED', snapshot: null, candidates: [] });
+});
+
+it('retires a pending folder review on a late hydration denial', async () => {
+  const { service, owner, id, index, access } = await fixture();
+  await index();
+  const pending = await reviewAll(service, owner, id);
+  vi.spyOn(access.git, 'commit').mockRejectedValueOnce(new ProviderFailure(403));
+  expect(await service.candidates(owner, id, { text: '温' }, signal)).toMatchObject({ reason: 'ACCESS_DENIED' });
+  await expect(service.plan(owner, id, { ...pending, action: 'reindex' })).rejects.toThrow('ACTION_UNAVAILABLE');
 });
 
 it('retires confirmed read denial even when the caller cancels while waiting for that read', async () => {
@@ -951,6 +961,23 @@ it('charges shared file metadata once and accounts for retained record text and 
   const text = '海'.repeat(60);
   expect(charge(file.path + text, 'a') - base).toBe(120);
   expect(charge(file.path, 'a' + text) - base).toBeGreaterThanOrEqual(480);
+});
+
+it('keeps idle evidence grants when a fifth cold snapshot cannot be verified', async () => {
+  const { reader, index, connect, adopt, owner, id, access } = await fixture();
+  await index();
+  const { candidates, snapshot } = await reader.candidates(owner, id, { text: '温' }, signal);
+  for (const key of ['second', 'third', 'fourth', 'fifth']) {
+    connect(key);
+    await adopt(key, 'review');
+    if (key === 'fifth') break;
+    using lease = await reader.current(owner, key, signal);
+    await lease.verify();
+  }
+  vi.spyOn(access.git, 'readTree').mockRejectedValueOnce(new Error('CACHE_UNAVAILABLE'));
+  await expect(reader.current(owner, 'fifth', signal)).rejects.toThrow('CACHE_UNAVAILABLE');
+  const selection = { snapshot: snapshot!, id: candidates[0]!.id };
+  await expect(reader.resolve(owner, id, selection, signal)).resolves.toMatchObject(selection);
 });
 
 it('evicts the least recently used idle snapshot without closing an active borrower', async () => {

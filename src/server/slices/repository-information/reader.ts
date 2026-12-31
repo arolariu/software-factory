@@ -93,7 +93,7 @@ async function checked(deps: InformationDeps, store: Store, read: () => Promise<
   const ctx = { ...observed, ...trust, descriptor, store, check, verify };
   function check() {
     signal.throwIfAborted();
-    if (observed.recipe !== selectionFor(deps, observed.id).recipe) throw new Error('INCOMPATIBLE');
+    if (ctx.recipe !== selectionFor(deps, ctx.id).recipe) throw new Error('INCOMPATIBLE');
     if (admission(deps, store, ctx).cacheKey !== trust.cacheKey) throw new Error('UNVERIFIED');
   }
   async function verify() {
@@ -177,6 +177,10 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
     function failed(error: unknown): never {
       // A caller cancellation must not mask a distinct, definitive provider denial.
       if (request.controller.signal.aborted || (signal.aborted && signal.reason === error)) throw signal.reason;
+      if (denied(error)) {
+        observer.reviews.retire(owner, id);
+        observer.clear(id);
+      }
       if (!(error instanceof EvidenceFailure)) {
         request.controller.abort(error);
         if (request.cacheKey) watchKeys([request.cacheKey]).rejected(error);
