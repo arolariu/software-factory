@@ -278,7 +278,9 @@ function retryBuffer(reviews: ReturnType<typeof discoveryCache>) {
     clearFailure(id: string) { failures.delete(id); },
     // Polls outlive the POST. Keep only scoped, public failure details, never the job or its inputs.
     rememberFailure(ctx: Context, scope: string, failure: FailureNotice['failure']) {
-      if (failure.reason !== 'MODEL_UNAVAILABLE' && failure.reason !== 'CANCELLED' && failure.reason !== 'LIMIT_EXCEEDED') return;
+      const { reason } = failure;
+      if (reason !== 'MODEL_UNAVAILABLE' && reason !== 'CANCELLED' && reason !== 'LIMIT_EXCEEDED' &&
+        !packReasons.some(code => code !== 'PACK_REVIEW_CHANGED' && code === reason)) return;
       const notice = { binding: bindingDigest(ctx), scope, expires: Date.now() + 300_000, failure };
       if (failures.size >= 8) failures.delete(failures.keys().next().value!);
       failures.set(ctx.id, notice);
