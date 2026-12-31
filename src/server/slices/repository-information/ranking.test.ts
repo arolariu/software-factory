@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { rank, selectCandidates } from './ranking.js';
-import type { EvidenceCandidate, EvidenceQuery } from './types.js';
+import { checkedRankingPolicy, defaultRankingPolicy, rank as rankWith, selectCandidates } from './ranking.js';
+import { defaultRetrievalPolicy } from './retrieval.js';
+import type { EvidenceCandidate, EvidenceQuery, RankingPolicy } from './types.js';
+
+function rank(query: EvidenceQuery, input: readonly EvidenceCandidate[]) {
+  return rankWith(query, input, defaultRankingPolicy('fixture'));
+}
 
 function candidate(id: string, overrides: Partial<EvidenceCandidate> = {}): EvidenceCandidate {
   return {
@@ -39,7 +44,7 @@ describe('rank', () => {
     const other = candidate('t', { title: 'goHome', signature: 'goHome()' });
     const direct = rank({ text: 'go' }, [other, target]);
     expect(direct.hits.map(hit => [hit.id, hit.support])).toEqual([['s', 'direct'], ['t', 'related']]);
-    expect(direct).toMatchObject({ support: 'direct', warning: null, gaps: [], rejected: 0, queryPolicyVersion: 2 });
+    expect(direct).toMatchObject({ support: 'direct', warning: null, gaps: [], rejected: 0, queryPolicyVersion: 3 });
     const text = '📄 `go` + `Label` → `Home`';
     const start = text.indexOf('Home');
     expect(rank({ text }, [target, other]).gaps).toEqual([{ start, end: start + 4 }]);
@@ -85,8 +90,93 @@ describe('rank', () => {
     const input = Array.from({ length: 24 }, (_, i) => candidate(String(i)));
     for (const limit of [0, -1, 1.5, NaN, Infinity]) expect(() => rank({ text: 'a', limit }, [])).toThrow();
     expect(rank({ text: 'a' }, input).hits).toHaveLength(8);
-    expect(rank({ text: 'a', limit: 100 }, input).hits).toHaveLength(20);
+    expect(rankWith({ text: 'a', limit: 100 }, input, { ...defaultRankingPolicy('fixture'), limit: 20 }).hits).toHaveLength(20);
     expect(rank({ text: '  ' }, input).hits).toHaveLength(0);
+  });
+
+  describe('ranking policy', () => {
+    const query = { text: 'unload the cargo' };
+
+    it('keeps the two-argument historical calculation versioned separately from any model-bound search', () => {
+      const input = [candidate('cargo', { observations: [{ channel: 'semantic', rank: 1, score: 0.6 }] })];
+      expect(rankWith(query, input)).toMatchObject({ queryPolicyVersion: 2, support: 'none' });
+      expect(rankWith(query, input, defaultRankingPolicy('bekko25'))).toMatchObject({ queryPolicyVersion: 3, support: 'related' });
+      expect(() => Reflect.apply(rankWith, null, [query, input, undefined])).toThrow('INVALID_REQUEST');
+    });
+
+    it('weights the best direct ranks without letting a high weight bypass admission or a literal identity', () => {
+      const policy = defaultRankingPolicy('fixture');
+      const lexical = candidate('a', {
+        observations: [{ channel: 'semantic', rank: 6, score: 0.81 }, { channel: 'lexical', rank: 1, score: 1 }],
+      });
+      const semantic = candidate('b', {
+        observations: [{ channel: 'semantic', rank: 2, score: 0.93 }, { channel: 'lexical', rank: 3, score: 1 }],
+      });
+      const unsupported = candidate('c', { observations: [{ channel: 'semantic', rank: 1, score: 0.1 }] });
+      const input = [lexical, semantic, unsupported];
+      const preferred = { ...policy, weights: { ...policy.weights, lexical: 4 }, limit: 1 };
+      expect(selectCandidates(query, input, policy)[0]!.id).toBe('b');
+      expect(selectCandidates(query, input, { ...policy, constant: 1 })[0]!.id).toBe('a');
+      expect(selectCandidates(query, input, preferred)[0]!.id).toBe('a');
+      expect(rankWith({ ...query, limit: 10 }, input, preferred).hits.map(hit => hit.id)).toEqual(['a']);
+      expect(rankWith(query, input, policy).rejected).toBe(1);
+      const literal = candidate('d', { nameMatch: 'literal', observations: [{ channel: 'exact', rank: 3, score: 3 }] });
+      expect(rankWith({ text: 'd' }, [...input, literal], preferred).hits[0]).toMatchObject({ id: 'd', support: 'direct' });
+    });
+
+    it('keeps deterministic raw evidence on an equal-rank replay and never promotes graph-only fragments', () => {
+      const low = candidate('d', { observations: [{ channel: 'semantic', rank: 2, score: 0.3 }] });
+      const high = candidate('d', { observations: [{ channel: 'semantic', rank: 2, score: 0.91 }] });
+      const link = candidate('a', { title: 'cargo', nameMatch: 'literal',
+        observations: [{ channel: 'graph', rank: 1, score: 1, originId: 'd' }] });
+      const result = rank({ text: 'cargo' }, [low, high, link]);
+      expect(result.hits.map(hit => hit.id)).toEqual(['d']);
+      expect(result.hits[0]!.observations).toEqual(high.observations);
+      expect(rank({ text: 'cargo' }, [link, high, low])).toEqual(result);
+    });
+
+    it('uses independently selected semantic floors, never rank alone or a replacement model', () => {
+      for (const [id, low, high] of [
+        ['granite', 0.78, 0.82], ['granite311', 0.83, 0.86], ['bekko8', 0.37, 0.385],
+        ['bekko25', 0.38, 0.43], ['bge', 0.61, 0.7],
+      ] as const) {
+        const policy = defaultRankingPolicy(id);
+        const input = (score: number) => [candidate('p', { observations: [{ channel: 'semantic', rank: 1, score }] })];
+        expect(rankWith(query, input(low), policy).support).toBe('none');
+        expect(rankWith(query, input(high), policy)).toMatchObject({ support: 'related', warning: 'PARTIAL_EVIDENCE' });
+        expect(rankWith(query, input(high), { ...policy, threshold: 0.99 }).hits).toEqual([]);
+      }
+      expect(() => defaultRankingPolicy('unknown')).toThrow();
+      expect(() => defaultRankingPolicy('constructor')).toThrow();
+    });
+
+    it('rejects malformed, nonfinite, unsafe or unsupported policy values even with no results', () => {
+      const policy = defaultRankingPolicy('granite');
+      const weights = policy.weights;
+      for (const invalid of [
+        { version: 2 }, { model: 'unknown' }, { constant: NaN }, { constant: 0 }, { constant: 1.5 }, { constant: 1e9 },
+        { limit: Infinity }, { limit: 21 }, { limit: 0 }, { limit: 2.5 },
+        { threshold: undefined }, { threshold: 1.1 }, { threshold: 0.01, corroboration: 0.01 },
+        { corroboration: Infinity }, { corroboration: 0.05 }, { corroboration: 0.98 },
+        { corroborationRank: 0 }, { corroborationRank: 1.2 }, { corroborationRank: 65 },
+        { weights: null }, { weights: { ...weights, graph: 2 } }, { weights: { ...weights, semantic: -1 } },
+        { weights: { ...weights, lexical: 1e12 } }, { weights: { ...weights, exact: NaN } },
+        { weights: { semantic: 0, lexical: 0, exact: 0 } }, { minimumHits: 1 },
+      ]) {
+        expect(() => rankWith(query, [], { ...policy, ...invalid } as RankingPolicy)).toThrow('INVALID_REQUEST');
+      }
+    });
+
+    it('requires a positive vote for each enabled direct channel and forbids votes for disabled channels', () => {
+      const selection = { ...defaultRetrievalPolicy, semantic: false };
+      const all = defaultRankingPolicy('granite');
+      const limited = defaultRankingPolicy('granite', selection);
+      expect(() => checkedRankingPolicy(all, selection)).toThrow('INVALID_REQUEST');
+      expect(() => checkedRankingPolicy(limited, defaultRetrievalPolicy)).toThrow('INVALID_REQUEST');
+      expect(() => selectCandidates(query, [candidate('a')], limited)).toThrow('INVALID_REQUEST');
+      expect(() => rankWith(query, [candidate('a')], limited)).toThrow('INVALID_REQUEST');
+      expect(checkedRankingPolicy(limited, selection)).toEqual(limited);
+    });
   });
 
   it('classifies merged observations once and retains provenance through selection', () => {

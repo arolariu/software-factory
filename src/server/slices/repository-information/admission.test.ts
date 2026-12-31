@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { classify } from './admission.js';
-import type { EvidenceCandidate } from './types.js';
+import { classify as classifyWith } from './admission.js';
+import { defaultRankingPolicy } from './ranking.js';
+import type { EvidenceCandidate, EvidenceQuery } from './types.js';
+
+function classify(query: EvidenceQuery, hit: EvidenceCandidate) {
+  return classifyWith(query, hit, defaultRankingPolicy('fixture'));
+}
 
 const symbol: EvidenceCandidate = {
   id: 'a', sourceId: 'a', duplicateKey: 'a', path: 'source', start: 4, end: 10,
@@ -10,6 +15,48 @@ const symbol: EvidenceCandidate = {
 };
 
 describe('classify', () => {
+  it('uses the configured corroboration cutoff and rank for both channels, not expansions or links', () => {
+    const query = { text: 'track a balloon' };
+    const policy = defaultRankingPolicy('granite');
+    const candidate: EvidenceCandidate = {
+      ...symbol, nameMatch: null, lexical: { documents: 20, length: 6, terms: [
+        { term: 'balloon', frequency: 1, documents: 1, original: true, expanded: false },
+      ] },
+      observations: [{ channel: 'lexical', rank: 2, score: 1 }, { channel: 'semantic', rank: 1, score: 0.76 }],
+    };
+    expect(classifyWith(query, candidate, policy)).toBe('related');
+    expect(classifyWith(query, candidate, { ...policy, corroboration: 0.78 })).toBeNull();
+    expect(classifyWith(query, candidate, { ...policy, corroborationRank: 1 })).toBeNull();
+    const next = { ...candidate, observations: candidate.observations.map(o => ({ ...o, rank: o.channel === 'semantic' ? 3 : 1 })) };
+    expect(classifyWith(query, next, policy)).toBeNull();
+    expect(classifyWith(query, next, { ...policy, corroborationRank: 3 })).toBe('related');
+    expect(classifyWith({ text: 'track a kite', expanded: ['balloon'] }, candidate, policy)).toBeNull();
+    expect(classifyWith(query, { ...candidate, observations: [
+      candidate.observations[0]!, { channel: 'graph', rank: 1, score: 1, originId: 'b' },
+    ] }, policy)).toBeNull();
+  });
+
+  it('does not treat punctuation or nonfinite model output as meaningful even at rank one', () => {
+    const hit = (score: number): EvidenceCandidate => ({ ...symbol, nameMatch: null, observations: [{ channel: 'semantic', rank: 1, score }] });
+    expect(classify({ text: '???' }, hit(0.9))).toBeNull();
+    expect(classify({ text: 'draw the widget' }, hit(Infinity))).toBeNull();
+  });
+
+  it('does not corroborate a long partial query or a broad short query with one incidental term', () => {
+    const term = (term: string, documents: number) => ({ term, documents, frequency: 1, original: true, expanded: false });
+    const hit: EvidenceCandidate = {
+      ...symbol, nameMatch: null, lexical: { documents: 16, length: 4, terms: [term('book', 3), term('my', 8)] },
+      observations: [{ channel: 'lexical', rank: 1, score: 1 }, { channel: 'semantic', rank: 1, score: 0.7 }],
+    };
+    expect(classify({ text: 'book a train' }, hit)).toBeNull();
+    const rare = { ...hit, lexical: { ...hit.lexical, terms: [term('book', 1), term('my', 8)] } };
+    expect(classify({ text: 'book my return trip' }, rare)).toBeNull();
+    expect(classify({ text: 'book a train' }, rare)).toBe('related');
+    expect(classify({ text: 'book my return trip' }, {
+      ...rare, lexical: { ...rare.lexical, terms: [term('book', 1), term('trip', 2)] },
+    })).toBe('related');
+  });
+
   it('proves only the complete, case-sensitive original declaration name', () => {
     for (const text of ['Panel.$move', '  `Panel.$move`  ', '"Panel.$move"', "'Panel.$move'"]) {
       expect(classify({ text }, symbol)).toBe('direct');

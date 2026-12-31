@@ -5,15 +5,16 @@ import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { snapshotCache } from './cache.js';
 import { bindingDigest } from './discovery.js';
+import { recipes } from './model-catalog.js';
 import { contextChange, failure, knownHead, observationState, observe, requireBinding, scopeOf, selectionFor, withEncoder } from './operations.js';
-import { queryPolicyVersion, rank } from './ranking.js';
+import { checkedRankingPolicy, defaultRankingPolicy, queryPolicyVersion, rank } from './ranking.js';
 import { checkedExclusions, checkedRetrievalPolicy, defaultRetrievalPolicy, retrievalChannels, retrieve } from './retrieval.js';
 import { EvidenceFailure, readSelection, selected } from './selection.js';
 import type { informationStore } from './store.js';
 import {
   SourceFailure, type CandidateResult, type Corpus, type EvidenceCandidate, type EvidenceQuery, type EvidenceResult,
   type EvidenceSelection, type InformationDeps,
-  type ResolvedEvidence, type RetrievalPolicy, type SnapshotKey,
+  type RankingPolicy, type ResolvedEvidence, type RetrievalPolicy, type SnapshotKey,
 } from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>>;
@@ -65,11 +66,11 @@ function queryFailure(error: unknown, signal: AbortSignal): NonNullable<Candidat
 }
 
 function checkedQuery(query: EvidenceQuery): EvidenceQuery {
-  const limit = query.limit ?? 8;
-  if (query.text.length > 8192 || !Number.isInteger(limit) || limit < 1 || (query.expanded?.length ?? 0) > 32 ||
+  const { limit } = query;
+  if (query.text.length > 8192 || (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) || (query.expanded?.length ?? 0) > 32 ||
     query.expanded?.some(term => term.length > 128)) throw new ApiFailure('INVALID_REQUEST');
   const excluded = checkedExclusions(query.excluded);
-  return { text: query.text, limit, expanded: query.expanded?.slice() ?? [], excluded };
+  return { text: query.text, ...(limit !== undefined && { limit }), expanded: query.expanded?.slice() ?? [], excluded };
 }
 
 async function discover(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus, query: EvidenceQuery, signal: AbortSignal,
@@ -85,6 +86,40 @@ async function discover(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus
         !vector.every(Number.isFinite) || Math.abs(Math.hypot(...vector) - 1) > 1e-5) throw new Error('MODEL_UNAVAILABLE');
     return retrieve(corpus, query, signal, { policy, channels, model: { vector, similarity: encoder.similarity } });
   });
+}
+
+function rankingModel({ embedding, descriptor }: Awaited<ReturnType<typeof checked>>) {
+  const selected = recipes.find(recipe => canonicalJson(recipe.descriptor) === descriptor);
+  if (selected && (!embedding.pack || (embedding.pack.id === selected.id && canonicalJson(embedding.pack.descriptor) === descriptor))) {
+    return selected.id;
+  }
+  // The control and weight-free adapters have no selectable pack.
+  if (!embedding.pack) {
+    const { modelId, modelRevision, inputRecipe } = embedding.descriptor;
+    if (modelId === 'Xenova/bge-small-en-v1.5' && modelRevision === 'ea104dacec62c0de699686887e3f920caeb4f3e3' &&
+      inputRecipe === '83564087a616c76904ea96a2123baf602d9892371bbe54b3204d1c62351e05fa') return 'bge';
+    if (modelRevision === 'a'.repeat(40) && ((modelId === 'fixture' && inputRecipe === 'fixture:batch16') ||
+      (modelId === 'fixture/test' && ['tokens:mean', 'tokens:cls'].includes(inputRecipe)))) return 'fixture';
+  }
+  throw new EvidenceFailure('INCOMPATIBLE');
+}
+
+function checkedRanking(input: RankingPolicy | undefined, policy: RetrievalPolicy) {
+  if (input === undefined) return;
+  try {
+    return checkedRankingPolicy(input, policy);
+  } catch {
+    throw new ApiFailure('INVALID_REQUEST');
+  }
+}
+
+async function rankedDiscovery(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus, query: EvidenceQuery, signal: AbortSignal,
+  policy: RetrievalPolicy, channels: typeof retrievalChannels, input: RankingPolicy | undefined) {
+  const model = rankingModel(ctx);
+  if (input && input.model !== model) throw new EvidenceFailure('INCOMPATIBLE');
+  const ranking = input ?? defaultRankingPolicy(model, policy);
+  const matches = await discover(ctx, corpus, query, signal, policy, channels);
+  return { matches, ranked: rank(query, matches, ranking) };
 }
 
 function admission(deps: InformationDeps, store: Store, ctx: Context) {
@@ -264,14 +299,16 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
       logEvent('debug', 'INFORMATION_CANDIDATES', { count });
     }
   }
-  async function search(owner: Requester, id: string, input: EvidenceQuery, signal: AbortSignal): Promise<EvidenceResult> {
+  async function search(owner: Requester, id: string, input: EvidenceQuery, signal: AbortSignal,
+    selection = defaultRetrievalPolicy, settings?: RankingPolicy): Promise<EvidenceResult> {
     const query = checkedQuery(input);
+    const policy = checkedRetrievalPolicy(selection);
+    const ranking = checkedRanking(settings, policy);
     const start = performance.now();
     try {
       using lease = await current(owner, id, signal, 'search');
       // Don't abort the lease on a model or ranking error before checking for a newer denial or drift.
-      const result = await discover(lease.ctx, lease.corpus, query, lease.signal, defaultRetrievalPolicy, channels)
-        .then(matches => ({ matches, ranked: rank(query, matches) }))
+      const result = await rankedDiscovery(lease.ctx, lease.corpus, query, lease.signal, policy, channels, ranking)
         .catch((error: unknown) => ({ error }));
       await lease.verify();
       lease.check();

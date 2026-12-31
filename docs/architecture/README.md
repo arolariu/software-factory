@@ -515,15 +515,34 @@ index (`EMPTY`), no candidates (`NO_MATCH`, including a blank query or all
 records excluded) and candidates with no admitted hits (`BELOW_THRESHOLD`)
 are not read failures. None of these results or a failure grants resolution.
 
-Query policy 2 [admits](../../src/server/slices/repository-information/admission.ts)
+`search` accepts the same optional `RetrievalPolicy` as `candidates`, followed
+by an optional `RankingPolicy`. The reader copies and checks explicit settings
+before the first read. It matches the ranking model to the verified encoder
+recipe, or chooses that recipe's defaults if no ranking policy was supplied.
+An unknown or mismatched recipe fails the search. Neither policy changes
+the index or authorizes additional reads.
+
+Query policy 3 [admits](../../src/server/slices/repository-information/admission.ts)
 **direct** support only for a literal declaration lookup. A related name,
 strong semantic similarity or sufficient lexical evidence can supply
 **related** context, not proof of behavior. A link alone never qualifies.
-Original name matches take priority over expansions. Reciprocal ranks
-from the direct channels, best link rank and stable ID break ties. The reader
-skips duplicate keys and same-file overlapping spans and returns up to
-eight hits by default (maximum 20). `rejected` counts failed admissions,
+Original name matches take priority over expansions. Each enabled direct
+channel contributes `weight / (constant + best rank)` once per evidence ID.
+Weights range from 0.01 to 100 (default 1); disabled channels require 0.
+The integer constant ranges from 1 to 1,000 (default 60). Best verified
+link rank and stable ID break ties. The reader skips duplicate keys and
+same-file overlapping spans after admission. The ranking limit is 1–20
+(default 8); a query may request fewer. `rejected` counts failed admissions,
 not suppressed copies, overlaps or hits beyond the limit.
+
+The two similarity floors are for semantic evidence alone and for
+corroboration of specific original lexical matches, respectively:
+Granite 97M 0.79/0.74, Granite 311M 0.84/0.79, Bekko A8M 0.38/0.25 and
+Bekko A25M 0.39/0.27. Settings may raise either floor up to 1, with the
+corroboration floor no higher than the standalone one. Both channels must
+rank a corroborated match in the top two by default (configurable from
+1 to 8). A strong full lexical match can qualify without semantic retrieval.
+There is no minimum number of results.
 
 With related hits alone, `PARTIAL_EVIDENCE` warns that the results may not
 answer the question. Gaps mark offsets of simple quoted names missing from
@@ -546,7 +565,7 @@ It rechecks the digest of a selected Markdown span and returns its exact
 UTF-8 byte range. For a declaration it returns just the sanitized signature.
 Neither the handle nor an evidence ID grants access by itself.
 
-The [offline ranking evaluation](../../evals/README.md#ranking-v1) separates
+The offline ranking evaluation (`evals/README.md`, Ranking v1) separates
 discovery, pre-admission order and exact resolved evidence. It compares
 each model against frozen original readers, independently of fixed
 candidate replays. Historical regressions are not calibration inputs.

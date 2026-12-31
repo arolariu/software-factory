@@ -3,7 +3,7 @@ import type { InformationStatusDto } from '../../../shared/slices/repository-inf
 import type { Requester } from '../../../shared/core/types.js';
 import type SQLite from 'better-sqlite3';
 import type { githubPublication } from './github-publication.js';
-import type { rank } from './ranking.js';
+import type { queryPolicyVersion, rank } from './ranking.js';
 import type { packStore } from './packs.js';
 import type { IndexedFile } from './shards.js';
 
@@ -135,6 +135,17 @@ export interface RetrievalPolicy {
   readonly perChannel: number;
   readonly graphSeeds: number;
   readonly graphFanOut: number;
+}
+
+export interface RankingPolicy {
+  readonly version: typeof queryPolicyVersion;
+  readonly model: string;
+  readonly weights: Readonly<Record<'exact' | 'lexical' | 'semantic', number>>;
+  readonly constant: number;
+  readonly limit: number;
+  readonly threshold: number;
+  readonly corroboration: number;
+  readonly corroborationRank: number;
 }
 
 type NameMatch = 'literal' | 'folded' | 'suffix' | null;

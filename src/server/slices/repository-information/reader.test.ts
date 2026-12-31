@@ -12,7 +12,8 @@ import { cpuFixture, syntheticEmbedding, syntheticEncoder } from './encoder.test
 import { evaluationFixture, reviewAll } from './evaluation.test-helper.js';
 import { githubPublication } from './github-publication.js';
 import { githubSource } from './github-source.js';
-import { createRepositoryInformationModule } from './module.js';
+import { recipes } from './model-catalog.js';
+import { createRepositoryInformationModule, defaultRankingPolicy } from './module.js';
 import { operations } from './operations.js';
 import { treeDigest } from './publication.js';
 import * as ranking from './ranking.js';
@@ -64,6 +65,69 @@ function pauseTree(git: Awaited<ReturnType<InformationDeps['access']>>['git']) {
   });
   return { started: started.promise, resume: finish.resolve };
 }
+
+it('copies both policies before access and never opens a disabled semantic channel or grants truncated hits', async () => {
+  const { service, owner, id, index, deps } = await fixture(new Map([
+    ['one.js', 'export function WindUp() {}'], ['two.js', 'export function Unwind() {}'],
+  ]));
+  onTestFinished(service.stop);
+  await index();
+  const channels = { ...retrieval.defaultRetrievalPolicy, semantic: false, lexical: false, graph: false };
+  const settings = { ...defaultRankingPolicy('fixture', channels), limit: 1 };
+  const policy = { ...settings, weights: { ...settings.weights } };
+  const input = { text: 'WindUp', expanded: ['Unwind'] };
+  using access = vi.spyOn(deps, 'access');
+  using open = vi.spyOn(deps.embedding, 'open');
+  for (const invalid of [{ ...settings, limit: 21 }, { ...settings, threshold: NaN }, defaultRankingPolicy('fixture')]) {
+    await expect(service.search(owner, id, input, signal, channels, invalid)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  expect(access).not.toHaveBeenCalled();
+  const pending = service.search(owner, id, input, signal, channels, policy);
+  channels.semantic = true;
+  policy.limit = 20;
+  policy.weights.exact = 0;
+  const result = await pending;
+  expect(result.hits.map(hit => hit.title)).toEqual(['WindUp']);
+  channels.semantic = false;
+  const all = await service.search(owner, id, input, signal, channels);
+  expect(all.hits.map(hit => hit.title)).toEqual(['WindUp', 'Unwind']);
+  expect(open).not.toHaveBeenCalled();
+  const resolve = (index: number) => service.resolve(owner, id, { snapshot: result.snapshot!, id: all.hits[index]!.id }, signal);
+  await expect(resolve(1)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await expect(resolve(0)).resolves.toMatchObject({ text: 'WindUp()' });
+});
+
+it('binds the selected admission profile to the checked recipe, not the process default or caller', async () => {
+  const files = new Map([['music.md', '# Orchestra\nStrings and woodwinds']]);
+  const encoder = syntheticEncoder();
+  encoder.similarity = () => 0.55;
+  const pack = recipes.find(recipe => recipe.id === 'bekko8')!;
+  const selected = syntheticEmbedding({ ...encoder, descriptor: pack.descriptor });
+  const binding = { ...syntheticEmbedding(), forConnection: () => selected };
+  const { service, owner, connectionId: id, index } = await evaluationFixture(files, binding);
+  onTestFinished(service.stop);
+  await index();
+  const input = { text: '乐器' };
+  const search = (model: string, threshold: number) => service.search(owner, id, input, signal, retrieval.defaultRetrievalPolicy,
+    { ...defaultRankingPolicy(model), threshold });
+  const result = await service.search(owner, id, input, signal);
+  expect(result).toMatchObject({ reason: null, support: 'related', warning: 'PARTIAL_EVIDENCE' });
+  await expect(search('granite', 0.9)).resolves.toMatchObject({ reason: 'INCOMPATIBLE', hits: [], snapshot: null });
+  await expect(search('bekko8', 0.8)).resolves.toMatchObject({ reason: 'BELOW_THRESHOLD', hits: [], snapshot: null });
+  await expect(service.resolve(owner, id, { snapshot: result.snapshot!, id: result.hits[0]!.id }, signal))
+    .resolves.toMatchObject({ text: files.get('music.md') });
+});
+
+it('rejects unknown input recipes rather than using a known model threshold', async () => {
+  const descriptor = { ...recipes[0]!.descriptor, inputRecipe: 'f'.repeat(64) };
+  const embedding = syntheticEmbedding({ ...syntheticEncoder(), descriptor });
+  const { service, owner, connectionId: id, index } = await evaluationFixture(texts, embedding);
+  onTestFinished(service.stop);
+  await index();
+  await expect(service.search(owner, id, { text: '海温' }, signal)).resolves.toMatchObject({
+    reason: 'INCOMPATIBLE', hits: [], snapshot: null,
+  });
+});
 
 it('authorizes only selected hits from one checked search, not rejected or truncated candidates', async () => {
   const files = new Map([

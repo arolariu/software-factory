@@ -1,5 +1,5 @@
 import { classify, nameGaps } from './admission.js';
-import type { EvidenceCandidate, EvidenceQuery } from './types.js';
+import type { EvidenceCandidate, EvidenceQuery, RankingPolicy, RetrievalPolicy } from './types.js';
 
 type Observation = EvidenceCandidate['observations'][number];
 
@@ -12,8 +12,69 @@ interface RankedEvidence {
   queryPolicyVersion: number;
 }
 
-export const queryPolicyVersion = 2;
+export const queryPolicyVersion = 3;
 const strength = { literal: 3, folded: 2, suffix: 1 };
+const fusionDefaults = { constant: 60, weights: { exact: 1, lexical: 1, semantic: 1 } };
+const versionTwo = { ...fusionDefaults, version: 2, threshold: 0.8, corroboration: 0.6, corroborationRank: 2, limit: 8 };
+
+// Lower scores require independent lexical agreement. Policy changes can
+// tighten these floors, not turn "nearest" into evidence for every query.
+const calibration = new Map<string, Pick<RankingPolicy, 'threshold' | 'corroboration'>>([
+  ['granite', { threshold: 0.79, corroboration: 0.74 }],
+  ['granite311', { threshold: 0.84, corroboration: 0.79 }],
+  ['bekko8', { threshold: 0.38, corroboration: 0.25 }],
+  ['bekko25', { threshold: 0.39, corroboration: 0.27 }],
+  ['bge', { threshold: 0.65, corroboration: 0.55 }],
+  ['fixture', { threshold: 0.8, corroboration: 0.6 }],
+]);
+
+function fields(value: object, names: readonly string[]) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === names.length && keys.every(key => names.includes(key));
+}
+
+function bounded(value: number, minimum: number, maximum: number) {
+  return Number.isFinite(value) && value >= minimum && value <= maximum;
+}
+
+function checkedWeights(input: RankingPolicy['weights'], channels?: RetrievalPolicy) {
+  const names = ['exact', 'lexical', 'semantic'] as const;
+  if (!fields(input, names)) throw new RangeError('INVALID_REQUEST');
+  const { exact, lexical, semantic } = input;
+  const weights = { exact, lexical, semantic };
+  if (!(exact || lexical || semantic)) throw new RangeError('INVALID_REQUEST');
+  for (const channel of names) {
+    const weight = weights[channel];
+    if ((weight !== 0 && !bounded(weight, 0.01, 100)) || (channels && channels[channel] !== (weight > 0))) {
+      throw new RangeError('INVALID_REQUEST');
+    }
+  }
+  return Object.freeze(weights);
+}
+
+export function checkedRankingPolicy(input: RankingPolicy, channels?: RetrievalPolicy): RankingPolicy {
+  if (!fields(input, ['version', 'model', 'weights', 'constant', 'limit', 'threshold', 'corroboration', 'corroborationRank'])) {
+    throw new RangeError('INVALID_REQUEST');
+  }
+  const { version, model, constant, limit, threshold, corroboration, corroborationRank } = input;
+  const floor = calibration.get(model);
+  if (version !== queryPolicyVersion || !floor || !bounded(threshold, floor.threshold, 1) || !bounded(corroboration, floor.corroboration, threshold) ||
+    !Number.isInteger(constant) || !bounded(constant, 1, 1000) || !Number.isInteger(limit) || !bounded(limit, 1, 20) ||
+    !Number.isInteger(corroborationRank) || !bounded(corroborationRank, 1, 8)) throw new RangeError('INVALID_REQUEST');
+  const weights = checkedWeights(input.weights, channels);
+  return Object.freeze({ version, model, weights, constant, limit, threshold, corroboration, corroborationRank });
+}
+
+export function defaultRankingPolicy(model: string, channels?: RetrievalPolicy): RankingPolicy {
+  const floors = calibration.get(model);
+  if (!floors) throw new RangeError('INVALID_REQUEST');
+  const weights = channels ? { exact: +channels.exact, lexical: +channels.lexical, semantic: +channels.semantic } :
+    fusionDefaults.weights;
+  return checkedRankingPolicy({
+    version: queryPolicyVersion, model, weights, constant: fusionDefaults.constant, limit: 8, ...floors, corroborationRank: 2,
+  }, channels);
+}
 
 function namePriority({ nameMatch, expandedNameMatch }: EvidenceCandidate) {
   if (nameMatch) return 3 + strength[nameMatch];
@@ -33,13 +94,15 @@ function groupById(candidates: readonly EvidenceCandidate[]) {
       // Preserve distinct link origins for resolution, not as extra votes.
       const key = item.channel === 'graph' ? `graph:${item.originId}` : item.channel;
       const previous = group.best.get(key);
-      if (!previous || item.rank < previous.rank) group.best.set(key, item);
+      if (!previous || item.rank < previous.rank || (item.rank === previous.rank && item.score > previous.score)) {
+        group.best.set(key, item);
+      }
     }
   }
   return groups.values();
 }
 
-function score(hit: EvidenceCandidate, best: ReadonlyMap<string, Observation>) {
+function score(hit: EvidenceCandidate, best: ReadonlyMap<string, Observation>, policy: Pick<RankingPolicy, 'weights' | 'constant'>) {
   // Add in rank order so equivalent rank multisets tie even in floating point.
   const observations = [...best]
     .sort(([keyA, a], [keyB, b]) => a.rank - b.rank || compare(keyA, keyB))
@@ -49,7 +112,11 @@ function score(hit: EvidenceCandidate, best: ReadonlyMap<string, Observation>) {
   for (const { channel, rank } of observations) {
     // A link derives from a direct seed. Use it for navigation after direct RRF.
     if (channel === 'graph') graph = Math.min(graph, rank);
-    else fusion += 1 / (60 + rank);
+    else {
+      const weight = policy.weights[channel];
+      if (!weight) throw new RangeError('INVALID_REQUEST');
+      fusion += weight / (policy.constant + rank);
+    }
   }
   return { hit: { ...hit, observations }, name: namePriority(hit), fusion, graph };
 }
@@ -68,27 +135,34 @@ function select<T extends ReturnType<typeof score>>(ranked: T[]) {
   return selected;
 }
 
-export function selectCandidates(_query: EvidenceQuery, candidates: readonly EvidenceCandidate[]): readonly EvidenceCandidate[] {
-  return select(Array.from(groupById(candidates), ({ hit, best }) => score(hit, best)));
+export function selectCandidates(_query: EvidenceQuery, candidates: readonly EvidenceCandidate[],
+  input?: RankingPolicy): readonly EvidenceCandidate[] {
+  // Pre-admission ordering needs no model, threshold or result limit.
+  const policy = input === undefined ? fusionDefaults : checkedRankingPolicy(input);
+  return select(Array.from(groupById(candidates), ({ hit, best }) => score(hit, best, policy)));
 }
 
-export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidate[]): RankedEvidence {
-  const { limit = 8 } = query;
+/** @deprecated The two-argument API is the unbound policy-2 calculation, not a model-specific search. */
+export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidate[]): RankedEvidence;
+export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidate[], policy: RankingPolicy): RankedEvidence;
+export function rank(query: EvidenceQuery, candidates: readonly EvidenceCandidate[], ...settings: [] | [RankingPolicy]): RankedEvidence {
+  const policy = settings.length ? checkedRankingPolicy(settings[0]) : versionTwo;
+  const { limit = policy.limit } = query;
   if (!Number.isInteger(limit) || limit < 1) throw new RangeError('INVALID_REQUEST');
   const eligible = [];
   let rejected = 0;
   // Channel fragments of one ID can corroborate each other. A rejected ID
   // must not suppress an eligible copy or overlapping span.
   for (const { hit, best } of groupById(candidates)) {
-    const item = score(hit, best);
-    const support = classify(query, item.hit);
+    const item = score(hit, best, policy);
+    const support = classify(query, item.hit, policy);
     if (support) eligible.push({ ...item, hit: { ...item.hit, support } });
     else rejected++;
   }
-  const hits = select(eligible).slice(0, Math.min(20, limit));
+  const hits = select(eligible).slice(0, Math.min(policy.version === 2 ? 20 : policy.limit, limit));
   const support = hits.some(hit => hit.support === 'direct') ? 'direct' : hits.length ? 'related' : 'none';
   return {
-    hits, support, rejected, queryPolicyVersion,
+    hits, support, rejected, queryPolicyVersion: policy.version,
     warning: support === 'related' ? 'PARTIAL_EVIDENCE' : null,
     gaps: support === 'related' ? nameGaps(query.text, hits) : [],
   };

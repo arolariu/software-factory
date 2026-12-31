@@ -7,8 +7,9 @@ import { informationStore } from './store.js';
 import type { InformationDeps } from './types.js';
 
 export { checkedRetrievalPolicy, defaultRetrievalPolicy } from './retrieval.js';
+export { checkedRankingPolicy, defaultRankingPolicy, queryPolicyVersion } from './ranking.js';
 export { EvidenceFailure } from './selection.js';
-export type { EvidenceQuery, EvidenceResult, EvidenceSelection, ResolvedEvidence, RetrievalPolicy } from './types.js';
+export type { EvidenceQuery, EvidenceResult, EvidenceSelection, RankingPolicy, ResolvedEvidence, RetrievalPolicy } from './types.js';
 export { githubPublication } from './github-publication.js';
 export { githubSource, githubSourceMetadata } from './github-source.js';
 export { packStore } from './packs.js';
