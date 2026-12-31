@@ -78,6 +78,9 @@
   } = $props();
 
   const run = $derived(detail.run);
+  // Classic Git has no repository token. On GitHub either grant can require reauthorization.
+  const reconnect = $derived(detail.attention?.code === 'ACCESS_LOST' ? 'repository'
+    : detail.localGit && detail.attention?.code === 'REAUTH_REQUIRED' ? 'copilot' : 'either');
   let cancelSkip = $state<HTMLButtonElement>();
   $effect(() => { if (confirmingSkipPieceId) cancelSkip?.focus(); });
   const pendingItems: readonly PendingItemDto[] = $derived(detail.pendingItems ?? []);
@@ -264,13 +267,17 @@
           {/if}
         </article>
       {:else}
+        {@const scoped = item.type === 'reconnect' && reconnect !== 'either'}
+        {@const reason = scoped ? (reconnect === 'repository' ? 'Repository access lost' : 'Copilot access expired')
+          : item.id === 'conflict-recheck' && detail.attention?.code !== 'PULL_HEAD_INVALID' && item.detail === 'Check the pull request on GitHub, then recheck.'
+            ? 'Check the pull request on GitHub.' : item.detail}
         <article id={`pending-${item.id}`} class="sheet pending-card" data-kind={item.kind}>
           <div class="pending-body">
             <div class="pending-meta">
               <StatusChip status={{ family: pendingFamily(item.kind), label: item.label }} />
-              <span class="muted">{`${item.id === 'conflict-recheck' && detail.attention?.code !== 'PULL_HEAD_INVALID' && item.detail === 'Check the pull request on GitHub, then recheck.' ? 'Check the pull request on GitHub.' : item.detail} · `}</span><When at={item.since} ago />
+              <span class="muted">{reason} · </span><When at={item.since} ago />
             </div>
-            {#if pendingCopy(item, detail.attention?.note ?? null) !== item.detail}
+            {#if !scoped && pendingCopy(item, detail.attention?.note ?? null) !== item.detail}
               <p class="pending-copy">{pendingCopy(item, detail.attention?.note ?? null)}</p>
             {/if}
           </div>
@@ -364,8 +371,10 @@
               <a class="control-link" href={teamRunsSettingsHref}>Open Settings</a>
             {:else if item.type === 'reconnect'}
               <div class="inline-actions">
-                <a class="control-link" href="/settings#connections">Reconnect Copilot</a>
-                {#if detail.attention?.code !== 'COPILOT_REAUTH_REQUIRED'}
+                {#if reconnect !== 'repository'}
+                  <a class="control-link" href="/settings#connections">Reconnect Copilot</a>
+                {/if}
+                {#if reconnect !== 'copilot'}
                   <a class="control-link" href={detail.meta ? repositoryHref(detail.meta.connectionId) : '/repositories'}>Reconnect repository</a>
                 {/if}
               </div>
