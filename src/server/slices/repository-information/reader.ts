@@ -224,9 +224,14 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
     let count = 0;
     try {
       using lease = await current(owner, id, signal);
-      const matches = await discover(lease.ctx, lease.corpus, query, lease.signal, policy, channels).catch(lease.failed);
+      const matches = await discover(lease.ctx, lease.corpus, query, lease.signal, policy, channels).catch((error: unknown) => {
+        // A busy query encoder says nothing about the snapshot. Recheck its binding before reporting the failure.
+        if (error instanceof Error && error.message === 'MODEL_UNAVAILABLE') return error;
+        return lease.failed(error);
+      });
       await lease.verify();
       lease.check();
+      if (matches instanceof Error) throw matches;
       const reason = !lease.corpus.entries.length ? 'EMPTY' : matches.length ? null : 'NO_MATCH';
       const snapshot = lease.grants.issue(matches, query.excluded);
       count = matches.length;

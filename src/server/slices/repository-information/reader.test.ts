@@ -6,7 +6,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson } from '../../core/security/digest.js';
 import * as telemetry from '../../core/telemetry/logger.js';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
-import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
+import { cpuFixture, syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture, reviewAll } from './evaluation.test-helper.js';
 import { githubPublication } from './github-publication.js';
 import { githubSource } from './github-source.js';
@@ -437,6 +437,35 @@ it('still reproduces adopted v5 bytes for a cold lexical search and never opens 
   expect(open).toHaveBeenCalledTimes(2);
   expect(release).toHaveBeenCalledOnce();
   expect(state.writes).toBe(1);
+});
+
+it('isolates encoder queue overflow from admitted queries, warm leases and lexical grants', async () => {
+  const { reader, owner, id, deps, current, index, state } = await fixture(new Map([['guide.md', 'guide']]));
+  const cpu = await cpuFixture();
+  onTestFinished(cpu.close);
+  deps.embedding = cpu;
+  await index();
+  const query = { text: 'guide' };
+  const lexical = { ...retrieval.defaultRetrievalPolicy, exact: false, semantic: false, graph: false };
+  const grant = await reader.candidates(owner, id, query, signal, lexical);
+  const selection = { snapshot: grant.snapshot!, id: grant.candidates[0]!.id };
+  using lease = await current();
+  const { reads } = state;
+  const blocker = await cpu.open(signal);
+  const pending = Array.from({ length: 10 }, () => reader.candidates(owner, id, query, signal));
+  const unavailable = { reason: 'MODEL_UNAVAILABLE', candidates: [], snapshot: null };
+  try {
+    expect(await Promise.race(pending)).toEqual(unavailable);
+    // Check before eight successful searches would normally evict the oldest grant.
+    await expect.soft(reader.resolve(owner, id, selection, signal)).resolves.toMatchObject({ text: 'guide' });
+  } finally {
+    await blocker.release();
+  }
+  const results = await Promise.all(pending);
+  expect.soft(results.filter(result => result.reason !== null)).toEqual([unavailable, unavailable]);
+  await expect.soft(lease.verify()).resolves.toBeUndefined();
+  expect((await reader.candidates(owner, id, query, signal, lexical)).reason).toBeNull();
+  expect(state.reads).toBe(reads);
 });
 
 it('refuses out-of-budget observations from a selected adapter instead of issuing an oversized grant', async () => {

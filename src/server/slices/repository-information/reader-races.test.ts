@@ -1,5 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
 import { githubSource } from './github-source.js';
 
@@ -34,6 +35,22 @@ it('does not issue a grant after another request observes a replacement principa
   await expect(service.resolve(owner, id, first, signal)).rejects.toMatchObject({ code: 'UNVERIFIED' });
   expect(read).not.toHaveBeenCalled();
   expect((await search()).reason).toBeNull();
+});
+
+it.each(['ACCESS_DENIED', 'INCOMPATIBLE'] as const)('rechecks the binding on failed inference and retires it on %s', async reason => {
+  const { owner, id, service, deps, state, search, selection } = await fixture();
+  const first = await selection();
+  const original = deps.embedding;
+  const encoder = await original.open(signal);
+  vi.spyOn(encoder, 'query').mockImplementationOnce(async () => {
+    if (reason === 'ACCESS_DENIED') state.allowed = false;
+    else deps.embedding = syntheticEmbedding(syntheticEncoder(2));
+    throw new Error('MODEL_UNAVAILABLE');
+  });
+  expect(await search()).toEqual({ reason, candidates: [], snapshot: null });
+  state.allowed = true;
+  deps.embedding = original;
+  await expect(service.resolve(owner, id, first, signal)).rejects.toMatchObject({ code: 'UNVERIFIED' });
 });
 
 it.each(['author', 'generation', 'pin'])('retires a previous grant on %s drift even if the next reader probe fails', async field => {

@@ -491,7 +491,9 @@ search skips query inference and opens no model on a warm read. A cold
 adopted version 5 snapshot still requires an exact local rebuild, including
 its vectors. Indexing, verification and search share one bounded encoder
 runtime. A failed channel fails the query rather than returning partial
-observations.
+observations. If the query encoder is unavailable, the reader still checks
+the live binding. A full encoder queue alone does not retire the snapshot,
+other readers or existing grants.
 
 Query exclusions remove evidence IDs, entire source IDs and equivalent
 copies before channel limits and traversal. Approved corpus statistics stay
