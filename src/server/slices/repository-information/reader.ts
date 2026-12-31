@@ -21,6 +21,12 @@ type Context = Awaited<ReturnType<typeof observe>>;
 type Store = ReturnType<typeof informationStore>;
 type ActiveRead = { id: string; controller: AbortController; cacheKey?: SnapshotKey };
 
+function searchReason(corpus: Corpus, matches: readonly EvidenceCandidate[], hits: EvidenceResult['hits']): EvidenceResult['reason'] {
+  if (!corpus.entries.length) return 'EMPTY';
+  if (!matches.length) return 'NO_MATCH';
+  return hits.length ? null : 'BELOW_THRESHOLD';
+}
+
 function reportSearch(start: number, matches: readonly EvidenceCandidate[], result: EvidenceResult) {
   const counts = { exact: 0, lexical: 0, semantic: 0, graph: 0 };
   for (const match of matches) {
@@ -348,8 +354,7 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
         throw new EvidenceFailure('INCOMPATIBLE');
       }
       const { matches, ranked } = result;
-      const reason = !lease.corpus.entries.length ? 'EMPTY' : !matches.length ? 'NO_MATCH' :
-        !ranked.hits.length ? 'BELOW_THRESHOLD' : null;
+      const reason = searchReason(lease.corpus, matches, ranked.hits);
       const snapshot = ranked.hits.length ? lease.grants.issue(ranked.hits, query.excluded) : null;
       return reportSearch(start, matches, { ...ranked, reason, snapshot });
     } catch (error) {

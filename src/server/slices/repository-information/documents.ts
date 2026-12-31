@@ -184,13 +184,15 @@ export function extractDocument(file: SourceFile, text: string, budget?: Passage
 export function referenceKeys({ file, links, records }: ExtractedFile, allowed: (path: string) => boolean,
   catalog = languagePacks, legacyGraph = false): AnalyzedFile['links'] {
   let cursor = 0;
-  return links.flatMap(({ url, definition, ...origin }) => {
-    if (definition && !legacyGraph) {
-      while (cursor < records.length && records[cursor]!.end <= origin.start) cursor++;
-      const passage = records[cursor];
-      if (!passage || passage.start > Math.min(origin.start, definition.start) ||
-        passage.end < Math.max(origin.end, definition.end)) return [];
-    }
+  function included({ start, end, definition }: ExtractedFile['links'][number]) {
+    if (!definition || legacyGraph) return true;
+    while (cursor < records.length && records[cursor]!.end <= start) cursor++;
+    const passage = records[cursor];
+    return passage && passage.start <= Math.min(start, definition.start) && passage.end >= Math.max(end, definition.end);
+  }
+  return links.flatMap(link => {
+    if (!included(link)) return [];
+    const { url, kind, start, end } = link;
     const [relative, anchor, extra] = url.split('#');
     if (extra !== undefined) return [];
     try {
@@ -202,7 +204,7 @@ export function referenceKeys({ file, links, records }: ExtractedFile, allowed: 
       const format = formatFor(path, catalog);
       const document = catalog.some(pack => pack.id === format && pack.adapter === 'markdown');
       const anchorId = name ? sha256Hex(document ? name.toLowerCase() : name) : null;
-      return [{ ...origin, pathId: sha256Hex(path), anchorId }];
+      return [{ kind, start, end, pathId: sha256Hex(path), anchorId }];
     } catch (error) {
       if (error instanceof URIError) return [];
       throw error;
