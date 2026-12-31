@@ -544,9 +544,54 @@ Disconnect to retire the local copy. Classic Git uses its existing repository.
 
 In **Repositories**, pick the connection and open **Information** for its
 **Repository index**. The separate Factory **Information** page describes runtimes.
+You can use Fast drafting without an index, downloads or a local model.
+
+### Choose Information settings
+
+**Factory defaults** at the top of Repositories applies even before you connect
+a repository. Edit the defaults, then choose **Review impact**. Check which
+repositories need a new index and which will use the changes on their next
+search. **Save Factory defaults** applies only that preview. Editing a value
+requires another preview. If an inherited change conflicts with an override,
+adjust the override first. **Reset to release defaults** prepares a change
+for review; it does not save.
+
+On a repository's **Information** tab, change a value to override it, or
+select **Override** beside **Factory default** to pin the current value. **Use default**
+removes just that override. **Reset all to Factory defaults** restores
+inheritance for this connection. Choose **Save settings** to apply the edits.
+If settings or access changed elsewhere, your edits stay visible. Check them
+before **Reload settings** replaces them. The repository picker and section
+tabs ask before discarding unsaved edits. Changing repositories does not change
+the work scope.
+
+- **Languages and documents** controls eligibility, never permission. Automatic
+  detection considers every supported format. You can explicitly choose
+  automatic detection even when the factory uses a narrower list. Disabling
+  a format clears its folder approvals. Enabling it again does not restore them.
+- **Embedding model** lists each release recipe's size. Held models are not
+  available for selection or download. Only Granite 97M Multilingual R2 is
+  ready in this release. Changing the effective model or formats requires
+  reviewing folders and rebuilding before using the new index.
+- **Retrieval** and **Ranking** affect subsequent searches without re-indexing.
+  Keep at least one direct channel on. Its weight must be positive; disabled
+  channels need zero weight. Switching a channel sets its weight too. Each
+  weight can inherit separately. Model-specific minimum scores still apply;
+  the corroboration score cannot exceed the semantic threshold. **Fixed limits**
+  shows the recipe and safety bounds you cannot change.
+
+The estimate assumes all enabled formats and excludes already installed
+bytes where known. It can overestimate when files are shared. Opening the
+tab, changing settings and saving never fetch packs, approve folders or
+publish a Git ref. Review folders for the exact costs.
+
+### Review folders and publish
+
 Choose **Review folders and formats**. GitHub uses the committed default
 branch. Classic Git uses the connected target branch, not uncommitted files.
 Review lists the tree and reads committed ignore rules, not document contents.
+Detected counts are shown before the format filter. Only enabled formats
+appear in the folder choices.
 It shows file counts and sizes for each folder and format, 100 groups per page.
 **Repository root** means files at the top level. Folder names start with
 `./`, even if the folder is named `Repository root`.
@@ -758,6 +803,26 @@ object store and an isolated index, never the checkout or an upstream.
   first. For a newer format, update the factory instead of downgrading the branch.
 - If the verified branch disappears, restore the verified head and recheck.
   Removing content from the latest index does not erase prior commits.
+
+### Manage pack storage
+
+Open **Repositories → Factory defaults → Pack storage**. **Refresh storage**
+checks files on the factory host without contacting a distribution server.
+The total counts shared files once. The inventory shows installed, partial,
+damaged and missing packs, including packs in use. Affected repositories can
+include connections with automatic format detection, even before indexing.
+
+**Review download** shows the versions, licenses, exact missing and reusable
+files, sources and disk needs. **Download missing files** confirms only this
+installation. While it runs, check file progress or choose **Cancel download**.
+Verified files stay available. No model selection, approval or indexing changes.
+
+Use **Review removal** for an idle pack. Check affected repositories and
+shared files before **Remove installed files**. Other packs can become
+incomplete. There is no automatic eviction. After interruption, some files may
+already have been removed. Check the refreshed inventory before trying again.
+Each review expires after five minutes. **Retry pack review** obtains a new
+plan, not another transfer or deletion. Confirm again only after checking it.
 
 ### Provision language packs offline
 

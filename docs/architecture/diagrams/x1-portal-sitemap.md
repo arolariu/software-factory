@@ -48,6 +48,7 @@ flowchart LR
   Factory --> Info["Information · /information · optional record and short"]
   Factory --> Repositories["Repositories · /repositories · optional ?connection="]
   Repositories --> Connect["Connect repository · GitHub.com or Classic Git"]
+  Repositories --> InformationDefaults["Factory defaults · Information settings and pack storage"]
   Repositories --> Repository["Connection · Artifact branch · Local copy on GitHub.com · Information"]
   Repository -->|Review drift| Jobs
   Factory --> Jobs["Jobs · /jobs · optional ?job="]
@@ -87,7 +88,8 @@ asks before discarding unsaved edits. Switching tabs alone keeps those edits.
 Repositories uses `?connection=` rather than work scope `?repo=`. Its picker
 and tabs replace the current view, so Back returns to the previous page.
 `#connect` opens the connection form; `#artifact-branch`, `#local-copy` and
-`#information` open applicable sections. Stale connection links require a
+`#information` open applicable sections. `#defaults` opens factory-wide
+Information settings and pack storage, even before connecting. Stale connection links require a
 fresh choice rather than showing a different repository's index.
 Information links can select a published topic, for
 example `/information?record=github-plan&short=1#information-report`. Searches,

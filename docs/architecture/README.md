@@ -365,6 +365,16 @@ before the first layout and route reads. Navigation events use route templates, 
 
 ### Repository information
 
+The [Repositories page](../../src/web/slices/repositories/RepositoriesPage.svelte)
+opens [Information settings](../../src/web/slices/repository-information/InformationSettings.svelte)
+for one verified connection or the factory. The editor keeps unsaved changes
+in memory. Internal picker and tab changes guard them separately from a route
+leave. The portal reads the catalog and local inventory for estimates, not a
+download plan. It rechecks the binding and saved revisions before discovery
+and after confirmation. The server remains authoritative about the scope
+and files at dispatch. See the [owner flow](../operations.md#choose-information-settings)
+and [pack management](../operations.md#manage-pack-storage).
+
 Owner-only `GET /api/repository-information/defaults` and
 `GET /api/connections/:id/repository-information/configuration` expose the
 [versioned settings](../../src/shared/slices/repository-information/configuration.ts)
