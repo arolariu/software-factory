@@ -1,7 +1,6 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
   import type {
-    AuthorizationIntent,
     CatalogModelDto,
     CopilotAccountsDto,
     MeDto,
@@ -9,7 +8,7 @@
   import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
   import type { ModelRole } from '../../../shared/slices/runs/constants.js';
   import { DEFAULT_FACTORY_MANAGED_CONCURRENT } from '../../../shared/slices/settings/constants.js';
-  import type { FlowStatus, InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
+  import type { InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
   import type { RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { readCopilotCatalog, requestVersion } from '../../shell/http/client.js';
@@ -22,22 +21,22 @@
   import { tabKeys } from '../../shell/ui/keys.js';
   import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
   import {
-    cancelDeviceFlowAction, checkDeviceFlowAction, disconnectRepositoryAction, fetchConnections,
     fetchSetupStatus, inspectCatalogAction,
-    pairBrowserAction, runArtifactBranchLifecycleAction, saveRunDefaultsAction, saveTeamRunsAction,
-    setDefaultCopilotAction, startDeviceFlowAction, toggleRepositoryPolicyAction,
+    pairBrowserAction, saveRunDefaultsAction, saveTeamRunsAction,
+    setDefaultCopilotAction, toggleRepositoryPolicyAction,
   } from './api.js';
   import AgenticSettingsTab from './components/AgenticSettingsTab.svelte';
-  import ConnectionsSettingsTab, { disconnectBinding, disconnectRequest } from './components/ConnectionsSettingsTab.svelte';
+  import ConnectionsSettingsTab from './components/ConnectionsSettingsTab.svelte';
+  import { createDeviceFlow } from './device-flow.svelte.js';
   import DesktopSettingsTab from './components/DesktopSettingsTab.svelte';
   import RuntimesSettingsTab from './components/RuntimesSettingsTab.svelte';
   import SetupClaimPanel from './components/SetupClaimPanel.svelte';
   import {
-    agenticTabSummary, ARTIFACT_POLL_INTERVAL_MS, connectionsTabSummary, DEFAULT_PHASE_PANE_WIDTH_PX, desktopTabSummary,
-    MANAGEMENT_TELEMETRY_COMPONENT, MAX_ARTIFACT_POLL_ATTEMPTS, runtimesTabSummary, SETTINGS_ACTION_ERROR_MESSAGE, SETTINGS_SAVED_TOAST_MESSAGE,
+    agenticTabSummary, connectionsTabSummary, DEFAULT_PHASE_PANE_WIDTH_PX, desktopTabSummary,
+    MANAGEMENT_TELEMETRY_COMPONENT, runtimesTabSummary, SETTINGS_ACTION_ERROR_MESSAGE, SETTINGS_SAVED_TOAST_MESSAGE,
   } from './constants.js';
   import type {
-    ArtifactBranchAction, CopilotCatalogInspection, DeviceApprovalFlow,
+    CopilotCatalogInspection,
     RunModelsState, RuntimeTab, SettingsSnapshot,
   } from './types.js';
 
@@ -48,7 +47,6 @@
   } = $props();
 
   let activeTab = $state<SettingsTab>('connections');
-  let repo = $state('');
   let phase = $state<ModelRole>('planner');
   let phaseWidth = $state(DEFAULT_PHASE_PANE_WIDTH_PX);
   let runtime = $state<RuntimeTab>('github');
@@ -78,10 +76,6 @@
   const modelAccountId = $derived(runModelsAccount?.id);
   const modelAccountState = $derived(runModelsAccount?.state);
 
-  let postConnectPoll = $state(false);
-  let artifactPollAttempts = $state(0);
-  let flow = $state<DeviceApprovalFlow>();
-  let flowState = $state<FlowStatus['state']>('pending');
   let code = $state('');
   let teamRunsMode = $state<InstanceSettings['teamRuns']>('all');
   let visualEvidenceEnabled = $state(false);
@@ -96,6 +90,9 @@
     applySettings(outcome.value);
   });
   const busy = $derived(acting || (!settings && lifetime.pending));
+  const approval = createDeviceFlow(lifetime.signal, perform, async () => { await refreshSettings(); }, async (ctx) => {
+    if (!me) { setup = await fetchSetupStatus(lifetime.signal, ctx); paired = setup.paired; }
+  });
 
   const runDefaultsDirty = $derived(savedRunDefaults !== null && (
     (runWorkMode || null) !== (savedRunDefaults.workMode ?? null)
@@ -195,8 +192,7 @@
       setup = next.setup;
       paired = setup.paired;
     }
-    if (next.flow?.flowId !== flow?.flowId) flowState = 'pending';
-    flow = next.flow;
+    approval.resume(next.owner || next.flow?.target.purpose === 'portal' ? next.flow : undefined);
     // A failed lookup is not evidence of sign-out. Keep the current editors.
     if (next.owner === undefined) return;
     const sameOwner = next.owner !== null && me?.user.id === next.owner.user.id;
@@ -239,29 +235,6 @@
     };
   });
 
-  $effect(() => {
-    if (busy) return;
-    const needsPoll = connections?.some((c) =>
-      c.provider === 'github'
-      && (c.artifactBranch?.state === 'provisioning'
-        || (postConnectPoll && (!c.artifactBranch || c.artifactBranch.state === 'pending'))));
-    if (!needsPoll) {
-      if (postConnectPoll) postConnectPoll = false;
-      if (artifactPollAttempts !== 0) artifactPollAttempts = 0;
-      return;
-    }
-    if (artifactPollAttempts >= MAX_ARTIFACT_POLL_ATTEMPTS) return;
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      if (cancelled || lifetime.signal.aborted) return;
-      void fetchConnections(lifetime.signal)
-        .then((next) => { if (!cancelled && !lifetime.signal.aborted) connections = next.items; })
-        .catch(() => {})
-        .finally(() => { if (!cancelled && !lifetime.signal.aborted) artifactPollAttempts += 1; });
-    }, ARTIFACT_POLL_INTERVAL_MS);
-    return () => { cancelled = true; clearTimeout(timer); };
-  });
-
   async function loadRunModels(id: string | undefined, state: CopilotAccountsDto['items'][number]['state'] | undefined) {
     const ticket = runModelLoads.next();
     runModels = [];
@@ -284,23 +257,6 @@
     await pairBrowserAction(submitted, lifetime.signal);
     paired = true;
   });
-
-  const start = (intent: AuthorizationIntent) => {
-    void perform(async () => { flow = await startDeviceFlowAction(intent, lifetime.signal); flowState = 'pending'; });
-  };
-
-  const check = (current: DeviceApprovalFlow) => void perform(async () => {
-    await checkDeviceFlowAction(current.flowId, lifetime.signal, async () => {
-      flow = undefined; postConnectPoll = true; artifactPollAttempts = 0;
-      await refreshSettings();
-    }, (next) => { flowState = next; });
-  });
-
-  const cancel = (current: DeviceApprovalFlow) => void perform(() =>
-    cancelDeviceFlowAction(current.flowId, lifetime.signal, async (ctx) => {
-      flow = undefined;
-      if (!me) { setup = await fetchSetupStatus(lifetime.signal, ctx); paired = setup.paired; }
-    }));
 
   const toggle = (previous: InstanceSettings) => void perform(async () => {
     settings = await toggleRepositoryPolicyAction(previous, lifetime.signal);
@@ -332,54 +288,17 @@
     shell.notifyToast({ kind: 'success', message: SETTINGS_SAVED_TOAST_MESSAGE });
   }, true);
 
-  let connectionsTab = $state<ReturnType<typeof ConnectionsSettingsTab>>();
-  let disconnectReview = $state.raw<() => boolean>();
-
-  // A later poll can restore the same values, but not the earlier consent.
-  $effect(() => {
-    if (disconnectReview && !disconnectReview()) disconnectReview = undefined;
-  });
-
-  async function reviewDisconnect(id: string): Promise<void> {
-    const connection = () => connections?.find((item) => item.id === id);
-    const target = connection();
-    if (!target || !me || busy || disconnectReview) return;
-    const owner = shell.drafts, store = owner.forConnection(id), user = me.user.id;
-    const reviewed = disconnectBinding(target), access = shell.accessVersion, trigger = document.activeElement;
-    const current = () => activeTab === 'connections' && !flow && me?.user.id === user && shell.drafts === owner
-      && owner.forConnection(id) === store && shell.accessVersion === access && disconnectBinding(connection()) === reviewed;
-    disconnectReview = current;
-    const confirmed = await shell.confirm?.(disconnectRequest(target));
-    if (lifetime.signal.aborted) return;
-    const valid = () => disconnectReview === current && current();
-    const changed = async () => {
-      if (shell.invalidate) await refreshSettings();
-      if (!lifetime.signal.aborted) message = 'Repository access or the connection changed. Review the connection before disconnecting.';
-    };
-    if (confirmed && (busy || !valid())) await changed();
-    else if (confirmed) await perform(async () => {
-      const revoked = await disconnectRepositoryAction(id, lifetime.signal, {
-        ownerId: user, isCurrent: valid, onConnections: (items) => { connections = items; },
-        async afterDisconnect() {
-          if (shell.drafts === owner && owner.forConnection(id) === store) owner.retireConnection(id);
-          if (!lifetime.signal.aborted) await refreshSettings();
-        },
-      });
-      if (!revoked && !lifetime.signal.aborted) await changed();
-    });
-    if (disconnectReview === current) disconnectReview = undefined;
-    await tick();
-    if (!lifetime.signal.aborted) connectionsTab?.returnDisconnectFocus(trigger);
-  }
-
-  const runArtifactBranchAction = (connectionId: string, action: ArtifactBranchAction) => {
-    artifactPollAttempts = 0;
-    void perform(() => runArtifactBranchLifecycleAction(connectionId, action, lifetime.signal, (items) => { connections = items; }));
-  };
 </script>
 
+{#snippet claimPanel(resumeOnly: boolean)}
+  <SetupClaimPanel flow={approval.flow} flowState={approval.state} {resumeOnly} accounts={copilotAccounts}
+    bind:code {setup} {paired} {busy}
+    onPair={pair} onStartSignIn={() => approval.start({ intent: 'sign_in', hostId: 'github.com' })}
+    onCheckFlow={approval.check} onCancelFlow={approval.cancel} />
+{/snippet}
+
 <div class="settings-wrap">
-  <PageHeader title={pageTitles.settings} context="Accounts, repositories and run configuration">
+  <PageHeader title={pageTitles.settings} context="Accounts and run configuration">
     {#snippet actions()}
       {#if me && settings}
         <span class="instance-pill"><span class="status" data-family="ready">Claimed</span><code>{settings.deviceLabel}</code></span>
@@ -395,11 +314,10 @@
         onAction={() => void refreshSettings()} />
     {/if}
 
-    {#if flow || !(me && settings)}
-      <SetupClaimPanel {flow} {flowState} bind:code {setup} {paired} {busy}
-        onPair={pair} onStartSignIn={() => start({ intent: 'sign_in', hostId: 'github.com' })} onCheckFlow={check} onCancelFlow={cancel} />
-    {:else}
+    {#if me && settings && approval.flow?.target.purpose !== 'portal'}
       {@const currentSettings = settings}
+      {@const copilotApproval = activeTab === 'connections' && approval.flow?.target.purpose === 'copilot'}
+      {#if approval.flow && !copilotApproval}{@render claimPanel(true)}{/if}
       <div class="folder-tabs" bind:clientWidth={width} role="tablist" aria-label="Settings sections" use:tabKeys={(index) => selectTab(tabItems[index]!.id)}>
         {#each tabItems as tab (tab.id)}
           <button type="button" role="tab" id={`settings-tab-${tab.id}`} class="ftab" class:active={activeTab === tab.id}
@@ -415,19 +333,18 @@
       </div>
 
       <div class="ledger">
-        <ConnectionsSettingsTab bind:this={connectionsTab} active={activeTab === 'connections'} {me} settings={currentSettings} {connections} {copilotAccounts}
-          {defaultCopilotAccount} {catalog} runDefaultsReady={runDefaultsStatus === 'ready'} {busy} bind:repo
-          onToggleRepositoryAuth={() => toggle(currentSettings)} onSignOut={() => void perform(onSignOut)}
-          onStartFlow={start} onDisconnectConnection={reviewDisconnect} onRunArtifactBranchAction={runArtifactBranchAction}
-          onLocalConnected={async () => {
-            disconnectReview = undefined;
-            const refreshed = await refreshSettings();
-            if (!refreshed || lifetime.signal.aborted) return;
-            if (!refreshed.ok) throw refreshed.error;
-            if (!refreshed.value.owner || !refreshed.value.connections) throw new Error('Repository connections unavailable');
-          }}
-          onCheckCatalog={checkCatalog} onSetDefaultCopilotAccount={setDefaultCopilotAccount}
-          onAssignCatalogModelToPhases={assignCatalogModelToPhases} />
+        {#if copilotApproval}
+          <div id="panel-connections" role="tabpanel" aria-labelledby="settings-tab-connections">
+            {@render claimPanel(false)}
+          </div>
+        {:else}
+          <ConnectionsSettingsTab active={activeTab === 'connections'} {me} settings={currentSettings} {copilotAccounts}
+            {defaultCopilotAccount} {catalog} runDefaultsReady={runDefaultsStatus === 'ready'} {busy}
+            onToggleRepositoryAuth={() => toggle(currentSettings)} onSignOut={() => void perform(onSignOut)}
+            onStartFlow={approval.flow ? undefined : approval.start}
+            onCheckCatalog={checkCatalog} onSetDefaultCopilotAccount={setDefaultCopilotAccount}
+            onAssignCatalogModelToPhases={assignCatalogModelToPhases} />
+        {/if}
         <AgenticSettingsTab active={activeTab === 'agentic'} {width} settings={currentSettings} {busy} {runDefaultsStatus}
           {runDefaultsDirty} {savedRunDefaults} bind:phase bind:phaseWidth bind:runWorkMode bind:plannerModel bind:implementerModel
           bind:reviewerModel bind:mergerModel {stagedModelNote} {runModels} {runModelsState}
@@ -437,6 +354,8 @@
           onSelectConnectionsTab={() => selectTab('connections')} onSaveTeamRuns={() => saveTeamRuns(currentSettings)} />
         {#if platform && activeTab === 'desktop'}<DesktopSettingsTab {platform} />{/if}
       </div>
+    {:else}
+      {@render claimPanel(false)}
     {/if}
   </section>
 </div>

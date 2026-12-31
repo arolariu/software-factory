@@ -1,0 +1,1142 @@
+[
+  {
+    "id": "M01-en",
+    "family": "horticulture",
+    "language": "en",
+    "files": {
+      "docs/guide.md": "# Seed storage\nKeep dry seeds in paper envelopes away from sunlight.\n# Seed collection\nCollect ripe pods in the afternoon when the dew is gone.\n# Transplanting\nMove seedlings outdoors after the last spring frost.\n# Frost protection\nCover the beds with cloth on cold nights.\n# Watering\nWater the roots at dawn without wetting the leaves.\n# Water supply\nCollect rainwater in a covered barrel near the shed.\n# Compost\nTurn the compost pile every fortnight to let air in.\n# Mulch\nSpread straw around the plants to conserve moisture.\n# Pruning\nCut each stem just above an outward facing bud.\n# Cuttings\nStand fresh cuttings in water until roots form."
+    },
+    "cases": [
+      {
+        "id": "M01-en-en-1",
+        "language": "en",
+        "query": "What container should I use for dry seeds?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 0,
+          "end": 69,
+          "text": "# Seed storage\nKeep dry seeds in paper envelopes away from sunlight.\n"
+        }
+      },
+      {
+        "id": "M01-en-fr-1",
+        "language": "fr",
+        "query": "Quel récipient choisir pour les graines sèches ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 0,
+          "end": 69,
+          "text": "# Seed storage\nKeep dry seeds in paper envelopes away from sunlight.\n"
+        }
+      },
+      {
+        "id": "M01-en-zh-1",
+        "language": "zh",
+        "query": "干种子应该用什么装？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 0,
+          "end": 69,
+          "text": "# Seed storage\nKeep dry seeds in paper envelopes away from sunlight.\n"
+        }
+      },
+      {
+        "id": "M01-en-en-3",
+        "language": "en",
+        "query": "When can seedlings go outside?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 144,
+          "end": 213,
+          "text": "# Transplanting\nMove seedlings outdoors after the last spring frost.\n"
+        }
+      },
+      {
+        "id": "M01-en-fr-3",
+        "language": "fr",
+        "query": "Quand peut-on sortir les jeunes plants ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 144,
+          "end": 213,
+          "text": "# Transplanting\nMove seedlings outdoors after the last spring frost.\n"
+        }
+      },
+      {
+        "id": "M01-en-zh-3",
+        "language": "zh",
+        "query": "什么时候可以把幼苗搬到户外？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 144,
+          "end": 213,
+          "text": "# Transplanting\nMove seedlings outdoors after the last spring frost.\n"
+        }
+      },
+      {
+        "id": "M01-en-en-5",
+        "language": "en",
+        "query": "Which part of the plant should stay dry during watering?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 274,
+          "end": 337,
+          "text": "# Watering\nWater the roots at dawn without wetting the leaves.\n"
+        }
+      },
+      {
+        "id": "M01-en-fr-5",
+        "language": "fr",
+        "query": "Quelle partie de la plante doit rester sèche pendant l’arrosage ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 274,
+          "end": 337,
+          "text": "# Watering\nWater the roots at dawn without wetting the leaves.\n"
+        }
+      },
+      {
+        "id": "M01-en-zh-5",
+        "language": "zh",
+        "query": "浇水时植物的哪个部位要保持干燥？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 274,
+          "end": 337,
+          "text": "# Watering\nWater the roots at dawn without wetting the leaves.\n"
+        }
+      },
+      {
+        "id": "M01-en-en-7",
+        "language": "en",
+        "query": "How often should I turn the compost?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 405,
+          "end": 468,
+          "text": "# Compost\nTurn the compost pile every fortnight to let air in.\n"
+        }
+      },
+      {
+        "id": "M01-en-fr-7",
+        "language": "fr",
+        "query": "À quelle fréquence faut-il retourner le compost ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 405,
+          "end": 468,
+          "text": "# Compost\nTurn the compost pile every fortnight to let air in.\n"
+        }
+      },
+      {
+        "id": "M01-en-zh-7",
+        "language": "zh",
+        "query": "堆肥需要多久翻一次？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 405,
+          "end": 468,
+          "text": "# Compost\nTurn the compost pile every fortnight to let air in.\n"
+        }
+      },
+      {
+        "id": "M01-en-en-9",
+        "language": "en",
+        "query": "Where do I cut the stem when pruning?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 529,
+          "end": 587,
+          "text": "# Pruning\nCut each stem just above an outward facing bud.\n"
+        }
+      },
+      {
+        "id": "M01-en-fr-9",
+        "language": "fr",
+        "query": "Où couper la tige lors de la taille ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 529,
+          "end": 587,
+          "text": "# Pruning\nCut each stem just above an outward facing bud.\n"
+        }
+      },
+      {
+        "id": "M01-en-zh-9",
+        "language": "zh",
+        "query": "修剪枝条时要从哪里下剪？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 529,
+          "end": 587,
+          "text": "# Pruning\nCut each stem just above an outward facing bud.\n"
+        }
+      }
+    ]
+  },
+  {
+    "id": "M01-fr",
+    "family": "horticulture",
+    "language": "fr",
+    "files": {
+      "docs/guide.md": "# Conservation des graines\nGardez les graines sèches dans des enveloppes en papier, à l’abri du soleil.\n# Récolte des graines\nRécoltez les gousses mûres après la disparition de la rosée, dans l’après-midi.\n# Repiquage\nInstallez les jeunes plants dehors après la dernière gelée du printemps.\n# Protection contre le gel\nCouvrez les plates-bandes de tissu pendant les nuits froides.\n# Arrosage\nArrosez les racines à l’aube sans mouiller les feuilles.\n# Réserve d’eau\nRecueillez l’eau de pluie dans un tonneau couvert près de la remise.\n# Compost\nRetournez le tas de compost toutes les deux semaines pour l’aérer.\n# Paillage\nRépartissez de la paille autour des plantes pour conserver l’humidité.\n# Taille\nCoupez chaque tige juste au-dessus d’un bourgeon tourné vers l’extérieur.\n# Boutures\nPlacez les boutures fraîches dans l’eau jusqu’à la formation de racines."
+    },
+    "cases": [
+      {
+        "id": "M01-fr-en-1",
+        "language": "en",
+        "query": "What container should I use for dry seeds?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 0,
+          "end": 108,
+          "text": "# Conservation des graines\nGardez les graines sèches dans des enveloppes en papier, à l’abri du soleil.\n"
+        }
+      },
+      {
+        "id": "M01-fr-fr-1",
+        "language": "fr",
+        "query": "Quel récipient choisir pour les graines sèches ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 0,
+          "end": 108,
+          "text": "# Conservation des graines\nGardez les graines sèches dans des enveloppes en papier, à l’abri du soleil.\n"
+        }
+      },
+      {
+        "id": "M01-fr-zh-1",
+        "language": "zh",
+        "query": "干种子应该用什么装？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 0,
+          "end": 108,
+          "text": "# Conservation des graines\nGardez les graines sèches dans des enveloppes en papier, à l’abri du soleil.\n"
+        }
+      },
+      {
+        "id": "M01-fr-en-3",
+        "language": "en",
+        "query": "When can seedlings go outside?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 218,
+          "end": 306,
+          "text": "# Repiquage\nInstallez les jeunes plants dehors après la dernière gelée du printemps.\n"
+        }
+      },
+      {
+        "id": "M01-fr-fr-3",
+        "language": "fr",
+        "query": "Quand peut-on sortir les jeunes plants ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 218,
+          "end": 306,
+          "text": "# Repiquage\nInstallez les jeunes plants dehors après la dernière gelée du printemps.\n"
+        }
+      },
+      {
+        "id": "M01-fr-zh-3",
+        "language": "zh",
+        "query": "什么时候可以把幼苗搬到户外？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 218,
+          "end": 306,
+          "text": "# Repiquage\nInstallez les jeunes plants dehors après la dernière gelée du printemps.\n"
+        }
+      },
+      {
+        "id": "M01-fr-en-5",
+        "language": "en",
+        "query": "Which part of the plant should stay dry during watering?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 395,
+          "end": 466,
+          "text": "# Arrosage\nArrosez les racines à l’aube sans mouiller les feuilles.\n"
+        }
+      },
+      {
+        "id": "M01-fr-fr-5",
+        "language": "fr",
+        "query": "Quelle partie de la plante doit rester sèche pendant l’arrosage ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 395,
+          "end": 466,
+          "text": "# Arrosage\nArrosez les racines à l’aube sans mouiller les feuilles.\n"
+        }
+      },
+      {
+        "id": "M01-fr-zh-5",
+        "language": "zh",
+        "query": "浇水时植物的哪个部位要保持干燥？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 395,
+          "end": 466,
+          "text": "# Arrosage\nArrosez les racines à l’aube sans mouiller les feuilles.\n"
+        }
+      },
+      {
+        "id": "M01-fr-en-7",
+        "language": "en",
+        "query": "How often should I turn the compost?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 557,
+          "end": 637,
+          "text": "# Compost\nRetournez le tas de compost toutes les deux semaines pour l’aérer.\n"
+        }
+      },
+      {
+        "id": "M01-fr-fr-7",
+        "language": "fr",
+        "query": "À quelle fréquence faut-il retourner le compost ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 557,
+          "end": 637,
+          "text": "# Compost\nRetournez le tas de compost toutes les deux semaines pour l’aérer.\n"
+        }
+      },
+      {
+        "id": "M01-fr-zh-7",
+        "language": "zh",
+        "query": "堆肥需要多久翻一次？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 557,
+          "end": 637,
+          "text": "# Compost\nRetournez le tas de compost toutes les deux semaines pour l’aérer.\n"
+        }
+      },
+      {
+        "id": "M01-fr-en-9",
+        "language": "en",
+        "query": "Where do I cut the stem when pruning?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 723,
+          "end": 812,
+          "text": "# Taille\nCoupez chaque tige juste au-dessus d’un bourgeon tourné vers l’extérieur.\n"
+        }
+      },
+      {
+        "id": "M01-fr-fr-9",
+        "language": "fr",
+        "query": "Où couper la tige lors de la taille ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 723,
+          "end": 812,
+          "text": "# Taille\nCoupez chaque tige juste au-dessus d’un bourgeon tourné vers l’extérieur.\n"
+        }
+      },
+      {
+        "id": "M01-fr-zh-9",
+        "language": "zh",
+        "query": "修剪枝条时要从哪里下剪？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 723,
+          "end": 812,
+          "text": "# Taille\nCoupez chaque tige juste au-dessus d’un bourgeon tourné vers l’extérieur.\n"
+        }
+      }
+    ]
+  },
+  {
+    "id": "M01-zh",
+    "family": "horticulture",
+    "language": "zh",
+    "files": {
+      "docs/guide.md": "# 种子保存\n把干燥的种子放入纸信封中，避免阳光直射。\n# 种子采集\n在露水消散后的下午采集成熟的豆荚。\n# 移栽\n春季最后一次霜冻过后再把幼苗移到室外。\n# 防霜\n寒冷的夜晚要用布盖住苗床。\n# 浇水\n黎明时给根部浇水，不要弄湿叶片。\n# 蓄水\n在棚屋旁用有盖的桶收集雨水。\n# 堆肥\n每两周翻动一次堆肥，让空气进入。\n# 覆盖\n在植株周围铺上稻草以保持水分。\n# 修剪\n在朝外生长的芽的正上方剪断枝条。\n# 扦插\n把新剪的插条放在水中，等待生根。"
+    },
+    "cases": [
+      {
+        "id": "M01-zh-en-1",
+        "language": "en",
+        "query": "What container should I use for dry seeds?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 0,
+          "end": 76,
+          "text": "# 种子保存\n把干燥的种子放入纸信封中，避免阳光直射。\n"
+        }
+      },
+      {
+        "id": "M01-zh-fr-1",
+        "language": "fr",
+        "query": "Quel récipient choisir pour les graines sèches ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 0,
+          "end": 76,
+          "text": "# 种子保存\n把干燥的种子放入纸信封中，避免阳光直射。\n"
+        }
+      },
+      {
+        "id": "M01-zh-zh-1",
+        "language": "zh",
+        "query": "干种子应该用什么装？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 0,
+          "end": 76,
+          "text": "# 种子保存\n把干燥的种子放入纸信封中，避免阳光直射。\n"
+        }
+      },
+      {
+        "id": "M01-zh-en-3",
+        "language": "en",
+        "query": "When can seedlings go outside?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 143,
+          "end": 210,
+          "text": "# 移栽\n春季最后一次霜冻过后再把幼苗移到室外。\n"
+        }
+      },
+      {
+        "id": "M01-zh-fr-3",
+        "language": "fr",
+        "query": "Quand peut-on sortir les jeunes plants ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 143,
+          "end": 210,
+          "text": "# 移栽\n春季最后一次霜冻过后再把幼苗移到室外。\n"
+        }
+      },
+      {
+        "id": "M01-zh-zh-3",
+        "language": "zh",
+        "query": "什么时候可以把幼苗搬到户外？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 143,
+          "end": 210,
+          "text": "# 移栽\n春季最后一次霜冻过后再把幼苗移到室外。\n"
+        }
+      },
+      {
+        "id": "M01-zh-en-5",
+        "language": "en",
+        "query": "Which part of the plant should stay dry during watering?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 259,
+          "end": 317,
+          "text": "# 浇水\n黎明时给根部浇水，不要弄湿叶片。\n"
+        }
+      },
+      {
+        "id": "M01-zh-fr-5",
+        "language": "fr",
+        "query": "Quelle partie de la plante doit rester sèche pendant l’arrosage ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 259,
+          "end": 317,
+          "text": "# 浇水\n黎明时给根部浇水，不要弄湿叶片。\n"
+        }
+      },
+      {
+        "id": "M01-zh-zh-5",
+        "language": "zh",
+        "query": "浇水时植物的哪个部位要保持干燥？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 259,
+          "end": 317,
+          "text": "# 浇水\n黎明时给根部浇水，不要弄湿叶片。\n"
+        }
+      },
+      {
+        "id": "M01-zh-en-7",
+        "language": "en",
+        "query": "How often should I turn the compost?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 369,
+          "end": 427,
+          "text": "# 堆肥\n每两周翻动一次堆肥，让空气进入。\n"
+        }
+      },
+      {
+        "id": "M01-zh-fr-7",
+        "language": "fr",
+        "query": "À quelle fréquence faut-il retourner le compost ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 369,
+          "end": 427,
+          "text": "# 堆肥\n每两周翻动一次堆肥，让空气进入。\n"
+        }
+      },
+      {
+        "id": "M01-zh-zh-7",
+        "language": "zh",
+        "query": "堆肥需要多久翻一次？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 369,
+          "end": 427,
+          "text": "# 堆肥\n每两周翻动一次堆肥，让空气进入。\n"
+        }
+      },
+      {
+        "id": "M01-zh-en-9",
+        "language": "en",
+        "query": "Where do I cut the stem when pruning?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 482,
+          "end": 540,
+          "text": "# 修剪\n在朝外生长的芽的正上方剪断枝条。\n"
+        }
+      },
+      {
+        "id": "M01-zh-fr-9",
+        "language": "fr",
+        "query": "Où couper la tige lors de la taille ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 482,
+          "end": 540,
+          "text": "# 修剪\n在朝外生长的芽的正上方剪断枝条。\n"
+        }
+      },
+      {
+        "id": "M01-zh-zh-9",
+        "language": "zh",
+        "query": "修剪枝条时要从哪里下剪？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 482,
+          "end": 540,
+          "text": "# 修剪\n在朝外生长的芽的正上方剪断枝条。\n"
+        }
+      }
+    ]
+  },
+  {
+    "id": "M02-en",
+    "family": "ceramics",
+    "language": "en",
+    "files": {
+      "docs/guide.md": "# Clay storage\nWrap unused clay in a damp cloth.\n# Air pockets\nKnead the clay on a plaster slab to remove trapped air.\n# Centering\nPress inward with both hands while the wheel spins.\n# Handle attachment\nScore both surfaces and apply slip before joining the handle to the cup.\n# Handle shape\nBend a strip into a loop around two fingers.\n# Drying\nDry bowls under loose plastic to prevent cracks in the rim.\n# Trimming\nTurn the bowl upside down to trim the foot ring.\n# Glaze test\nTest a new glaze on a small tile before coating a vase.\n# Glaze thickness\nDip the vase only once for a thin layer.\n# Surface finish\nPolish the clay with a smooth stone to produce a soft sheen."
+    },
+    "cases": [
+      {
+        "id": "M02-en-en-2",
+        "language": "en",
+        "query": "How do I get bubbles out of the clay?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 49,
+          "end": 119,
+          "text": "# Air pockets\nKnead the clay on a plaster slab to remove trapped air.\n"
+        }
+      },
+      {
+        "id": "M02-en-fr-2",
+        "language": "fr",
+        "query": "Comment éliminer les bulles dans l’argile ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 49,
+          "end": 119,
+          "text": "# Air pockets\nKnead the clay on a plaster slab to remove trapped air.\n"
+        }
+      },
+      {
+        "id": "M02-en-zh-2",
+        "language": "zh",
+        "query": "怎样去除陶泥里的气泡？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 49,
+          "end": 119,
+          "text": "# Air pockets\nKnead the clay on a plaster slab to remove trapped air.\n"
+        }
+      },
+      {
+        "id": "M02-en-en-4",
+        "language": "en",
+        "query": "What should I apply before attaching the handle?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 183,
+          "end": 276,
+          "text": "# Handle attachment\nScore both surfaces and apply slip before joining the handle to the cup.\n"
+        }
+      },
+      {
+        "id": "M02-en-fr-4",
+        "language": "fr",
+        "query": "Que faut-il appliquer avant de fixer l’anse ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 183,
+          "end": 276,
+          "text": "# Handle attachment\nScore both surfaces and apply slip before joining the handle to the cup.\n"
+        }
+      },
+      {
+        "id": "M02-en-zh-4",
+        "language": "zh",
+        "query": "安装杯柄前要涂什么？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 183,
+          "end": 276,
+          "text": "# Handle attachment\nScore both surfaces and apply slip before joining the handle to the cup.\n"
+        }
+      },
+      {
+        "id": "M02-en-en-6",
+        "language": "en",
+        "query": "How can I keep the rim from splitting while it dries?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 336,
+          "end": 405,
+          "text": "# Drying\nDry bowls under loose plastic to prevent cracks in the rim.\n"
+        }
+      },
+      {
+        "id": "M02-en-fr-6",
+        "language": "fr",
+        "query": "Comment empêcher le bord de se fendre au séchage ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 336,
+          "end": 405,
+          "text": "# Drying\nDry bowls under loose plastic to prevent cracks in the rim.\n"
+        }
+      },
+      {
+        "id": "M02-en-zh-6",
+        "language": "zh",
+        "query": "晾干时怎样防止碗沿开裂？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 336,
+          "end": 405,
+          "text": "# Drying\nDry bowls under loose plastic to prevent cracks in the rim.\n"
+        }
+      },
+      {
+        "id": "M02-en-en-8",
+        "language": "en",
+        "query": "Where should I try a new glaze first?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 465,
+          "end": 534,
+          "text": "# Glaze test\nTest a new glaze on a small tile before coating a vase.\n"
+        }
+      },
+      {
+        "id": "M02-en-fr-8",
+        "language": "fr",
+        "query": "Sur quoi essayer un nouvel émail en premier ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 465,
+          "end": 534,
+          "text": "# Glaze test\nTest a new glaze on a small tile before coating a vase.\n"
+        }
+      },
+      {
+        "id": "M02-en-zh-8",
+        "language": "zh",
+        "query": "应该先在哪里试用新釉料？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 465,
+          "end": 534,
+          "text": "# Glaze test\nTest a new glaze on a small tile before coating a vase.\n"
+        }
+      },
+      {
+        "id": "M02-en-en-10",
+        "language": "en",
+        "query": "Which tool gives the surface a soft shine?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 593,
+          "end": 670,
+          "text": "# Surface finish\nPolish the clay with a smooth stone to produce a soft sheen."
+        }
+      },
+      {
+        "id": "M02-en-fr-10",
+        "language": "fr",
+        "query": "Quel outil donne un léger brillant à la surface ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 593,
+          "end": 670,
+          "text": "# Surface finish\nPolish the clay with a smooth stone to produce a soft sheen."
+        }
+      },
+      {
+        "id": "M02-en-zh-10",
+        "language": "zh",
+        "query": "用哪种工具能让表面呈现柔和的光泽？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 593,
+          "end": 670,
+          "text": "# Surface finish\nPolish the clay with a smooth stone to produce a soft sheen."
+        }
+      }
+    ]
+  },
+  {
+    "id": "M02-fr",
+    "family": "ceramics",
+    "language": "fr",
+    "files": {
+      "docs/guide.md": "# Stockage de l’argile\nEnveloppez l’argile inutilisée dans un linge humide.\n# Poches d’air\nPétrissez l’argile sur une plaque de plâtre pour évacuer l’air.\n# Centrage\nAppuyez vers le centre avec les deux mains pendant que le tour tourne.\n# Pose de l’anse\nStriez les deux surfaces et appliquez de la barbotine avant de fixer l’anse à la tasse.\n# Forme de l’anse\nCourbez une bande en boucle autour de deux doigts.\n# Séchage\nLaissez sécher les bols sous un plastique non serré pour éviter les fissures sur le bord.\n# Tournassage\nRetournez le bol pour tailler le pied annulaire.\n# Essai d’émail\nTestez un nouvel émail sur un petit carreau avant de recouvrir un vase.\n# Épaisseur de l’émail\nTrempez le vase une seule fois pour obtenir une couche mince.\n# Finition\nPolissez l’argile avec une pierre lisse pour obtenir un éclat satiné."
+    },
+    "cases": [
+      {
+        "id": "M02-fr-en-2",
+        "language": "en",
+        "query": "How do I get bubbles out of the clay?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 81,
+          "end": 169,
+          "text": "# Poches d’air\nPétrissez l’argile sur une plaque de plâtre pour évacuer l’air.\n"
+        }
+      },
+      {
+        "id": "M02-fr-fr-2",
+        "language": "fr",
+        "query": "Comment éliminer les bulles dans l’argile ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 81,
+          "end": 169,
+          "text": "# Poches d’air\nPétrissez l’argile sur une plaque de plâtre pour évacuer l’air.\n"
+        }
+      },
+      {
+        "id": "M02-fr-zh-2",
+        "language": "zh",
+        "query": "怎样去除陶泥里的气泡？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 81,
+          "end": 169,
+          "text": "# Poches d’air\nPétrissez l’argile sur une plaque de plâtre pour évacuer l’air.\n"
+        }
+      },
+      {
+        "id": "M02-fr-en-4",
+        "language": "en",
+        "query": "What should I apply before attaching the handle?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 251,
+          "end": 361,
+          "text": "# Pose de l’anse\nStriez les deux surfaces et appliquez de la barbotine avant de fixer l’anse à la tasse.\n"
+        }
+      },
+      {
+        "id": "M02-fr-fr-4",
+        "language": "fr",
+        "query": "Que faut-il appliquer avant de fixer l’anse ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 251,
+          "end": 361,
+          "text": "# Pose de l’anse\nStriez les deux surfaces et appliquez de la barbotine avant de fixer l’anse à la tasse.\n"
+        }
+      },
+      {
+        "id": "M02-fr-zh-4",
+        "language": "zh",
+        "query": "安装杯柄前要涂什么？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 251,
+          "end": 361,
+          "text": "# Pose de l’anse\nStriez les deux surfaces et appliquez de la barbotine avant de fixer l’anse à la tasse.\n"
+        }
+      },
+      {
+        "id": "M02-fr-en-6",
+        "language": "en",
+        "query": "How can I keep the rim from splitting while it dries?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 432,
+          "end": 536,
+          "text": "# Séchage\nLaissez sécher les bols sous un plastique non serré pour éviter les fissures sur le bord.\n"
+        }
+      },
+      {
+        "id": "M02-fr-fr-6",
+        "language": "fr",
+        "query": "Comment empêcher le bord de se fendre au séchage ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 432,
+          "end": 536,
+          "text": "# Séchage\nLaissez sécher les bols sous un plastique non serré pour éviter les fissures sur le bord.\n"
+        }
+      },
+      {
+        "id": "M02-fr-zh-6",
+        "language": "zh",
+        "query": "晾干时怎样防止碗沿开裂？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 432,
+          "end": 536,
+          "text": "# Séchage\nLaissez sécher les bols sous un plastique non serré pour éviter les fissures sur le bord.\n"
+        }
+      },
+      {
+        "id": "M02-fr-en-8",
+        "language": "en",
+        "query": "Where should I try a new glaze first?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 599,
+          "end": 691,
+          "text": "# Essai d’émail\nTestez un nouvel émail sur un petit carreau avant de recouvrir un vase.\n"
+        }
+      },
+      {
+        "id": "M02-fr-fr-8",
+        "language": "fr",
+        "query": "Sur quoi essayer un nouvel émail en premier ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 599,
+          "end": 691,
+          "text": "# Essai d’émail\nTestez un nouvel émail sur un petit carreau avant de recouvrir un vase.\n"
+        }
+      },
+      {
+        "id": "M02-fr-zh-8",
+        "language": "zh",
+        "query": "应该先在哪里试用新釉料？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 599,
+          "end": 691,
+          "text": "# Essai d’émail\nTestez un nouvel émail sur un petit carreau avant de recouvrir un vase.\n"
+        }
+      },
+      {
+        "id": "M02-fr-en-10",
+        "language": "en",
+        "query": "Which tool gives the surface a soft shine?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 780,
+          "end": 864,
+          "text": "# Finition\nPolissez l’argile avec une pierre lisse pour obtenir un éclat satiné."
+        }
+      },
+      {
+        "id": "M02-fr-fr-10",
+        "language": "fr",
+        "query": "Quel outil donne un léger brillant à la surface ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 780,
+          "end": 864,
+          "text": "# Finition\nPolissez l’argile avec une pierre lisse pour obtenir un éclat satiné."
+        }
+      },
+      {
+        "id": "M02-fr-zh-10",
+        "language": "zh",
+        "query": "用哪种工具能让表面呈现柔和的光泽？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 780,
+          "end": 864,
+          "text": "# Finition\nPolissez l’argile avec une pierre lisse pour obtenir un éclat satiné."
+        }
+      }
+    ]
+  },
+  {
+    "id": "M02-zh",
+    "family": "ceramics",
+    "language": "zh",
+    "files": {
+      "docs/guide.md": "# 陶泥储存\n用湿布包好未使用的陶泥。\n# 气泡\n在石膏板上揉泥，排出其中的空气。\n# 定中心\n转盘旋转时用双手向内按压。\n# 安装杯柄\n先在两个接触面划痕并涂上泥浆，再把杯柄接到杯身。\n# 杯柄造型\n把泥条绕着两根手指弯成环形。\n# 干燥\n用塑料膜松松地盖住碗晾干，以免碗沿开裂。\n# 修坯\n把碗倒扣过来，修整圈足。\n# 试釉\n给花瓶上釉前先在小瓷片上试用新釉料。\n# 釉层厚度\n只浸一次花瓶就能得到薄釉层。\n# 表面处理\n用光滑的石头打磨陶泥，使表面产生柔和的光泽。"
+    },
+    "cases": [
+      {
+        "id": "M02-zh-en-2",
+        "language": "en",
+        "query": "How do I get bubbles out of the clay?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 52,
+          "end": 110,
+          "text": "# 气泡\n在石膏板上揉泥，排出其中的空气。\n"
+        }
+      },
+      {
+        "id": "M02-zh-fr-2",
+        "language": "fr",
+        "query": "Comment éliminer les bulles dans l’argile ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 52,
+          "end": 110,
+          "text": "# 气泡\n在石膏板上揉泥，排出其中的空气。\n"
+        }
+      },
+      {
+        "id": "M02-zh-zh-2",
+        "language": "zh",
+        "query": "怎样去除陶泥里的气泡？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 52,
+          "end": 110,
+          "text": "# 气泡\n在石膏板上揉泥，排出其中的空气。\n"
+        }
+      },
+      {
+        "id": "M02-zh-en-4",
+        "language": "en",
+        "query": "What should I apply before attaching the handle?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 162,
+          "end": 250,
+          "text": "# 安装杯柄\n先在两个接触面划痕并涂上泥浆，再把杯柄接到杯身。\n"
+        }
+      },
+      {
+        "id": "M02-zh-fr-4",
+        "language": "fr",
+        "query": "Que faut-il appliquer avant de fixer l’anse ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 162,
+          "end": 250,
+          "text": "# 安装杯柄\n先在两个接触面划痕并涂上泥浆，再把杯柄接到杯身。\n"
+        }
+      },
+      {
+        "id": "M02-zh-zh-4",
+        "language": "zh",
+        "query": "安装杯柄前要涂什么？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 162,
+          "end": 250,
+          "text": "# 安装杯柄\n先在两个接触面划痕并涂上泥浆，再把杯柄接到杯身。\n"
+        }
+      },
+      {
+        "id": "M02-zh-en-6",
+        "language": "en",
+        "query": "How can I keep the rim from splitting while it dries?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 308,
+          "end": 378,
+          "text": "# 干燥\n用塑料膜松松地盖住碗晾干，以免碗沿开裂。\n"
+        }
+      },
+      {
+        "id": "M02-zh-fr-6",
+        "language": "fr",
+        "query": "Comment empêcher le bord de se fendre au séchage ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 308,
+          "end": 378,
+          "text": "# 干燥\n用塑料膜松松地盖住碗晾干，以免碗沿开裂。\n"
+        }
+      },
+      {
+        "id": "M02-zh-zh-6",
+        "language": "zh",
+        "query": "晾干时怎样防止碗沿开裂？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 308,
+          "end": 378,
+          "text": "# 干燥\n用塑料膜松松地盖住碗晾干，以免碗沿开裂。\n"
+        }
+      },
+      {
+        "id": "M02-zh-en-8",
+        "language": "en",
+        "query": "Where should I try a new glaze first?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 424,
+          "end": 488,
+          "text": "# 试釉\n给花瓶上釉前先在小瓷片上试用新釉料。\n"
+        }
+      },
+      {
+        "id": "M02-zh-fr-8",
+        "language": "fr",
+        "query": "Sur quoi essayer un nouvel émail en premier ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 424,
+          "end": 488,
+          "text": "# 试釉\n给花瓶上釉前先在小瓷片上试用新釉料。\n"
+        }
+      },
+      {
+        "id": "M02-zh-zh-8",
+        "language": "zh",
+        "query": "应该先在哪里试用新釉料？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 424,
+          "end": 488,
+          "text": "# 试釉\n给花瓶上釉前先在小瓷片上试用新釉料。\n"
+        }
+      },
+      {
+        "id": "M02-zh-en-10",
+        "language": "en",
+        "query": "Which tool gives the surface a soft shine?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 546,
+          "end": 627,
+          "text": "# 表面处理\n用光滑的石头打磨陶泥，使表面产生柔和的光泽。"
+        }
+      },
+      {
+        "id": "M02-zh-fr-10",
+        "language": "fr",
+        "query": "Quel outil donne un léger brillant à la surface ?",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 546,
+          "end": 627,
+          "text": "# 表面处理\n用光滑的石头打磨陶泥，使表面产生柔和的光泽。"
+        }
+      },
+      {
+        "id": "M02-zh-zh-10",
+        "language": "zh",
+        "query": "用哪种工具能让表面呈现柔和的光泽？",
+        "gold": {
+          "path": "docs/guide.md",
+          "kind": "section",
+          "start": 546,
+          "end": 627,
+          "text": "# 表面处理\n用光滑的石头打磨陶泥，使表面产生柔和的光泽。"
+        }
+      }
+    ]
+  }
+]

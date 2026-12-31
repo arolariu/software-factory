@@ -17,6 +17,9 @@ describe('HTTP navigation classification', () => {
     expect(isPortalPath('/settings/skills')).toBe(true);
     expect(isPortalPath('/settings/plugins')).toBe(true);
     expect(isPortalPath('/plugins')).toBe(true);
+    expect(isPortalPath('/repositories')).toBe(true);
+    expect(isPortalPath('/settings/repository')).toBe(true);
+    expect(isPortalPath('/repositories/other')).toBe(false);
     for (const retired of ['/connections', '/connections/org.repo/runs', '/active-sessions', '/statistics']) {
       expect(isPortalPath(retired)).toBe(false);
     }

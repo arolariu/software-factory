@@ -1,0 +1,7 @@
+{
+  "tags": ["server/repository-information"],
+  "imports": ["server/artifacts"],
+  "exports": [{ "modules": ["module", "routes"], "accessibleTo": "server/composition" }],
+  "tables": ["repository_information_operations", "repository_information_scope", "repository_information_defaults",
+    "repository_information_configuration", "repository_information_requests"]
+}

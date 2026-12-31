@@ -1,0 +1,74 @@
+[
+  {
+    "id": "D01",
+    "family": "music",
+    "language": "en",
+    "files": {
+      "docs/recording.md": "# Record a take\nSelect the red circle to capture the armed track.\n# Rehearsal\nUse a count of four beats before recording begins.\n# Monitoring\nMute the speakers while the microphone is active.",
+      "docs/mixing.md": "# Track levels\nMove the fader down to reduce the volume of one track.\n# Mixdown\nRender all audible tracks into a stereo wave file.\n# Silence\nTrim quiet regions between takes before sending the mix.",
+      "src/session.ts": "export function recordTake() {}\nexport function playTake() {}\nexport function trimSilence() {}\nexport function muteSpeakers() {}\nexport function renderStereoMix() {}"
+    },
+    "cases": [
+      {
+        "id": "D01-01",
+        "language": "en",
+        "query": "How many beats precede a recording?",
+        "gold": {
+          "path": "docs/recording.md",
+          "kind": "section",
+          "start": 66,
+          "end": 129,
+          "text": "# Rehearsal\nUse a count of four beats before recording begins.\n"
+        }
+      },
+      {
+        "id": "D01-02",
+        "language": "en",
+        "query": "What should I mute while using the microphone?",
+        "gold": {
+          "path": "docs/recording.md",
+          "kind": "section",
+          "start": 129,
+          "end": 191,
+          "text": "# Monitoring\nMute the speakers while the microphone is active."
+        }
+      },
+      {
+        "id": "D01-03",
+        "language": "en",
+        "query": "How can I lower a single track?",
+        "gold": {
+          "path": "docs/mixing.md",
+          "kind": "section",
+          "start": 0,
+          "end": 70,
+          "text": "# Track levels\nMove the fader down to reduce the volume of one track.\n"
+        }
+      },
+      {
+        "id": "D01-04",
+        "language": "en",
+        "query": "play a take",
+        "gold": {
+          "path": "src/session.ts",
+          "kind": "declaration",
+          "start": 48,
+          "end": 56,
+          "text": "playTake()"
+        }
+      },
+      {
+        "id": "D01-05",
+        "language": "en",
+        "query": "render the stereo mix",
+        "gold": {
+          "path": "src/session.ts",
+          "kind": "declaration",
+          "start": 145,
+          "end": 160,
+          "text": "renderStereoMix()"
+        }
+      }
+    ]
+  }
+]

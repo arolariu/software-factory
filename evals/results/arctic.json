@@ -1,0 +1,11 @@
+{
+  "id": "arctic",
+  "dataset": "7dc8ddf3c972f5d41fe8f15a6be0a5e435f1b82ce655a0e5acc373037f5301f3",
+  "permanent": "d57c9c2891b8a342c58e150257d9b5561336da88636c1205b0aa815399c84f1d",
+  "recipe": "625b8e4ec8b8fff4e80bbfe37626f8aaf7cd5cd306dd00f165dddd9e6f75071d",
+  "platform": "win32-x64",
+  "node": "v24.22.3",
+  "failures": [
+    "load"
+  ]
+}

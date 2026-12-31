@@ -19,12 +19,47 @@ change focused and follow the [code of conduct](CODE_OF_CONDUCT.md).
 Use the Node.js and npm versions in [package.json](package.json), Git 2.38 or later and Bash. On
 Windows, put Git Bash ahead of the WSL `bash.exe`. Keep personal registry settings outside the
 checkout.
+On Windows x64, the embedding tests and offline build check also require the
+[Microsoft Visual C++ v14 Redistributable (x64)](docs/operations.md#index-a-repository).
+Developer tools may have installed it already; the desktop package does not include it.
 
 ```bash
 npm ci --ignore-scripts --strict-peer-deps
 npm run check
 npm test
 ```
+
+For indexing changes, `node scripts/verify-language-packs.mjs` checks the
+grammar and capture-rule fixtures against the release catalog offline.
+The [tests](src/server/slices/repository-information/syntax.test-helper.ts)
+provision isolated stores; they do not read an installed factory’s packs.
+
+The web build needs neither weights nor a supported inference CPU. Local
+embedding and native tests require Linux or Windows x64/arm64, or macOS
+arm64. On those hosts, run `node scripts/smoke-embedding.mjs dist/server/slices/repository-information/embeddings.js .`
+after `npm run build` as PR CI does. This exercises the pinned CPU runtime
+and tokenizer with a [weight-free graph](src/server/slices/repository-information/fixture-model.test-helper.ts).
+The build checks model attribution and writes `dist/server/INFERENCE-NOTICES.txt`.
+For changes to the [model catalog](src/server/slices/repository-information/model-catalog.ts),
+run `npm run eval -- production` with separately verified inputs as described
+in `evals/README.md`. Never commit weights. For manual indexing, use the owner's reviewed
+download or [seed the store offline](docs/operations.md#provision-language-packs-offline).
+
+The [offline check](scripts/smoke-embedding.mjs) imports the compiled adapter
+without loading native dependencies. It opens the synthetic graph, runs a
+passage and query through its own worker, then closes the session.
+It rejects dependencies outside the product and network attempts in either
+thread. The container repeats it without network access in the production
+image. Desktop CI and release builds check both staged and unpacked resources
+with the shipped Node executable.
+When updating the pins, verify the upstream license, asset inventory, CPU
+recipe, quality controls and native checks on all three targets.
+Refresh the [native inventory](src/server/slices/repository-information/native-runtime.ts)
+from `onnxruntime-node/bin/napi-v6` in the locked, script-free npm install.
+Record byte counts and SHA-256 for each CPU file, including the additional
+Linux and Windows ARM64 targets. For macOS, recheck the Mach-O offsets and
+payload hashes against the original files and run the re-signing test on
+Apple silicon. Never accept a replacement library from the system search path.
 
 For browser work, install Chromium once with `npm exec -- playwright install chromium`.
 To use the portal, run `npm run build` and then `npm start`. It serves the compiled application and
@@ -219,7 +254,7 @@ both full suites before you submit, because that selection can miss files read a
   line is right as it is, say why above it: `// oxlint-disable-next-line <rule> -- <reason>`. A comment
   that no longer hides anything fails too. In Svelte files the linter skips every rule that needs types,
   so it misses a forgotten `await` or a missing `switch` case.
-- **Server tests.** `npm test` uses [its own TypeScript project](tsconfig.test.json) and needs neither a build
+- **Server tests.** `npm test` uses [its own TypeScript project](tsconfig.test.json) and needs neither an app build
   nor generated SvelteKit types. The [timer setup](src/server/core/test-timers.test-helper.ts) replaces
   promise-based delays with one event-loop turn. Use `vi.unmock('node:timers/promises')` in suites that
   need real deadlines.

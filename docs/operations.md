@@ -54,6 +54,9 @@ status. The server sends the HTML shell only for page navigations.
 ## Linux container
 
 The [Containerfile](../Containerfile) builds the portal and server.
+The build needs no model files. The final image checks the parser runtime
+and tests the installed CPU encoder with a weight-free graph as the non-root
+user with networking disabled.
 The image build runs the full server and shared suite with two test workers
 to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
@@ -106,6 +109,8 @@ uses the desktop setup channel instead of a terminal code. Use the application
 window, not a browser pointed at the sidecar port.
 
 The app needs [Git](https://git-scm.com) 2.38 or later on your computer.
+On Windows x64, [repository indexing](#index-a-repository) also requires
+the Microsoft Visual C++ v14 Redistributable (x64).
 
 Only one copy of the app runs. Starting it again brings its window forward. The
 app remembers the window's size and place. In a Wayland session on Linux, your
@@ -222,8 +227,11 @@ the staged product and `npm run desktop:package` to build the current host's
 package under `src-tauri/target/desktop-package`. To specify the target and a new
 output directory, use `npm run desktop:package -- <target> <output>`.
 Staging the Node sidecar alone (`bash scripts/package-desktop-sidecar.sh --stage`)
-does not require Rust. The native smoke tests, development shell and package
+does not require Rust. Staging and packaging require `curl`.
+The native smoke tests, development shell and package
 build still require the pinned Rust toolchain.
+Desktop CI and the release workflow [unpack the finished distribution](../scripts/unpack-desktop-package.sh)
+and check its own Node, parser runtime, inference worker and CPU libraries.
 What the [packager](../scripts/package-desktop-sidecar.sh) makes names no publisher, so
 treat it as a test build.
 
@@ -383,12 +391,24 @@ comes back even after **Later**. An open page asks the server again every hour.
   - **A known limit:** once the installer has started, the app can't undo it. If it fails partway,
     install the release by hand over the app. Your data and the vault key are outside the app's
     folder, and the installer doesn't touch them.
-- **Web checkout.** **Show command** reveals the steps. Stop the server, run
-  `bash scripts/update.sh v0.4.0` in the checkout, and start the server. The
+- **Web checkout.** **Show command** reveals the steps. Stop the server.
+  Run the update command with the new tag, for example:
+
+  ```bash
+  bash scripts/update.sh v0.4.0
+  ```
+
+  The update uses Git and npm but does not download or copy model weights.
+  Before updating from a version that bundled Granite, you can keep a
+  separate copy of `dist/server/models/granite` for [offline seeding](#provision-language-packs-offline).
+  The new release checks the full inventory before accepting it.
+
+  Restart the server after the update. The
   [script](../scripts/update.sh) refuses local changes, a tag that isn't on `origin` and a tag
   that isn't ahead of the checkout. It fast-forwards a branch to the tag, so `git pull` still works,
   and detaches at the tag on a detached checkout. It installs and builds the release in a folder
-  next to the checkout, and only when that works swaps `node_modules` and `dist` and moves the
+  next to the checkout, prunes development dependencies offline, and only
+  when that works swaps `node_modules` and `dist` and moves the
   branch. If anything fails, it puts the old ones back and says which step failed. If the
   checkout already is at the tag, it says so and changes nothing. It never touches `data/`. The server
   [upgrades its data](#upgrade-or-roll-back) at the next start, after a backup. Installations that
@@ -457,12 +477,31 @@ first real run. It can't publish.
 
 ## Repository Sync
 
-**Settings** manages repository authorization and connections. For GitHub.com,
+Open **Factory → Repositories** (`/repositories`, or **G** then **E**) to manage
+connections. Choose **Connect repository** to add a project. The form opens
+automatically for the first repository. For GitHub.com,
 install the GitHub App on each selected repository and accept permission changes on the installation.
 Issue and pull request reads need read access; issue publication and editing need
 Issues write. Contents read allows documentation-assisted drafting in private
 repositories. [Starting a run](architecture/runtime-capability-matrix.md#admission-and-defaults)
 requires additional permissions. Disconnecting locally does not revoke the app on GitHub.
+
+The **Repository** picker selects one connection without changing the work
+scope in the top bar. Open **Connection** to check unverified access,
+reconnect or disconnect. Confirm the repository before disconnecting: this
+retires its local drafts. **Settings → Connections** still manages the owner,
+GitHub App repository authorization and Copilot accounts. If GitHub access is
+disabled, enable it there. Classic Git does not need GitHub authorization.
+
+Only one GitHub device approval can be pending in a browser session. Follow
+the pending approval link to resume or cancel it. Check the repository or
+Copilot account named above the code before approving. Copilot approval
+stays in **Settings → Connections**. Connecting an existing GitHub repository
+by URL resumes in **Connect repository** and selects that connection again.
+If another session reconnects or disconnects it, cancel the old approval and
+start again. A run's reconnect request links to the affected connection, or
+offers both when either account could need attention. Classic Git runs can
+still need Copilot authorization.
 
 **Sync** queues a read. The server publishes a source snapshot only after a
 complete fetch, with a 20-page provider limit. Each source has its own 15-minute
@@ -477,7 +516,382 @@ reads share the pending Sync for that connection generation.
 Connecting a writable GitHub repository **also** creates its
 [artifact branch](architecture/data-model.md#artifact-branch). So does **Sync** while
 the connection has no record of that branch. Automatic recovery never creates it.
-Inspect unexpected branch changes before acknowledging drift.
+Use **Artifact branch** for status, pending metadata updates, initialization
+and rechecks. Review unexpected changes in **Jobs** before acknowledging drift.
+
+### Local GitHub copy
+
+Connecting or reconnecting a GitHub.com repository starts a background
+download of the default branch with its **full history**, plus
+`software-factory-information` if present. Existing connections fetch on
+first use. In **Repositories → Local copy** check the local
+copy, refresh it or retry a failed download. A missing information branch
+is normal before the first index. Downloading one does not adopt or publish
+it. A download failure does not disable issue sync or ordinary drafting.
+
+Use Git 2.38 or newer. Check network access, repository contents permissions
+and free space. The connector checks for 1 GiB free and limits cached packs
+to 2 GiB per repository and 8 GiB overall, evicting other copies first.
+These limits include temporary publication packs. The connector checks space
+before and after transfers and samples it every 250 ms during writes. Allow
+extra space for transfers and run workspaces. Refresh checks Git connectivity
+and rebuilds a damaged copy if objects are missing. Indexing verifies the
+contents of each blob against its Git ID. After a cache failure, refresh
+checks object contents too and rebuilds a damaged copy. The factory only removes
+copies it marked as its own. Protect the data directory:
+the clone includes tracked files and history outside the indexing policy.
+After a restart, **Not verified** means the copy has not been checked yet.
+**Download repository** refreshes a retained copy or creates a missing one.
+Disconnect to retire the local copy. Classic Git uses its existing repository.
+
+## Index a repository
+
+In **Repositories**, pick the connection and open **Information** for its
+**Repository index**. The separate Factory **Information** page describes runtimes.
+You can use Fast drafting without an index, downloads or a local model.
+
+### Choose Information settings
+
+**Factory defaults** at the top of Repositories applies even before you connect
+a repository. Edit the defaults, then choose **Review impact**. Check which
+repositories need a new index and which will use the changes on their next
+search. **Save Factory defaults** applies only that preview. Editing a value
+requires another preview. If an inherited change conflicts with an override,
+adjust the override first. **Reset to release defaults** prepares a change
+for review; it does not save.
+
+On a repository's **Information** tab, change a value to override it, or
+select **Override** beside **Factory default** to pin the current value. **Use default**
+removes just that override. **Reset all to Factory defaults** restores
+inheritance for this connection. Choose **Save settings** to apply the edits.
+If a save conflicts with another settings change, your edits stay visible.
+Check them before **Reload settings** replaces them. Adding another repository,
+verifying access or retrying an unavailable lookup keeps the draft. Losing access
+or replacing the connection closes its old editor. The picker, section tabs and
+browser history ask before discarding unsaved edits. Changing repositories does
+not change the work scope.
+
+- **Languages and documents** controls eligibility, never permission. Automatic
+  detection considers every supported format. You can explicitly choose
+  automatic detection even when the factory uses a narrower list. Disabling
+  a format clears its folder approvals. Enabling it again does not restore them.
+- **Embedding model** shows model sizes, not installation status. Disabled
+  models failed tests for unsupported queries and are held back from selection
+  and download. Only Granite 97M Multilingual R2 passed in this release.
+  Check **Pack storage** for installed files. Changing the effective model or formats requires
+  reviewing folders and rebuilding before using the new index.
+- **Retrieval** and **Ranking** affect subsequent searches without re-indexing.
+  Saving only these settings discards obsolete reviews without checking Git history.
+  Keep at least one direct channel on. Its weight must be positive; disabled
+  channels need zero weight. Switching a channel sets its weight too. Each
+  weight can inherit separately. Model-specific minimum scores still apply;
+  the corroboration score cannot exceed the semantic threshold. **Fixed limits**
+  shows the recipe and safety bounds you cannot change.
+
+The estimate assumes all enabled formats and excludes already installed
+bytes where known. It can overestimate when files are shared. Opening the
+tab, changing settings and saving never fetch packs, approve folders or
+publish a Git ref. Review folders for the exact costs.
+
+### Review folders and publish
+
+Choose **Review folders and formats**. GitHub uses the committed default
+branch. Classic Git uses the connected target branch, not uncommitted files.
+Review lists the tree and reads committed ignore rules, not document contents.
+Detected counts are shown before the format filter. Only enabled formats
+appear in the folder choices.
+It shows file counts and sizes for each folder and format, 100 groups per page.
+**Repository root** means files at the top level. Folder names start with
+`./`, even if the folder is named `Repository root`.
+
+Check the groups to include. **Select this page** selects only those groups.
+You can clear a page or uncheck individual groups. This factory remembers your
+confirmed choices for this connection, repository, source branch and policy.
+They include future eligible files of the same format directly in that folder,
+never subfolders or another format. New groups start unchecked. Reconnecting
+or upgrading from a version without saved choices requires a fresh selection.
+Visit every page you want to keep: confirmation replaces the saved selection
+with the checked groups on visited pages. **Cancel review** discards unsaved
+changes. If either revision, the saved selection or the connection changes,
+or the review expires, recheck and review again.
+
+With nothing selected, there is no publication. For GitHub and Classic Git,
+review checks the required language and model files locally. Opening Repositories, selecting
+groups and retrying a review never download them. Check the pack versions,
+delivery hosts, license status, bytes to reuse and download, and extra disk
+space. Allow another 64 MiB free. A first install can take a few minutes.
+To publish, choose **Download and index** and confirm before the factory
+fetches missing files. With everything installed, choose **Index repository**
+or **Re-index repository**. Check the source, destination and counts before
+confirming. For an existing, untrusted index choose **Download, verify and
+adopt** or **Verify and adopt**; neither publishes anything. Verification
+requires the exact original groups, including ones with only skipped files.
+
+Review expires after five minutes. If the selection, revisions, access or
+local files change, recheck and review again. **Cancel indexing** can stop
+a pending transfer even when GitHub is unavailable. It checks the signed-in
+owner and active operation locally. Verified files stay available. **Retry review** checks
+again without repeating the operation. If a download fails, check outbound
+HTTPS to the hosts below or [provision offline](#provision-language-packs-offline).
+For a busy store, wait for active transfers. For a full store, check the
+1,088 MiB payload limit (including up to 64 MiB of language files) and free space.
+For verification or storage failures,
+stop the factory and check access to `packs/` in its data directory. Restore
+a known-good copy or move the damaged store aside and provision again.
+Do not edit files in place. Confirmed folder choices persist even on failure.
+
+If none of the selected files yields usable evidence, the index is empty.
+The first publication creates an independent `software-factory-information`
+branch. Everyone who can read the repository can read the terms, vectors, links and
+declarations in that branch **and its Git history**. Do not publish
+if those readers should not have that information.
+
+**Re-index repository** checks the latest commit, reuses eligible unchanged
+records, removes deleted and newly excluded records and refreshes
+links. A change in selection can change the published records even at the
+same revision. A current index at the same revision with the same selection,
+graph version and recipe needs no downloads, encoding or new commit. The next
+approved refresh upgrades older version 5 graphs to graph 6, which keeps a
+Markdown reference link only when its definition is in the same passage.
+After a restart,
+the first changed index re-encodes all approved files so a restored database
+cannot mix vectors from different CPUs. Later refreshes can reuse unchanged
+files from the locally verified head. A moved tip
+makes the index stale immediately. There is no timer. Opening Repositories, Sync
+and ordinary issue drafting never publish an index. To stop using it,
+stop indexing; no branch deletion or schema downgrade is needed. This release
+does not change Create New Issue.
+
+Server-side [search](architecture/README.md#candidate-discovery-and-resolution)
+ranks evidence from an approved, compatible version 5 index without rebuilding
+it. This is not a portal search or a new drafting mode. An empty index
+(`EMPTY`), no candidates (`NO_MATCH`) and candidates too weak to return
+(`BELOW_THRESHOLD`) are distinct from an unavailable model or unverified
+index. A literal declaration match identifies a name, not its behavior.
+Related context alone carries a partial-evidence warning. Results are bounded
+and can miss relevant evidence; no result proves a name is absent.
+Let an active build finish, recheck access and both branch tips,
+and review the selection before refreshing a
+stale index. A new folder needs explicit approval and re-indexing.
+Query exclusions do not change your approved folders. Markdown
+copies are excluded together when their verified passage digests match.
+Trailing whitespace is ignored, but word order matters.
+The in-memory search cache holds up to four snapshots within 80 MiB,
+including exclusion masks for up to 16 simultaneous readers.
+If one snapshot alone exceeds that budget, review fewer groups and
+confirm a smaller index. A busy cache can be retried after other reads finish.
+
+The [format catalog](../src/server/slices/repository-information/catalog.ts)
+recognizes Markdown (`.md`), TypeScript (`.ts`), TSX (`.tsx`), C# (`.cs`),
+JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), Python (`.py`), Go (`.go`),
+Rust (`.rs`) and Java (`.java`) in any eligible folder.
+Only regular files qualify. Committed `.gitignore` rules match case-sensitively
+on every host. A nearer rule can override an earlier one, but cannot restore
+files below a still-excluded directory. Hidden paths, generated and vendor
+exclusions and sensitive names remain excluded regardless of negations.
+Unsupported and excluded entries contribute to the
+skipped count, not to the choices. Text and secret checks run after selection.
+A skipped file is not evidence. The parser does not execute
+the project. Code requires [verified language packs](adr/0046-verify-release-pinned-index-packs.md)
+in this factory's store. Markdown needs no language pack download.
+Even Markdown publication requires the [offline encoder](architecture/README.md#offline-embedding).
+The default is Granite 97M Multilingual R2. Review the model, version, costs
+and possible download hosts before confirming. The branch cannot select
+another model. There is no automatic download during extraction or inference.
+Markdown sections are split into exact byte ranges of at most 4,096 UTF-8
+bytes and 512 model tokens including special tokens. A split section counts
+once, with a vector for each passage. Declaration vectors use only sanitized
+signatures. An unavailable model stops publication; it never triggers a
+download or a structural-only publication.
+
+**Encoding evidence locally** includes opening the model. Cancelling while
+the CPU is busy can take until the current batch finishes. The factory discards
+its result and leaves the previous branch head alone.
+
+If the offline model is unavailable on a **Windows x64 factory host**, first
+install or repair the current [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+from Microsoft, then quit and restart the factory. The CPU encoder needs
+these system libraries even without a GPU. The factory neither bundles nor
+installs them. You don't need them for ordinary issue drafting.
+If the model is still unavailable, or on another platform, check the
+pack store and repair or reinstall the application and CPU libraries.
+Then review the folders and formats again and confirm a fresh operation.
+Rechecking status alone does not retry a write. Ordinary issue drafting
+does not open this encoder.
+If you reopen Repositories → Information, the factory can show a cancellation,
+a pack or model failure, or an indexing limit with its measured values for
+five minutes for the same connection, revisions and approval. A new attempt
+clears the notice.
+The factory keeps up to eight such notices in memory; restarting clears them.
+If the source or index head moves before a failed command finishes checking
+the repository, the command reports the change instead of showing details
+from the old revision. Review the new revisions before trying again.
+If the model fails during adoption, the command reports the failure.
+Recheck the index to review and verify the existing branch again.
+
+Allow about 124 MB for the default model plus the native runtime and working
+memory. Files shared across repositories use one copy in the data directory.
+See [measured costs and limitations](architecture/README.md#offline-embedding).
+When rolling back, restore the matching application, libraries and pack store
+together. Do not point an old installation at a newer index to rewrite
+it. Leave its Git history intact and use a compatible version to refresh it.
+
+The index reports explicit links and supported relative imports separately
+from declarations. It does not resolve calls. **Resolved** means one verified
+destination, **missing** means no known destination and **ambiguous** means
+more than one match, such as two overloads with the same name. Only resolved
+links select a target. Malformed code files count as skipped.
+See [what each parser recognizes](architecture/README.md#structural-index-capabilities).
+
+Review skips source files larger than 512 KiB (524,288 bytes) without
+reading them. For otherwise eligible files above that limit, it shows
+the count, largest size and limit, not the filenames. You can still select
+the remaining groups.
+
+Indexing allows up to 100,000
+tree entries and 256 ignore files (1 MiB total). Choose at most 5,000
+groups covering at most 5,000 files (64 MiB total). Classic Git and cached GitHub count entries as Git lists
+them. The source listing can occupy up to 320,000,000 bytes, including
+paths and Git metadata.
+During extraction the factory allows up to 262,144 references across the
+whole build, including links to selected files later skipped. Cancelling a check or
+exceeding its limits stops indexing without publishing partial results.
+The index can hold 4,096 shards, each with up to 4,096 records, 4,096
+references and at most 4 MiB. A record holds up to 512 distinct lexical terms.
+The complete version 5 index, including its schema, manifest and vectors, must
+fit in 64 MiB of UTF-8 JSON. The factory checks the sizes of an existing
+index before reading its blobs. If these limits are exceeded, Repositories shows
+the measured count, byte size or declaration token count and the limit,
+without naming a source file. Signatures over 512 tokens are not truncated.
+Nothing is published. Reduce eligible content before retrying.
+
+GitHub.com uses a single guarded Git push for a new index and for updates
+exceeding 1,000 paths or 10 MiB of added content. These commits are unsigned.
+Smaller updates use GitHub's conditional GraphQL commit. Check access,
+signing requirements and branch rules;
+on Classic Git, switch away from the information branch in every worktree.
+After a definite publication failure, retry within five minutes to reuse
+the latest in-memory staging result for the same connection, revisions and selection.
+Disconnecting, losing write permission or changing the approved selection
+invalidates that retry. Losing write permission alone does not remove read
+access to an already verified snapshot. A failed GitHub information-branch
+download can leave the source copy ready: refresh the local copy, then
+recheck the index. A changed head instead requires a new review.
+Review a renamed default branch before re-indexing: it requires a full rebuild.
+Both connectors read pinned blobs in batches. Classic Git uses the local
+object store and an isolated index, never the checkout or an upstream.
+
+- **Cancel indexing** stops staging. Publication cannot be undone by cancellation.
+  Confirmation has already saved your choices locally. If narrowing fails or
+  is cancelled, the old index stays **Out of date**. Review the saved groups
+  and choose **Re-index repository** to rebuild. Rechecking alone never publishes.
+- **Recheck index** reads the refs and reconciles interrupted work. It can
+  confirm a dispatched commit within the latest 32 commits of linear history
+  by checking its parent, operation marker, author and full tree. A lost reply
+  is not permission to repeat a write. An unresolved result blocks another
+  command; inspect the branch history before taking recovery action. After
+  reconnecting, recheck can settle the previous connection's receipt, but
+  the new connection still needs to verify and adopt that head.
+- **Verify and adopt** checks an existing version 4 or 5 snapshot against its pinned
+  source without writing to Git. This also works with read-only access after
+  an upgrade or a change that invalidated local approval. Review the displayed
+  author, timestamp and head, then choose exactly the groups used to publish
+  the index, even groups whose files were all skipped. A narrower selection
+  cannot verify it. The branch cannot supply permission. Verification needs
+  the original revision and the same eligible files with unchanged paths and
+  contents in those groups at the reviewed revision.
+  Version 4 verification needs no model. The adopted index stays **Out of date**
+  until you approve a separate re-index to add vectors. Version 5 verification
+  requires the matching selected recipe and a compatible installation that
+  reproduces every vector byte. A trusted previous recipe, including the
+  former bundled Granite, requires an explicit re-index to change recipes.
+  Even a one-bit difference blocks adoption. Check the branch for unexpected
+  changes, then verify on the original installation or one with a compatible
+  Factory version, model and CPU runtime. Different CPUs can produce different
+  results with the same model.
+  If it is stale, re-index after adoption. Unsupported formats, mismatched
+  contents and unexpected branches are not overwritten.
+- A locally verified index appears **Out of date** after a change to ICU
+  word segmentation or an upgrade from case-insensitive ignore matching.
+  Review your groups again after the ignore policy changes; previous approvals
+  do not carry over. The same rebuild applies to locally verified version 1–3 indexes.
+  Choose **Re-index repository** to rebuild from committed files. An unfamiliar
+  index in these cases cannot be adopted. Rebuild it on the original installation
+  first. For a newer format, update the factory instead of downgrading the branch.
+- If the verified branch disappears, restore the verified head and recheck.
+  Removing content from the latest index does not erase prior commits.
+
+### Manage pack storage
+
+Open **Repositories → Factory defaults → Pack storage**. **Refresh storage**
+checks files on the factory host without contacting a distribution server.
+The total counts shared files once. The inventory shows installed, partial,
+damaged and missing packs, including packs in use. Affected repositories can
+include connections with automatic format detection, even before indexing.
+
+**Review download** shows the versions, licenses, exact missing and reusable
+files, sources and disk needs. **Download missing files** confirms only this
+installation. While it runs, check file progress or choose **Cancel download**.
+Stay on this page to keep those controls. Leaving or signing out can leave a
+download running without a way to cancel it. If you leave, check the inventory
+again before starting another download.
+Verified files stay available. No model selection, approval or indexing changes.
+
+Use **Review removal** for an idle pack. Check affected repositories and
+shared files before **Remove installed files**. Other packs can become
+incomplete. There is no automatic eviction. After interruption, some files may
+already have been removed. Check the refreshed inventory before trying again.
+Each review expires after five minutes. **Retry pack review** obtains a new
+plan, not another transfer or deletion. Confirm again only after checking it.
+
+### Provision language packs offline
+
+The same command provisions a model, separately from language files. Use
+one [catalog ID](../src/server/slices/repository-information/model-catalog.ts):
+`granite` (default), `granite311`, `bekko8` or `bekko25`. Obtain only the
+five pinned files from the exact revision at `huggingface.co`, preserving
+the `onnx/` subdirectory. Downloads may redirect to `huggingface.co`,
+`cas-bridge.xethub.hf.co`, `cdn-lfs.hf.co` or `cdn-lfs-us-1.hf.co`.
+For Granite, use `node_modules/@huggingface/tokenizers/LICENSE` with one
+leading LF added as `LICENSE.txt`. For Bekko, use `scripts/licenses/MIT.txt`
+with LF endings and `<year> <copyright holders>` replaced by `hotchpotch`.
+The old prepared `granite` directory with its original `assets.json` is
+also accepted. Stop the factory and use absolute paths, for example:
+
+```sh
+node scripts/seed-language-packs.mjs /srv/factory/data /media/offline/granite granite
+```
+
+Seeding verifies and installs files. It does not switch the selected model.
+
+The parser runtime ships with the factory. Code grammars come from the MIT
+package `@vscode/tree-sitter-wasm` 0.3.1 on `cdn.jsdelivr.net`. Capture rules
+come from this repository at a pinned commit on `raw.githubusercontent.com`.
+`UNLICENSED` means Factory declares no distribution license for the rules;
+the grammar package's MIT grant does not cover them. The hosts can see the
+factory's address and requested files, not repository content or credentials.
+
+1. Use a trusted checkout of **the same release** with its development
+   dependencies available. `node scripts/verify-language-packs.mjs --offline`
+   lists the pinned names, hashes and sources without network access.
+   From `node_modules/@vscode/tree-sitter-wasm/wasm/` and `catalog/languages/`,
+   copy only the required files into one flat directory. For `typescript`,
+   use `tree-sitter-typescript.wasm` and `typescript.json`. `tsx` shares that
+   JSON and needs `tree-sitter-tsx.wasm`. Other IDs are `javascript`, `csharp`,
+   `python`, `go`, `rust` and `java`. Use the names in the review, not links.
+2. Stop the factory. On the host, as the account owning the data, run the
+   [seed command](../scripts/seed-language-packs.mjs) from the matching
+   checkout. Supply absolute paths to the existing instance data directory
+   (not `packs/`) and the flat source directory, followed by the selected IDs:
+
+   ```sh
+   node scripts/seed-language-packs.mjs /srv/factory/data /media/offline/languages typescript
+   ```
+
+3. The command takes the instance lock and checks the exact file set, sizes
+   and digests before installing. It never contacts the hosts. Restart and
+   review the groups. Verified files need no download. Seeding does not
+   approve any folders, adopt an index or publish.
 
 ## Brainstorm a work item
 
@@ -661,7 +1075,7 @@ linked worktree, shallow or partial clone, network share or factory data directo
   `podman exec -it -w /project software-factory node /app/dist/server/main.js register-local-repo --container`.
 
 Registration makes a selection available to the owner for ten minutes. It
-doesn't connect the repository. In **Settings → Connections → Classic Git**,
+doesn't connect the repository. In **Repositories → Connect repository → Classic Git**,
 choose **Refresh list** after registration. Select the project, check the
 target branch and confirm creation or adoption
 of the separate `software-factory-artifacts-<owner-alias>` branch. Anyone
@@ -892,7 +1306,7 @@ and start a new one to replan.
 
 **An installation on an older version** reports branch drift once another one
 has upgraded the branch, and stops writing to it. Upgrade that installation,
-then choose **Recheck** in **Settings → Connections**. Do not acknowledge the
+then choose **Recheck** in **Repositories → Artifact branch**. Do not acknowledge the
 drift from the older version: its next write could put the old format back.
 
 **`DATABASE_TOO_NEW`** means that a newer version has used the database. Nothing was changed.

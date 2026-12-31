@@ -39,8 +39,14 @@ case "$1" in
     [[ \${FAKE_NPM_FAIL:-} != ci ]] || { echo 'npm ci failed' >&2; exit 1; }
     mkdir -p node_modules
     echo new > node_modules/marker
+    mkdir -p node_modules/@vscode/tree-sitter-wasm
+    ;;
+  prune)
+    [[ \${FAKE_NPM_FAIL:-} != prune ]] || exit 1
+    [[ "$*" == *--omit=dev* ]] && rm -rf node_modules/@vscode/tree-sitter-wasm
     ;;
   run)
+    [[ $2 == build ]] || exit 1
     mkdir -p dist
     echo partial > dist/index.txt
     [[ \${FAKE_NPM_FAIL:-} != build ]] || { echo 'npm run build failed' >&2; exit 1; }
@@ -62,8 +68,13 @@ interface Fixture {
 
 function commit(seed: string, version: string, text: string): string {
   mkdirSync(join(seed, 'scripts'), { recursive: true });
-  writeFileSync(join(seed, 'package.json'), `${JSON.stringify({ name: 'fixture', version })}\n`);
+  writeFileSync(join(seed, 'package.json'), `${JSON.stringify({ name: 'fixture', version, type: 'module' })}\n`);
   writeFileSync(join(seed, 'app.txt'), `${text}\n`);
+  writeFileSync(join(seed, 'scripts/verify-parser-runtime.mjs'), `
+    import { existsSync } from 'node:fs';
+    if (process.env.FAKE_NPM_FAIL === 'runtime' || process.argv[2] !== 'dist' || !existsSync('dist/index.txt') ||
+      existsSync('node_modules/@vscode/tree-sitter-wasm')) process.exit(1);
+  `);
   writeFileSync(join(seed, '.gitignore'), 'node_modules/\ndist/\ndata/\n');
   // Each release has its own copy of the script, as in life: Git replaces the file while Bash is still running it.
   const script = readFileSync(updateScript, 'utf8');
@@ -131,6 +142,25 @@ function expectNoLeftovers(fx: Fixture) {
 }
 
 describe('scripts/update.sh', () => {
+  it('does not import cached or previously installed weights during an update', () => {
+    const fx = makeFixture();
+    writeFileSync(join(fx.seed, 'scripts/prepare-model.mjs'), '');
+    commit(fx.seed, '0.4.1', 'with model');
+    git(fx.seed, 'tag', 'v0.4.1');
+    git(fx.seed, 'push', '-q', 'origin', 'main', '--tags');
+    mkdirSync(join(fx.clone, 'dist/server/models/granite'), { recursive: true });
+    writeFileSync(join(fx.clone, 'dist/server/models/granite/model.onnx'), 'old');
+    const done = update(fx, 'v0.4.1');
+    expect(done.status, done.stderr).toBe(0);
+    expect(npmCalls(fx)).toEqual([
+      'ci --include=dev --ignore-scripts --strict-peer-deps | new',
+      'run build | new',
+      'prune --omit=dev --offline --ignore-scripts --strict-peer-deps --no-audit --no-fund | new',
+    ]);
+    expect(existsSync(join(fx.clone, 'dist/server/models'))).toBe(false);
+    expectNoLeftovers(fx);
+  });
+
   it('fast-forwards a clean branch to the release, so a later pull still works', () => {
     const fx = makeFixture();
     const done = update(fx, 'v0.4.0');
@@ -139,7 +169,9 @@ describe('scripts/update.sh', () => {
 
     expect(snapshot(fx)).toEqual({ head: fx.next, branch: 'main', status: '', modules: 'new', dist: 'new', data: 'data' });
     // Installed and built away from the checkout, with the lock file and without scripts.
-    expect(npmCalls(fx)).toEqual(['ci --ignore-scripts --strict-peer-deps | new', 'run build | new']);
+    expect(existsSync(join(fx.clone, 'node_modules/@vscode/tree-sitter-wasm'))).toBe(false);
+    expect(npmCalls(fx)).toEqual(['ci --include=dev --ignore-scripts --strict-peer-deps | new', 'run build | new',
+      'prune --omit=dev --offline --ignore-scripts --strict-peer-deps --no-audit --no-fund | new']);
     expectNoLeftovers(fx);
 
     const later = commit(fx.seed, '0.4.1', 'three');
@@ -209,7 +241,7 @@ describe('scripts/update.sh', () => {
     });
   });
 
-  it.each(['ci', 'build'])('leaves the checkout whole when npm %s fails', (step) => {
+  it.each(['ci', 'build', 'prune', 'runtime'])('leaves the checkout whole when the staged %s step fails', (step) => {
     const fx = makeFixture();
     const before = snapshot(fx);
     const failed = update(fx, 'v0.4.0', { FAKE_NPM_FAIL: step });

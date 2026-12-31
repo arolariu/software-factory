@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "declarations": [
+    { "node": "class_declaration", "field": "name" },
+    { "node": "method_definition", "field": "name" },
+    { "node": "function_declaration", "field": "name" },
+    { "node": "generator_function_declaration", "field": "name" },
+    { "node": "variable_declarator", "field": "name" },
+    { "node": "abstract_class_declaration", "field": "name" },
+    { "node": "interface_declaration", "field": "name" },
+    { "node": "enum_declaration", "field": "name" },
+    { "node": "type_alias_declaration", "field": "name" },
+    { "node": "method_signature", "field": "name" },
+    { "node": "abstract_method_signature", "field": "name" },
+    { "node": "function_signature", "field": "name" }
+  ],
+  "containers": [
+    "program", "export_statement", "ambient_declaration", "class_body", "interface_body",
+    "lexical_declaration", "variable_declaration", "module", "enum_body"
+  ],
+  "scopes": [
+    { "node": "class_declaration", "field": "name" },
+    { "node": "abstract_class_declaration", "field": "name" },
+    { "node": "interface_declaration", "field": "name" },
+    { "node": "enum_declaration", "field": "name" }
+  ],
+  "namespace": null,
+  "receiver": null,
+  "parameters": {
+    "field": "parameters", "skip": ["comment"], "direct": ["identifier"], "first": [],
+    "names": ["name", "pattern"], "identifiers": ["identifier"], "type": "type"
+  },
+  "types": [
+    "type_annotation", "type_identifier", "predefined_type", "generic_type", "type_arguments",
+    "nested_type_identifier", "identifier", "array_type", "union_type", "intersection_type"
+  ],
+  "imports": {
+    "root": "program", "statements": ["import_statement", "export_statement"],
+    "field": "source", "literal": "string", "fragment": "string_fragment"
+  }
+}

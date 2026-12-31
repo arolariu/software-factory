@@ -1,6 +1,6 @@
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type { AuthorizationIntent } from '../../../shared/slices/identity/schemas.js';
-import type { FlowStatus, TeamRunsMode } from '../../../shared/slices/settings/schemas.js';
+import type { FlowStart, FlowStatus, TeamRunsMode } from '../../../shared/slices/settings/schemas.js';
 import type { HttpSessionGuards } from '../../core/http/guards.js';
 import type {
   Intent,
@@ -56,6 +56,7 @@ export interface ManagementSettingsOptions {
 /** Narrow `identity` slice port consumed by `createAuthorizationService` for device-flow completion and denial tracking. */
 export interface AuthorizationIdentityPort {
   resolveRequester(sessionId: string): Requester | null;
+  connectionGeneration(connectionId: string, requester: Requester): number | undefined;
   selectAuthorization(
     provider: 'github',
     intent: AuthorizationIntent,
@@ -70,7 +71,7 @@ export interface AuthorizationIdentityPort {
     authorize?: () => void,
   ): { redirectTo?: string; sessionId?: string; connectionId?: string };
   isRequesterSession(sessionHash: string, requester: Requester): boolean;
-  recordRepositoryDenial(requester: Requester, intent: Intent, subject: string): void;
+  recordRepositoryDenial(requester: Requester, intent: Intent, subject: string, pending?: () => boolean): void;
 }
 
 /** Finds out who a session belongs to, once a repository is connected. */
@@ -99,16 +100,8 @@ export interface SettingsRoutesOptions {
   /** Optional GitHub device-flow service; when omitted, only `/api/setup/*` routes are mounted. */
   readonly authorization?:
     | {
-        start(sessionId: string, intent: AuthorizationIntent): MaybePromise<{
-          flowId: string;
-          expiresAt: number;
-          browserInstructions: { url: 'https://github.com/login/device'; userCode: string };
-        }>;
-        active(sessionId: string): {
-          flowId: string;
-          expiresAt: number;
-          browserInstructions: { url: 'https://github.com/login/device'; userCode: string };
-        } | null;
+        start(sessionId: string, intent: AuthorizationIntent): MaybePromise<FlowStart>;
+        active(sessionId: string): FlowStart | null;
         status(sessionId: string, id: string): FlowStatus;
         cancel(sessionId: string, id: string): void;
         complete(

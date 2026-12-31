@@ -28,6 +28,7 @@ sequenceDiagram
     Factory->>Repo: Verify identity and access
     Portal->>Factory: Complete the approved flow
     Factory->>Factory: Record the grant and connection
+    Factory->>Repo: Fetch default history and optional information ref in background
   end
   Factory->>Queue: Schedule Sync
   opt Writable GitHub.com repository
@@ -75,7 +76,7 @@ sequenceDiagram
       end
     end
   end
-  opt Owner chooses Disconnect in Settings
+  opt Owner chooses Disconnect in Repositories
     Portal-->>Owner: Name the repository and warn about access and unsaved drafts
     opt Owner confirms
       Portal->>Factory: Recheck owner and connections

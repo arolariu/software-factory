@@ -1,0 +1,574 @@
+{
+  "inputDigest": "486161e4271f95516a9324818d828b8c29a194592652e556d83bc80b26fd059e",
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "arch": "x64",
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "logicalCpus": 16,
+    "node": "v24.22.3",
+    "compiler": "6.0.3",
+    "packages": {
+      "typescript": "6.0.2",
+      "@huggingface/transformers": "4.3.2",
+      "onnxruntime-node": "1.30.0",
+      "better-sqlite3": "13.2.0",
+      "@vscode/tree-sitter-wasm": "0.3.1"
+    }
+  },
+  "lockBlob": "323097269ca2571aef9aa9387f570bb546c57bf0",
+  "model": {
+    "modelId": "Xenova/bge-small-en-v1.5",
+    "modelRevision": "ea104dacec62c0de699686887e3f920caeb4f3e3",
+    "tokenizerVersion": "transformers.js-4.3.2:int8:cls:normalized:batch16:query-v1",
+    "dimensions": 384,
+    "assets": {
+      "config.json": "fa73f90bf92c8cace1fbcb709626306f2bdbc9ea3e5b5f94b440df9b6aa56350",
+      "tokenizer_config.json": "9261e7d79b44c8195c1cada2b453e55b00aeb81e907a6664974b4d7776172ab3",
+      "tokenizer.json": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+      "special_tokens_map.json": "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3",
+      "vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+      "onnx/model_int8.onnx": "bf64d05457cb391fa88d045faf5927a15ea36d96228ddf23ea970087afdc1197"
+    }
+  },
+  "readers": {
+    "212": {
+      "commit": "3350e47ed31a0d09082dbcf3c73e253f2aad99c8",
+      "development": {
+        "queries": 5,
+        "first": 3,
+        "top3": 5,
+        "top8": 5,
+        "macro": {
+          "mrr": 0.7666666666666667,
+          "recall8": 1
+        },
+        "families": {
+          "music": {
+            "queries": 5,
+            "first": 3,
+            "top3": 5,
+            "top8": 5,
+            "macro": {
+              "mrr": 0.7666666666666667,
+              "recall8": 1
+            }
+          }
+        }
+      },
+      "english": {
+        "queries": 36,
+        "first": 12,
+        "top3": 20,
+        "top8": 30,
+        "macro": {
+          "mrr": 0.4939814814814816,
+          "recall8": 0.8333333333333334
+        },
+        "families": {
+          "scientific": {
+            "queries": 12,
+            "first": 5,
+            "top3": 7,
+            "top8": 11,
+            "macro": {
+              "mrr": 0.5611111111111111,
+              "recall8": 0.9166666666666666
+            }
+          },
+          "publishing": {
+            "queries": 12,
+            "first": 3,
+            "top3": 6,
+            "top8": 9,
+            "macro": {
+              "mrr": 0.4083333333333334,
+              "recall8": 0.75
+            }
+          },
+          "logistics": {
+            "queries": 12,
+            "first": 4,
+            "top3": 7,
+            "top8": 10,
+            "macro": {
+              "mrr": 0.5125000000000001,
+              "recall8": 0.8333333333333334
+            }
+          }
+        },
+        "prose": {
+          "queries": 18,
+          "first": 12,
+          "top3": 12,
+          "top8": 12,
+          "macro": {
+            "mrr": 0.6666666666666666,
+            "recall8": 0.6666666666666666
+          }
+        },
+        "code": {
+          "queries": 18,
+          "first": 0,
+          "top3": 8,
+          "top8": 18,
+          "macro": {
+            "mrr": 0.32129629629629625,
+            "recall8": 1
+          }
+        }
+      },
+      "multilingual": {
+        "queries": 90,
+        "first": 14,
+        "top3": 16,
+        "top8": 19,
+        "macro": {
+          "mrr": 0.17268518518518516,
+          "recall8": 0.2111111111111111
+        },
+        "families": {
+          "horticulture": {
+            "queries": 45,
+            "first": 6,
+            "top3": 7,
+            "top8": 9,
+            "macro": {
+              "mrr": 0.1537037037037037,
+              "recall8": 0.19999999999999998
+            }
+          },
+          "ceramics": {
+            "queries": 45,
+            "first": 8,
+            "top3": 9,
+            "top8": 10,
+            "macro": {
+              "mrr": 0.19166666666666665,
+              "recall8": 0.2222222222222222
+            }
+          }
+        },
+        "directions": {
+          "en->en": {
+            "queries": 10,
+            "first": 8,
+            "top3": 9,
+            "top8": 9,
+            "macro": {
+              "mrr": 0.8500000000000001,
+              "recall8": 0.9
+            }
+          },
+          "fr->en": {
+            "queries": 10,
+            "first": 0,
+            "top3": 0,
+            "top8": 0,
+            "macro": {
+              "mrr": 0,
+              "recall8": 0
+            }
+          },
+          "zh->en": {
+            "queries": 10,
+            "first": 0,
+            "top3": 0,
+            "top8": 0,
+            "macro": {
+              "mrr": 0,
+              "recall8": 0
+            }
+          },
+          "en->fr": {
+            "queries": 10,
+            "first": 1,
+            "top3": 1,
+            "top8": 1,
+            "macro": {
+              "mrr": 0.1,
+              "recall8": 0.1
+            }
+          },
+          "fr->fr": {
+            "queries": 10,
+            "first": 1,
+            "top3": 1,
+            "top8": 1,
+            "macro": {
+              "mrr": 0.1,
+              "recall8": 0.1
+            }
+          },
+          "zh->fr": {
+            "queries": 10,
+            "first": 0,
+            "top3": 0,
+            "top8": 0,
+            "macro": {
+              "mrr": 0,
+              "recall8": 0
+            }
+          },
+          "en->zh": {
+            "queries": 10,
+            "first": 0,
+            "top3": 0,
+            "top8": 0,
+            "macro": {
+              "mrr": 0,
+              "recall8": 0
+            }
+          },
+          "fr->zh": {
+            "queries": 10,
+            "first": 0,
+            "top3": 0,
+            "top8": 0,
+            "macro": {
+              "mrr": 0,
+              "recall8": 0
+            }
+          },
+          "zh->zh": {
+            "queries": 10,
+            "first": 4,
+            "top3": 5,
+            "top8": 8,
+            "macro": {
+              "mrr": 0.5041666666666667,
+              "recall8": 0.8
+            }
+          }
+        },
+        "cross": {
+          "queries": 60,
+          "first": 1,
+          "top3": 1,
+          "top8": 1,
+          "macro": {
+            "mrr": 0.016666666666666666,
+            "recall8": 0.016666666666666666
+          }
+        },
+        "same": {
+          "queries": 30,
+          "first": 13,
+          "top3": 15,
+          "top8": 18,
+          "macro": {
+            "mrr": 0.4847222222222223,
+            "recall8": 0.6000000000000001
+          }
+        }
+      },
+      "controls": {
+        "absent": {
+          "queries": 4,
+          "abstained": 4,
+          "direct": null
+        },
+        "partial": {
+          "queries": 3,
+          "answeredPart": 0,
+          "related": null,
+          "direct": null
+        },
+        "forbidden": {
+          "queries": 2,
+          "blocked": 2
+        },
+        "copy": {
+          "returned": 2,
+          "afterExclusion": 1
+        },
+        "stale": {
+          "searchBlocked": true,
+          "resolveBlocked": true
+        },
+        "denied": {
+          "searchBlocked": true,
+          "resolveBlocked": true
+        },
+        "excluded": {
+          "searchBlocked": true,
+          "resolveBlocked": true
+        }
+      },
+      "checks": {
+        "repositories": 11,
+        "hits": 253,
+        "verifiedResolutions": 253
+      }
+    },
+    "213": {
+      "commit": "a28a7d436e422b229569e3ce31c17bd1872df6fb",
+      "development": {
+        "queries": 5,
+        "first": 5,
+        "top3": 5,
+        "top8": 5,
+        "macro": {
+          "mrr": 1,
+          "recall8": 1
+        },
+        "families": {
+          "music": {
+            "queries": 5,
+            "first": 5,
+            "top3": 5,
+            "top8": 5,
+            "macro": {
+              "mrr": 1,
+              "recall8": 1
+            }
+          }
+        }
+      },
+      "english": {
+        "queries": 36,
+        "first": 29,
+        "top3": 32,
+        "top8": 35,
+        "macro": {
+          "mrr": 0.8634259259259259,
+          "recall8": 0.9722222222222222
+        },
+        "families": {
+          "scientific": {
+            "queries": 12,
+            "first": 10,
+            "top3": 12,
+            "top8": 12,
+            "macro": {
+              "mrr": 0.9027777777777777,
+              "recall8": 1
+            }
+          },
+          "publishing": {
+            "queries": 12,
+            "first": 9,
+            "top3": 9,
+            "top8": 11,
+            "macro": {
+              "mrr": 0.7916666666666666,
+              "recall8": 0.9166666666666666
+            }
+          },
+          "logistics": {
+            "queries": 12,
+            "first": 10,
+            "top3": 11,
+            "top8": 12,
+            "macro": {
+              "mrr": 0.8958333333333334,
+              "recall8": 1
+            }
+          }
+        },
+        "prose": {
+          "queries": 18,
+          "first": 17,
+          "top3": 17,
+          "top8": 17,
+          "macro": {
+            "mrr": 0.9444444444444445,
+            "recall8": 0.9444444444444445
+          }
+        },
+        "code": {
+          "queries": 18,
+          "first": 12,
+          "top3": 15,
+          "top8": 18,
+          "macro": {
+            "mrr": 0.7824074074074073,
+            "recall8": 1
+          }
+        }
+      },
+      "multilingual": {
+        "queries": 90,
+        "first": 20,
+        "top3": 23,
+        "top8": 23,
+        "macro": {
+          "mrr": 0.23703703703703705,
+          "recall8": 0.2555555555555556
+        },
+        "families": {
+          "horticulture": {
+            "queries": 45,
+            "first": 12,
+            "top3": 12,
+            "top8": 12,
+            "macro": {
+              "mrr": 0.26666666666666666,
+              "recall8": 0.26666666666666666
+            }
+          },
+          "ceramics": {
+            "queries": 45,
+            "first": 8,
+            "top3": 11,
+            "top8": 11,
+            "macro": {
+              "mrr": 0.2074074074074074,
+              "recall8": 0.24444444444444446
+            }
+          }
+        },
+        "directions": {
+          "en->en": {
+            "queries": 10,
+            "first": 9,
+            "top3": 10,
+            "top8": 10,
+            "macro": {
+              "mrr": 0.95,
+              "recall8": 1
+            }
+          },
+          "fr->en": {
+            "queries": 10,
+            "first": 2,
+            "top3": 2,
+            "top8": 2,
+            "macro": {
+              "mrr": 0.2,
+              "recall8": 0.2
+            }
+          },
+          "zh->en": {
+            "queries": 10,
+            "first": 0,
+            "top3": 0,
+            "top8": 0,
+            "macro": {
+              "mrr": 0,
+              "recall8": 0
+            }
+          },
+          "en->fr": {
+            "queries": 10,
+            "first": 1,
+            "top3": 1,
+            "top8": 1,
+            "macro": {
+              "mrr": 0.1,
+              "recall8": 0.1
+            }
+          },
+          "fr->fr": {
+            "queries": 10,
+            "first": 8,
+            "top3": 10,
+            "top8": 10,
+            "macro": {
+              "mrr": 0.8833333333333333,
+              "recall8": 1
+            }
+          },
+          "zh->fr": {
+            "queries": 10,
+            "first": 0,
+            "top3": 0,
+            "top8": 0,
+            "macro": {
+              "mrr": 0,
+              "recall8": 0
+            }
+          },
+          "en->zh": {
+            "queries": 10,
+            "first": 0,
+            "top3": 0,
+            "top8": 0,
+            "macro": {
+              "mrr": 0,
+              "recall8": 0
+            }
+          },
+          "fr->zh": {
+            "queries": 10,
+            "first": 0,
+            "top3": 0,
+            "top8": 0,
+            "macro": {
+              "mrr": 0,
+              "recall8": 0
+            }
+          },
+          "zh->zh": {
+            "queries": 10,
+            "first": 0,
+            "top3": 0,
+            "top8": 0,
+            "macro": {
+              "mrr": 0,
+              "recall8": 0
+            }
+          }
+        },
+        "cross": {
+          "queries": 60,
+          "first": 3,
+          "top3": 3,
+          "top8": 3,
+          "macro": {
+            "mrr": 0.05000000000000001,
+            "recall8": 0.05000000000000001
+          }
+        },
+        "same": {
+          "queries": 30,
+          "first": 17,
+          "top3": 20,
+          "top8": 20,
+          "macro": {
+            "mrr": 0.611111111111111,
+            "recall8": 0.6666666666666666
+          }
+        }
+      },
+      "controls": {
+        "absent": {
+          "queries": 4,
+          "abstained": 4,
+          "direct": 0
+        },
+        "partial": {
+          "queries": 3,
+          "answeredPart": 3,
+          "related": 3,
+          "direct": 0
+        },
+        "forbidden": {
+          "queries": 2,
+          "blocked": 2
+        },
+        "copy": {
+          "returned": 1,
+          "afterExclusion": 0
+        },
+        "stale": {
+          "searchBlocked": true,
+          "resolveBlocked": true
+        },
+        "denied": {
+          "searchBlocked": true,
+          "resolveBlocked": true
+        },
+        "excluded": {
+          "searchBlocked": true,
+          "resolveBlocked": true
+        }
+      },
+      "checks": {
+        "repositories": 11,
+        "hits": 256,
+        "verifiedResolutions": 256
+      }
+    }
+  }
+}

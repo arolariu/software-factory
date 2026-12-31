@@ -59,7 +59,8 @@ it.each([
   ['/settings/', settings],
   ['/settings/factory', settings],
   ['/settings/copilot', settings],
-  ['/settings/repository', settings],
+  ['/settings/repository', route('repositories', 'repositories', 'Repositories')],
+  ['/repositories', route('repositories', 'repositories', 'Repositories')],
   ['/settings/agents', route('agents', 'agents', 'Agents')],
   ['/settings/skills', route('skills', 'skills', 'Skills')],
   ['/settings/mcp-servers', route('mcp-servers', 'mcp-servers', 'MCP servers')],
@@ -77,7 +78,7 @@ it('links each rail entry to its canonical control room route', () => {
   expect(hrefs({ scope: null })).toEqual({
     overview: '/overview', runs: '/runs', issues: '/issues', brainstorming: '/issues/brainstorming',
     'pull-requests': '/pull-requests', insights: '/insights',
-    information: '/information', jobs: '/jobs', agents: '/settings/agents', plugins: '/settings/plugins',
+    information: '/information', repositories: '/repositories', jobs: '/jobs', agents: '/settings/agents', plugins: '/settings/plugins',
     skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers', settings: '/settings',
   });
 });
@@ -85,7 +86,7 @@ it('links each rail entry to its canonical control room route', () => {
 it('places Information, Jobs, and Plugins before Skills in the Factory group', () => {
   expect(railEntries.map(({ id, group }) => `${group}:${id}`)).toEqual([
     'work:overview', 'work:runs', 'work:issues', 'work:brainstorming', 'work:pull-requests', 'work:insights',
-    'factory:information', 'factory:jobs', 'factory:agents', 'factory:plugins', 'factory:skills', 'factory:mcp-servers', 'factory:settings',
+    'factory:information', 'factory:repositories', 'factory:jobs', 'factory:agents', 'factory:plugins', 'factory:skills', 'factory:mcp-servers', 'factory:settings',
   ]);
 });
 
@@ -98,6 +99,8 @@ it('follows the scope on every scope-aware rail entry', () => {
   expect(railHref('runs', targets)).toBe('/runs?repo=rb');
   expect(railHref('insights', targets)).toBe('/insights?repo=rb');
   expect(railHref('information', targets)).toBe('/information');
+  expect(railHref('repositories', targets)).toBe('/repositories');
+  expect(routeTemplateOf(new URL('/settings/repository?connection=private#information', location.origin))).toBe('/repositories');
   expect(railHref('runs', { scope: 'github:9' })).toBe('/runs?repo=github%3A9');
 });
 

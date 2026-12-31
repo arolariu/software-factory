@@ -45,8 +45,8 @@ it('shows coverage under All, runs checkAccess with Checking… state, and repor
   await expect.element(button).toBeDisabled();
   pending.resolve();
   await vi.waitFor(() => expect(onChecked).toHaveBeenCalledOnce());
-  await expect.element(page.getByText("web-portal: access couldn't be confirmed. Try again, or reconnect it in Settings.")).toBeVisible();
-  await expect.element(page.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
+  await expect.element(page.getByText("web-portal: access couldn't be confirmed. Try again, or reconnect it in Repositories.")).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Repositories' })).toHaveAttribute('href', '/repositories?connection=conn-b');
   await expect.element(button).toBeEnabled();
 });
 
@@ -91,7 +91,7 @@ it('shows the state panel when narrowed to an unchecked repository', async () =>
   await page.getByRole('button', { name: 'Check access', exact: true }).click();
   expect(checkAccess).toHaveBeenCalledExactlyOnceWith('conn-b');
   await vi.waitFor(() => expect(onChecked).toHaveBeenCalledOnce());
-  await expect.element(page.getByText("web-portal: access couldn't be confirmed. Try again, or reconnect it in Settings.")).toBeVisible();
+  await expect.element(page.getByText("web-portal: access couldn't be confirmed. Try again, or reconnect it in Repositories.")).toBeVisible();
 });
 
 it('renders nothing when there are no unchecked repositories, or when narrowed to a checked one', () => {

@@ -2,6 +2,7 @@
   import { repositoryLabel } from '../../../shared/core/repository-label.js';
   import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
   import { icons } from '../ui/icons.js';
+  import { repositoryHref } from '../routing/routes.js';
   import { overflowTooltip, pinPanel } from '../ui/tooltip.svelte.js';
   import type { RepoPulseCount } from '../shell-pulse.svelte.js';
 
@@ -127,8 +128,8 @@
       {#each visible as connection (connection.id)}
         <li>
           {@render option(connection)}
-          {#if connection.state === 'needs_auth'}
-            <a class="state" href="/settings" aria-label={`Reconnect ${repositoryLabel(connection)}`}>Reconnect</a>
+          {#if connection.state === 'needs_auth' || connection.access === 'denied'}
+            <a class="state" href={repositoryHref(connection.id)} aria-label={`Reconnect ${repositoryLabel(connection)}`}>Reconnect</a>
           {:else if connection.access === 'unchecked'}
             {@const busy = checking.has(connection.id)}
             <button class="check-access" type="button" disabled={busy}
@@ -139,7 +140,7 @@
       {/each}
     </ul>
     <div class="foot">
-      <a class="connect" href="/settings">
+      <a class="connect" href="/repositories#connect">
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.plus} vector-effect="non-scaling-stroke" /></svg>
         Connect a repository
       </a>

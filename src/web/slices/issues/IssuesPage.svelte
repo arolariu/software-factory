@@ -440,7 +440,7 @@
   {/if}
 
   {#if loader.signedOut}
-    <SignedOutPanel heading="Sign in to browse issues and start runs" detail="Connect a repository in Settings to triage open issues and start Copilot runs." />
+    <SignedOutPanel heading="Sign in to browse issues and start runs" detail="Sign in with GitHub in Settings to triage open issues and start Copilot runs." />
   {:else if loader.errorText && (!loader.data || loader.data.episode !== currentEpisode)}
     <div class="sheet state-panel">
       <p class="state-heading">Issues are unavailable</p>
@@ -452,8 +452,8 @@
   {:else if loader.data.connections.length === 0}
     <div class="sheet state-panel">
       <p class="state-heading">No repositories connected</p>
-      <p class="muted">Connect a repository in Settings to sync issues and start runs.</p>
-      <a class="primary" href="/settings/repository">Connect a repository</a>
+      <p class="muted">Connect a repository to sync issues and start runs.</p>
+      <a class="primary" href="/repositories#connect">Connect a repository</a>
     </div>
   {:else}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}

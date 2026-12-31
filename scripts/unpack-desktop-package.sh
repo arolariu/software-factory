@@ -12,6 +12,7 @@ fail() {
 mkdir -- "$2"
 packages=$(cd -- "$1" && pwd)
 unpacked=$(cd -- "$2" && pwd)
+node_executable=bin/node
 
 find_package() {
   local package
@@ -35,6 +36,7 @@ case "$(uname -s)" in
     hdiutil detach -quiet "$volume" || hdiutil detach -quiet -force "$volume"
     ;;
   MINGW* | MSYS*)
+    node_executable=node.exe
     # This installs the app for real, in place of the owner's own.
     [[ ${CI:-} == true ]] || fail 'On Windows, only the workflow may do this'
     package=$(find_package exe)
@@ -52,6 +54,15 @@ esac
 runtime=$(find "$unpacked" -type f -name runtime.json -print -quit)
 [[ -s $runtime ]] || fail 'The package has no server'
 runtime=$(dirname -- "$runtime")
+# Exercise the installed runtime, not the pre-bundle stage. Stdout is the
+# single path consumed by the supervisor checks.
+scripts=$(dirname -- "${BASH_SOURCE[0]}")
+"$runtime/$node_executable" --version >/dev/null || fail 'The unpacked Node runtime could not start'
+"$runtime/$node_executable" "$scripts/verify-parser-runtime.mjs" "$runtime/dist" ||
+  fail 'The unpacked parser runtime is missing or includes development assets'
+"$runtime/$node_executable" "$scripts/smoke-embedding.mjs" \
+  "$runtime/dist/server/core/composition/embeddings.js" "$runtime" >&2 ||
+  fail 'The unpacked offline encoder failed'
 if command -v cygpath >/dev/null; then
   runtime=$(cygpath -m "$runtime")
 fi

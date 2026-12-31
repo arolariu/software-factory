@@ -22,7 +22,11 @@ jobs:
         include:
           - name: Server tests
             # Temporary files stay in memory: the suite creates many small databases and Git repositories.
-            run: TMPDIR=/dev/shm npm run coverage:server
+            run: |
+              npm run eval -- --dry
+              npm run eval -- --smoke
+              # Keep the full-size Git publication and 64 MiB snapshot cases within their normal deadlines.
+              TMPDIR=/dev/shm npm run coverage:server -- --maxWorkers=2
           - name: Portal tests
             browser: true
             run: npm run coverage:web
@@ -30,7 +34,10 @@ jobs:
             browser: true
             run: |
               npm run check
+              node scripts/verify-language-packs.mjs --offline
               npm run build
+              node scripts/smoke-embedding.mjs dist/server/slices/repository-information/embeddings.js .
+              node scripts/verify-parser-runtime.mjs dist --fixture
               npm run test:browser
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

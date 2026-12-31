@@ -165,7 +165,7 @@ it.each(['on', 'modifier', 'off'] as const)('handles global keys in %s mode', (m
     ['KeyI', 'issues'],
     ['KeyP', 'pull-requests'],
     ['KeyN', 'insights'],
-    ['KeyF', 'information'], ['KeyJ', 'jobs'], ['KeyA', 'agents'], ['KeyL', 'plugins'],
+    ['KeyF', 'information'], ['KeyE', 'repositories'], ['KeyJ', 'jobs'], ['KeyA', 'agents'], ['KeyL', 'plugins'],
     ['KeyK', 'skills'], ['KeyM', 'mcp-servers'], ['KeyS', 'settings'],
   ] as const;
   for (const [code, rail] of targets) {

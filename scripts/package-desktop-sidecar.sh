@@ -249,6 +249,7 @@ cp -- "$repo/package.json" "$repo/package-lock.json" "$repo/.npmrc" "$stage/"
   rm -f package-lock.json .npmrc node_modules/.package-lock.json
 )
 "$packaged_node" "$repo/scripts/bundle-desktop-server.mjs" "$stage"
+"$packaged_node" "$repo/scripts/verify-parser-runtime.mjs" "$stage/dist" --fixture
 
 rm -rf -- "$stage/node_modules/.bin" \
   "$stage/node_modules/better-sqlite3/deps" \
@@ -355,6 +356,9 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
     process.exit();
   '
 ) || fail 'The staged server needs something that the app does not ship'
+"$stage/$node_executable" "$repo/scripts/smoke-embedding.mjs" \
+  "$stage/dist/server/core/composition/embeddings.js" "$stage" ||
+  fail 'The staged offline encoder failed'
 
 if [[ $mode == stage ]]; then
   printf 'Staged %s desktop runtime in %s\n' "$target" "$stage"

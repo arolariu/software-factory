@@ -46,6 +46,11 @@ flowchart LR
   Build -->|No unsaved work| Reload
   Shell --> Factory["Factory · unscoped"]
   Factory --> Info["Information · /information · optional record and short"]
+  Factory --> Repositories["Repositories · /repositories · optional ?connection="]
+  Repositories --> Connect["Connect repository · GitHub.com or Classic Git"]
+  Repositories --> InformationDefaults["Factory defaults · Information settings and pack storage"]
+  Repositories --> Repository["Connection · Artifact branch · Local copy on GitHub.com · Information"]
+  Repository -->|Review drift| Jobs
   Factory --> Jobs["Jobs · /jobs · optional ?job="]
   Jobs --> JobCompare["Compare a pinned execution with the latest"]
   Factory --> Agents["Agents · /settings/agents"]
@@ -57,7 +62,8 @@ flowchart LR
   Plugins & MCP --> RemoveSecret["Confirm removal of a named server secret · dialog"]
   Factory --> Settings["Settings · /settings"]
   Settings --> Recovery["Retry unavailable reads without starting authorization"]
-  Settings --> Connections["Connections"]
+  Settings --> Connections["Connections · account, GitHub authorization and Copilot"]
+  Connections -->|Manage repositories| Repositories
   Settings --> Phases["Agentic Runs · Planner / Implementer / Reviewer / Merger"]
   Phases --> Defaults["Review runtime and model defaults"]
   Settings --> Managed["Managed Runtimes · GitHub / Factory"]
@@ -67,7 +73,7 @@ flowchart LR
 
 The [route tree](../../../src/web/routes/) loads each page's slice under one layout.
 The [alias hook](../../../src/web/hooks.ts) maps `/` to Overview, `/setup` and
-`/settings/{factory,copilot,repository}` to Settings, and
+`/settings/{factory,copilot}` to Settings, `/settings/repository` to Repositories, and
 `/settings/{jobs,plugins}` to their top-level pages. None adds a rail entry; the rail's
 **Plugins** link uses `/settings/plugins`. The old crew and compute
 fragments open the matching section; shortcut fragments open the rail dialog.
@@ -79,6 +85,12 @@ and the owner hasn't moved on. Back to a run URL without a fragment restores Ove
 Unrelated fragments such as `#workspace` leave the selected tab unchanged.
 Selecting Settings in the rail from a Settings tab re-enters the page and
 asks before discarding unsaved edits. Switching tabs alone keeps those edits.
+Repositories uses `?connection=` rather than work scope `?repo=`. Its picker
+and tabs replace the current view, so Back returns to the previous page.
+`#connect` opens the connection form; `#artifact-branch`, `#local-copy` and
+`#information` open applicable sections. `#defaults` opens factory-wide
+Information settings and pack storage, even before connecting. Stale connection links require a
+fresh choice rather than showing a different repository's index.
 Information links can select a published topic, for
 example `/information?record=github-plan&short=1#information-report`. Searches,
 ordinary drafts, queue filters and selected file paths stay in memory. The shell

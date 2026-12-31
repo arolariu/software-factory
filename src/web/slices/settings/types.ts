@@ -1,17 +1,18 @@
 import type { CopilotAccountsDto, CopilotCatalogDto, MeDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import type { RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
-import type { InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
+import type { FlowStart, InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
 import type { Outcome } from '../../shell/http/pending.js';
 
 export type SettingsSnapshot = {
   setup: SetupStatus | undefined;
-  flow: DeviceApprovalFlow | undefined;
+  flow: FlowStart | undefined;
   unavailable: readonly string[];
 } & ({ owner: undefined; refreshSession?: true } | { owner: null; expired?: true } | {
   owner: MeDto;
   settings: InstanceSettings;
   connections: ConnectionsDto['items'] | undefined;
+  bootstrapConnections?: boolean;
   accounts?: CopilotAccountsDto | undefined;
   defaults?: Outcome<RunDefaultsDto | 'unsupported'>;
 });
@@ -28,14 +29,6 @@ export interface StatusBadge {
   readonly family: StatusFamily;
 }
 
-/** Active GitHub device authorization instructions displayed in the approval panel. */
-export interface DeviceApprovalFlow {
-  readonly flowId: string;
-  readonly browserInstructions: {
-    readonly userCode: string;
-  };
-}
-
 /** Loading/availability lifecycle state for the run-defaults model catalog dropdowns. */
 export type RunModelsState = 'loading' | 'unlinked' | 'reauth' | 'failed' | 'ready';
 
@@ -45,9 +38,6 @@ export interface CopilotCatalogInspection {
   readonly data: CopilotCatalogDto;
   readonly checkedAt: number;
 }
-
-/** Supported artifact-branch mutation actions triggered from the Connections wire rail. */
-export type ArtifactBranchAction = 'initialize' | 'recheck';
 
 /** Selectable card descriptor for the `Team runs` runtime-allowance radio group. */
 export interface RuntimeLaneOption {

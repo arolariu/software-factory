@@ -60,6 +60,51 @@ The query schema supports `signal`, `source`, `traceId`, `level`, `namePrefix`,
 `GET /api/telemetry/config` and submits browser batches to
 `POST /api/telemetry/ingest`. The browser never needs collector credentials.
 
+## Repository indexing
+
+`REPOSITORY_CACHE_READY` reports elapsed time (`duration_ms`) and whether
+the default branch was already at the advertised tip (`cache.hit`).
+`REPOSITORY_CACHE_FAILED` and `INFORMATION_FETCH_FAILED` distinguish a
+cache failure from a failed optional information-branch fetch.
+`INFORMATION_STAGED` reports `files.count`, `files.reused` and `bytes.count`.
+These measure published shard candidates, matching prior shard digests and
+UTF-8 shard bytes, not source reads or compressed network traffic.
+`INFORMATION_STAGE_REUSED` indicates an explicit retry reused staged files.
+`INFORMATION_PHASE` aggregates `duration_ms` by `index.phase` across files,
+not one event per file. Index failures include `index.phase` and, for measured
+limits, `limit.resource`, `limit.actual` and `limit.maximum`. Active progress
+reads use local authorization only. The `embedding` phase includes opening
+the local encoder and encoding file batches. `MODEL_UNAVAILABLE` means a
+model, tokenizer or native runtime check failed, not a Git provider failure.
+An oversized declaration reports its measured `tokens` limit. Never log
+input text, token IDs, vectors or worker diagnostics.
+`INFORMATION_OPERATION` reports elapsed milliseconds and the outcome.
+Look for `INFORMATION_OPERATION_FAILED` and `INFORMATION_INSPECTION_FAILED`
+when a check fails. Do not attach paths, Git authors or excerpts to logs.
+The server-only `INFORMATION_CANDIDATES` and `INFORMATION_RESOLUTION`
+debug events report only `count`: the number of candidates returned or
+whether one selection was released (zero or one). A zero does not distinguish
+an empty result from a failure. Never include queries, exclusions, handles,
+evidence IDs, observations, links, source bytes or provider errors.
+
+`INFORMATION_SEARCH` is a separate server debug event for ranked reads.
+`duration_ms` includes authorization and final verification. `outcome` is
+`direct`, `related`, an empty-result reason (`EMPTY`, `NO_MATCH` or
+`BELOW_THRESHOLD`) or a fixed failure code. `search.policy_version` identifies
+the query policy, not the index format. `count` counts discovered candidates,
+`search.rejected` counts those below threshold and `selected` counts returned
+hits after duplicate, overlap and limit checks. `search.exact`, `search.lexical`,
+`search.semantic` and `search.graph` count discovery observations, not unique
+hits. A candidate can contribute to several channels or have several link
+origins. On failure all counts are zero. No per-hit details or raw errors are logged.
+
+The [synthetic evaluation](../src/server/slices/repository-information/evaluation.test.ts)
+checks which shards change on refresh and what remains after deletion.
+The [paired connector tests](../src/server/core/composition/repository-information.test.ts)
+count source batches, conditional writes, pack pushes and progress requests
+against a file-only fixture. No repository identifiers, source, section
+digests, parser diagnostics or per-file timing belong in these measurements.
+
 ## Configure export
 
 Supply settings to the server at startup. For a trusted local HTTP receiver:

@@ -4,6 +4,7 @@ import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
+import type { RUN_ATTENTION_CODES } from '../../../shared/slices/runs/constants.js';
 import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import { DISPLAY_KEYS } from '../../shell/constants.js';
 import { createDrafts, shellContext } from '../../shell/context.js';
@@ -1288,6 +1289,33 @@ it('renders running and failed conflict-stage outcomes without offering merge', 
   }
 });
 
+it.each([
+  ['ACCESS_LOST', true, 'repository'],
+  ['ACCESS_LOST', false, 'repository'],
+  ['REAUTH_REQUIRED', true, 'copilot'],
+  ['REAUTH_REQUIRED', false, 'both'],
+  ['ACCOUNT_CHANGED', false, 'both'],
+] as const)('scopes run recovery for %s (Classic Git: %s) to %s', async (code, local, expected) => {
+  vi.stubGlobal('fetch', async () => Response.json({
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_auth', ...(local && { workMode: 'factory_managed', issueUrl: '/issues?repo=r1&issue=43' }) },
+    ...(local && { localGit: { targetRef: 'main', checkpointPending: false }, pull: null }),
+    attention: { code: code satisfies (typeof RUN_ATTENTION_CODES)[number], note: null },
+    pendingItems: [{ ...sampleDetail.pendingItems?.[0], id: 'reconnect', type: 'reconnect', kind: 'action',
+      label: 'Reconnect', actionLabel: 'Reconnect', detail: code === 'ACCOUNT_CHANGED'
+        ? 'Reconnect the account that started this run' : 'Repository or Copilot access expired' }],
+  }));
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
+  const copilot = page.getByRole('link', { name: 'Reconnect Copilot' });
+  const repository = page.getByRole('link', { name: 'Reconnect repository' });
+  if (expected !== 'copilot') await expect.element(repository).toHaveAttribute('href', '/repositories?connection=c1');
+  if (expected !== 'repository') await expect.element(copilot).toHaveAttribute('href', '/settings#connections');
+  if (expected === 'repository') expect(copilot.query()).toBeNull();
+  if (expected === 'copilot') expect(repository.query()).toBeNull();
+  if (expected !== 'both') expect(target.querySelector('#pending-reconnect')?.textContent)
+    .not.toMatch(expected === 'repository' ? /Copilot/ : /repository/i);
+});
+
 it('handles action pending cards, fallback attention banners, empty tabs, and command errors', async () => {
   const posts: { url: string; body: unknown }[] = [];
   let failPost = true;
@@ -1337,6 +1365,8 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
   instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('No pull request opened yet')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings#runtimes');
+  await expect.element(page.getByRole('link', { name: 'Reconnect repository' })).toHaveAttribute('href', '/repositories');
+  await expect.element(page.getByRole('link', { name: 'Reconnect Copilot' })).toHaveAttribute('href', '/settings#connections');
   await page.getByRole('button', { name: 'Retry planning' }).click();
   await expect.element(page.getByText('The plan changed. Review the new revision.')).toBeVisible();
   await page.getByRole('button', { name: 'Recheck' }).click();

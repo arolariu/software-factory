@@ -1,0 +1,34 @@
+{
+  "freeze": "d268e04c81877033171b461e0fb89de2cf12cebf",
+  "base": "6dd31de52340c915a4cdb94b2ba1c754fd25fe9a",
+  "control": "bge",
+  "default": "granite",
+  "primary": ["granite311", "arctic", "bekko8"],
+  "reserveUsed": ["bekko25"],
+  "unneeded": ["sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"],
+  "rejected": {
+    "arctic": {
+      "stage": "load",
+      "assets": 328013702,
+      "attemptElapsedMs": 3932,
+      "inputs": ["input_ids", "attention_mask"],
+      "outputs": ["token_embeddings", "sentence_embedding"],
+      "reason": "The frozen token-state adapter requires last_hidden_state. No quality score or supported runtime claim.",
+      "diagnosis": "IO metadata from bytes 309867484-310916059 of the same pinned graph after the failed attempt."
+    }
+  },
+  "payloadBytes": {
+    "limit": 1300000000,
+    "completed": 1077463772,
+    "reserved": 577170,
+    "charged": 1078040942,
+    "remaining": 221959058,
+    "reservation": "Arctic metadata exceeded the initial response limit. Charged a full immutable response in addition to the successful bounded retry.",
+    "byRecipe": {
+      "granite311": { "graph": 313421909, "tokenizer": 33384821, "metadata": 5252, "redirects": 5788, "configsAndCard": 2337136, "charged": 349154906 },
+      "arctic": { "graph": 310916060, "tokenizer": 17083009, "metadata": 577170, "redirects": 6572, "configsAndCard": 258340, "graphIO": 1048576, "reserved": 577170, "charged": 330466897 },
+      "bekko8": { "graph": 130099079, "tokenizer": 34363442, "metadata": 6894, "redirects": 5390, "configsAndCard": 135726, "charged": 164610531 },
+      "bekko25": { "graph": 199300251, "tokenizer": 34363442, "metadata": 6318, "redirects": 5412, "configsAndCard": 133185, "charged": 233808608 }
+    }
+  }
+}

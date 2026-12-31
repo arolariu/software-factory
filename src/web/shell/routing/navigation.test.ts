@@ -278,6 +278,22 @@ it('restores history during async decisions and replays exactly one accepted Bac
   expect(JSON.stringify([history.state, sessionStorage, localStorage])).not.toContain('unsaved job');
 });
 
+it('asks before traversing between repository editors but leaves ordinary fragment history alone', async () => {
+  await navigation.go('/settings#connections');
+  await navigation.go('/settings#desktop');
+  const release = navigation.guardLeave(() => 'pending input');
+  await back();
+  expect(navigation.url.hash).toBe('#connections');
+  expect(confirm).not.toHaveBeenCalled();
+  release();
+  await navigation.go('/repositories?connection=one#defaults');
+  await navigation.go('/repositories?connection=one#information');
+  navigation.guardLeave(() => 'unsaved Information settings');
+  await back();
+  await expect.poll(() => location.hash).toBe('#information');
+  expect(confirm).toHaveBeenCalledOnce();
+});
+
 it.each(['Back', 'Forward'] as const)('restores the original history entry after cancelling %s without truncating either side', async (direction) => {
   await navigation.go('/queue', { state: { queue: 'first' } });
   await navigation.go('/editing', { state: { scope: 'repo' } });

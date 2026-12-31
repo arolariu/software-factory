@@ -42,15 +42,31 @@ export const FlowPath = strictObject({ id: flowId });
 /** Static wire DTO for `/api/authorization/flows/:id` path parameters. */
 export type FlowPath = Static<typeof FlowPath>;
 
-/** Response schema for `POST /api/authorization/flows` and active-flow instructions. */
-export const FlowStart = strictObject({
-  flowId,
-  expiresAt: Type.Integer({ minimum: 0 }),
-  browserInstructions: strictObject({
-    url: Type.Literal(GITHUB_DEVICE_VERIFICATION_URL),
-    userCode: Type.String({ pattern: DEVICE_USER_CODE_PATTERN }),
-  }),
+const flow = { flowId, expiresAt: Type.Integer({ minimum: 0 }) };
+const repository = { purpose: Type.Literal('repository'), repository: Type.String({ minLength: 1 }) };
+const connection = strictObject({ id, generation: Type.Integer({ minimum: 1 }) });
+const browserInstructions = strictObject({
+  url: Type.Literal(GITHUB_DEVICE_VERIFICATION_URL),
+  userCode: Type.String({ pattern: DEVICE_USER_CODE_PATTERN }),
 });
+
+/** Only a superseded repository binding can be returned without a code, for cancellation. */
+export const FlowStart = Type.Union([
+  strictObject({
+    ...flow,
+    target: Type.Union([
+      strictObject({ purpose: Type.Literal('portal') }),
+      strictObject({ purpose: Type.Literal('copilot'), accountId: Type.Optional(id) }),
+      strictObject(repository),
+    ]),
+    browserInstructions,
+  }),
+  strictObject({
+    ...flow,
+    target: Type.Union([strictObject({ ...repository, reconnect: connection }), strictObject({ ...repository, existing: connection })]),
+    browserInstructions: nullable(browserInstructions),
+  }),
+]);
 /** Static wire DTO for started/active GitHub device authorization instructions. */
 export type FlowStart = Static<typeof FlowStart>;
 
@@ -65,6 +81,10 @@ export const FlowStatus = strictObject({
 });
 /** Static wire DTO for `GET /api/authorization/flows/:id`. */
 export type FlowStatus = Static<typeof FlowStatus>;
+
+/** Confirmed repository binding returned by a completed repository device flow. */
+export const RepositoryFlowResult = strictObject({ connectionId: id });
+export type RepositoryFlowResult = Static<typeof RepositoryFlowResult>;
 
 const version = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const teamRunsMode = Type.Enum(TEAM_RUNS_MODES);

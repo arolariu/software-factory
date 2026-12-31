@@ -111,7 +111,13 @@ main() {
   trap 'exit 143' TERM
   git worktree add --quiet --detach "$scratch/new" "$target" || fail "Could not prepare $tag next to the checkout."
   echo "Installing and building $tag. This can take a few minutes."
-  (cd -- "$scratch/new" && npm ci --ignore-scripts --strict-peer-deps && npm run build) ||
+  (
+    cd -- "$scratch/new" || exit 1
+    npm ci --include=dev --ignore-scripts --strict-peer-deps || exit 1
+    npm run build || exit 1
+    npm prune --omit=dev --offline --ignore-scripts --strict-peer-deps --no-audit --no-fund || exit 1
+    node scripts/verify-parser-runtime.mjs dist
+  ) ||
     fail "Installing or building $tag failed, so nothing was changed. The output is above."
   [[ -d $scratch/new/node_modules && -d $scratch/new/dist ]] ||
     fail "Building $tag left no node_modules or dist, so nothing was changed."

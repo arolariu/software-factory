@@ -50,7 +50,7 @@ export const API_PREFIX_SEGMENTS = ['api', 'auth'] as const;
 
 /** Anchored regex matching all valid client-side SPA routes in the Software Factory portal. */
 export const PORTAL_PATH_PATTERN = new RegExp(
-  `^/(?:setup|overview|issues|pull-requests|insights|information|jobs|plugins|(?:runs|issues/brainstorming)(?:/${OPAQUE_ID_SEGMENT})?|settings(?:/(?:factory|copilot|repository|jobs|agents|plugins|skills|mcp-servers))?)?$`,
+  `^/(?:setup|overview|issues|pull-requests|insights|information|repositories|jobs|plugins|(?:runs|issues/brainstorming)(?:/${OPAQUE_ID_SEGMENT})?|settings(?:/(?:factory|copilot|repository|jobs|agents|plugins|skills|mcp-servers))?)?$`,
 );
 
 /** Canonical map from machine-readable problem code to `[httpStatus, humanTitle]`. */

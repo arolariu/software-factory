@@ -91,6 +91,7 @@ export interface IdentityOptions extends Transport {
   vault: CredentialVault;
   origin: string;
   registry: Registry;
+  onRepositoryDenied?: (connectionId: string) => void;
   fetcher?: typeof fetch;
   now?: () => number;
   /** Desktop only: a session lasts until sign-out. */
@@ -144,8 +145,11 @@ export interface IdentityModule extends Omit<IdentityPort, 'copilotCatalog'> {
   isRequesterSession(sessionHash: string, requester: Requester): boolean;
   /** Tells whether this owner is signed in anywhere. Their portal grant can't, because it outlives signing out. */
   hasSession(requester: Requester): boolean;
-  recordRepositoryDenial(requester: Requester, intent: Intent, subject: string): void;
+  recordRepositoryDenial(requester: Requester, intent: Intent, subject: string, pending?: () => boolean): void;
   disconnectRepository(connectionId: string, requester: Requester): void;
+  connectionGeneration(connectionId: string, requester: Requester): number | undefined;
+  /** Stored GitHub identities for local impact checks only, never proof of access. */
+  githubRepositoryMetadata(requester: Requester): { id: string; generation: number; host: string; repositoryId: string }[];
   repositoryContext(connectionId: string, requester: Requester): IdentityRepositoryContext | undefined;
   markConnectionVerified(connectionId: string, requester: Requester, generation: number): void;
   accessCheckedAt(connectionId: string, requester: Requester): number | null;
@@ -162,6 +166,7 @@ export function createIdentity({
   vault,
   origin,
   registry,
+  onRepositoryDenied,
   redeem,
   refresh,
   fetchProfileLogin,
@@ -243,7 +248,8 @@ export function createIdentity({
   const rotateGrantCredential = db.prepare(`UPDATE delegated_grants SET credential_ref=? WHERE id=? AND user_id=?
     AND credential_ref=? AND revoked_at IS NULL`);
   const revokeGrant = db.prepare('UPDATE delegated_grants SET revoked_at=? WHERE id=? AND credential_ref=?');
-  const denyGrantAccess = db.prepare('UPDATE connection_access SET access_verified_at=NULL, denied_at=? WHERE grant_id=?');
+  const denyGrantAccess = db.prepare<[number, string], string>(`UPDATE connection_access SET access_verified_at=NULL, denied_at=?
+    WHERE grant_id=? RETURNING connection_id`).pluck();
   const deleteOwnSession = db.prepare('DELETE FROM portal_sessions WHERE user_id=? AND session_hash=?');
   const portalIdentities = db.prepare<[string], Person>(
     "SELECT * FROM identities WHERE user_id=? AND issuer LIKE 'portal:%'",
@@ -292,6 +298,14 @@ export function createIdentity({
     return { authorizationUrl: authorizationUrl(registration, callbackUrl(provider), state, verifier) };
   }
 
+  function recordRepositoryDenial(requester: Requester, intent: Intent, subject: string, pending?: () => boolean) {
+    const denied = db.transaction(() => {
+      if (pending && !pending()) return undefined;
+      return store.recordRepositoryDenial(requester, intent, subject);
+    }).immediate();
+    if (denied) onRepositoryDenied?.(denied);
+  }
+
   async function completeAuthorization(
     provider: AuthorizationProvider,
     sessionId: string,
@@ -316,7 +330,7 @@ export function createIdentity({
       target: intent.target,
     }).catch((error: unknown) => {
       if (error instanceof RepositoryAuthorizationDenied && session.user_id && getSession(sessionId)) {
-        store.recordRepositoryDenial({ id: session.user_id }, intent, error.subject);
+        recordRepositoryDenial({ id: session.user_id }, intent, error.subject);
       }
       throw error;
     });
@@ -479,12 +493,11 @@ export function createIdentity({
         });
       } catch (error) {
         if (error instanceof ApiFailure && error.code === 'ACCESS_DENIED') {
-          db.transaction(() => {
+          const denied = db.transaction(() => {
             const changed = revokeGrant.run(now(), grant.id, grant.credential_ref);
-            if (changed.changes !== 0) {
-              denyGrantAccess.run(now(), grant.id);
-            }
+            return changed.changes ? denyGrantAccess.all(now(), grant.id) : [];
           }).immediate();
+          for (const id of denied) onRepositoryDenied?.(id);
         }
         throw error;
       } finally {
@@ -666,8 +679,14 @@ export function createIdentity({
       return store.getSessionByHash(sessionHash)?.user_id === requester.id;
     },
     hasSession: (requester: Requester) => store.hasSession(requester.id),
-    recordRepositoryDenial: store.recordRepositoryDenial,
+    recordRepositoryDenial,
     disconnectRepository: store.disconnectRepository,
+    connectionGeneration: (id, requester) => getConnection(id, requester.id)?.generation,
+    githubRepositoryMetadata(requester) {
+      return store.listConnections(requester.id).filter(row => row.provider === 'github').map(row => ({
+        id: row.id, generation: row.generation, host: row.canonical_host, repositoryId: row.provider_repo_id,
+      }));
+    },
     repositoryContext(connectionId: string, requester: Requester): IdentityRepositoryContext | undefined {
       const row = getConnection(connectionId, requester.id);
       if (!row?.grant_id) return undefined;
@@ -697,6 +716,8 @@ export function createIdentity({
       return {
         items: store.listConnections(requester.id).map((row) => {
           const grant = store.readGrant(row.id, requester);
+          // Disconnect advances the binding past the denied access row. Provider denial stays in its generation.
+          const disconnected = row.denied_at !== null && row.verified_generation !== null && row.verified_generation < row.generation;
           return {
             id: row.id,
             repoId: row.repo_id,
@@ -708,6 +729,7 @@ export function createIdentity({
             accountLabel: row.display_name || row.identity_id,
             state: grant === 'denied' ? ('needs_auth' as const) : ('connected' as const),
             access: CONNECTION_ACCESS_BY_GRANT[grant],
+            ...(disconnected && { disconnected: true as const }),
           };
         }),
       };

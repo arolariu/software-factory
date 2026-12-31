@@ -4,17 +4,20 @@
   import type { LocalInspectionDto, LocalSelectionsDto } from '../../../shared/slices/repo-connectors/local-git.js';
   import { connectLocal, inspectLocal, listLocalSelections, localGitProblem, pickLocal } from './local-git.js';
 
-  let { disabled, onConnected }: { disabled: boolean; onConnected: () => Promise<void> } = $props();
+  let { disabled, onConnected, reconnect, trigger = $bindable() }: {
+    disabled: boolean;
+    onConnected: (id: string) => Promise<void>;
+    reconnect?: { id: string; name: string };
+    trigger?: HTMLButtonElement | undefined;
+  } = $props();
   const uid = $props.id();
   const lifetime = new AbortController();
   onDestroy(() => lifetime.abort());
-  let trigger: HTMLButtonElement;
   let region: HTMLDivElement;
   let open = $state(false);
   let busy = $state(false);
   let message = $state('');
   let problem = $state('');
-  let reconnect = $state<{ id: string; name: string }>();
   let selections = $state<LocalSelectionsDto>();
   let selectionId = $state('');
   let preview = $state<LocalInspectionDto>();
@@ -43,7 +46,13 @@
     message = '';
     try { await work(); }
     catch (error) { if (!lifetime.signal.aborted) problem = localGitProblem(error); }
-    finally { busy = false; }
+    finally {
+      busy = false;
+      if (!open) {
+        await tick();
+        if (!lifetime.signal.aborted) trigger?.focus();
+      }
+    }
   }
 
   function reload() {
@@ -52,20 +61,19 @@
     return perform(async () => { selections = await listLocalSelections(lifetime.signal); });
   }
 
-  export async function show(connection?: { id: string; name: string }) {
+  async function show() {
     if (busy) return;
-    reconnect = connection;
     open = true;
     await tick();
+    if (lifetime.signal.aborted) return;
     region.focus();
     await reload();
   }
 
   function close() {
     open = false;
-    reconnect = undefined;
     preview = undefined;
-    trigger.focus();
+    if (!busy) trigger?.focus();
   }
 
   function inspect(id: string, target?: string) {
@@ -102,17 +110,19 @@
     const { suggestedBranch, targetSha } = reviewed;
     void perform(async () => {
       connecting = true;
+      let id: string;
       try {
-        await connectLocal({
+        const result = await connectLocal({
           requestId, selectionId, targetBranch: suggestedBranch, expectedTargetSha: targetSha,
           expectedArtifactHead: reviewed.artifactHead, confirmed: true, ...(reconnect && { connectionId: reconnect.id }),
         }, lifetime.signal, () => selectionValid(selectionId, Date.now()));
+        id = result.connectionId;
       } finally { connecting = false; }
       if (lifetime.signal.aborted) return;
       message = `${reviewed.label} connected on ${suggestedBranch}.`;
       preview = undefined;
-      try { await onConnected(); }
-      catch { problem = 'Connected, but the repository list could not refresh. Reload Settings.'; return; }
+      try { await onConnected(id); }
+      catch { problem = 'Connected, but the repository list could not refresh. Reload Repositories.'; return; }
       if (!lifetime.signal.aborted) close();
     });
   }
@@ -121,8 +131,8 @@
 <div class="classic">
   <div class="row">
     <button type="button" bind:this={trigger} aria-expanded={open} aria-controls={uid}
-      disabled={disabled || busy} onclick={() => open ? close() : void show()}>Classic Git</button>
-    <span class="muted">Use a repository on the factory host.</span>
+      disabled={disabled || busy} onclick={() => open ? close() : void show()}>{reconnect ? `Reconnect ${reconnect.name}` : 'Classic Git'}</button>
+    {#if !reconnect}<span class="muted">Use a repository on the factory host.</span>{/if}
   </div>
   <div class="selection" bind:this={region} id={uid} tabindex="-1" hidden={!open} aria-busy={busy}>
     {#if reconnect}<strong>Reconnect {reconnect.name}</strong>{/if}

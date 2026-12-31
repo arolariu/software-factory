@@ -1,0 +1,203 @@
+{
+  "id": "bge",
+  "dataset": "7dc8ddf3c972f5d41fe8f15a6be0a5e435f1b82ce655a0e5acc373037f5301f3",
+  "permanent": "d57c9c2891b8a342c58e150257d9b5561336da88636c1205b0aa815399c84f1d",
+  "recipe": "305eda4567a5a305f57e64ab5736b7a553f7ff0da103224206c63c1f71854965",
+  "platform": "win32-x64",
+  "node": "v24.22.3",
+  "inputs": [
+    "input_ids",
+    "attention_mask",
+    "token_type_ids"
+  ],
+  "outputs": [
+    "last_hidden_state"
+  ],
+  "assets": 34707275,
+  "coldMs": 456.96229999999923,
+  "peakKiB": 587168,
+  "classic": {
+    "publishMs": 10596.660300000001,
+    "fileMs": 38.90697199999995,
+    "targetMs": {
+      "en-en": 13.749833333333502,
+      "en-fr": 18.884877777777646,
+      "en-zh": 16.771877777778073,
+      "fr-en": 13.749833333333502,
+      "fr-fr": 18.884877777777646,
+      "fr-zh": 16.771877777778073,
+      "zh-en": 13.749833333333502,
+      "zh-fr": 18.884877777777646,
+      "zh-zh": 16.771877777778073
+    },
+    "queryMs": 11.366699999998673,
+    "meanQueryMs": 6.266808045977086,
+    "p95QueryMs": 8.20390000000043,
+    "index": 212490,
+    "shard": 51077,
+    "retained": 299132,
+    "files": 50,
+    "vectors": 68
+  },
+  "github": {
+    "publishMs": 6462.786,
+    "fileMs": 35.65090400000015,
+    "targetMs": {
+      "en-en": 12.994033333333695,
+      "en-fr": 16.884788888888984,
+      "en-zh": 15.72277777777789,
+      "fr-en": 12.994033333333695,
+      "fr-fr": 16.884788888888984,
+      "fr-zh": 15.72277777777789,
+      "zh-en": 12.994033333333695,
+      "zh-fr": 16.884788888888984,
+      "zh-zh": 15.72277777777789
+    },
+    "queryMs": 11.9745000000039,
+    "meanQueryMs": 6.464100000000259,
+    "p95QueryMs": 8.4716000000044,
+    "index": 212447,
+    "shard": 51077,
+    "retained": 299132,
+    "files": 50,
+    "vectors": 68
+  },
+  "metrics": {
+    "overall": {
+      "n": 81,
+      "first": 30,
+      "top3": 40,
+      "top8": 47,
+      "mrr": 0.4405643738977073
+    },
+    "directions": {
+      "en-en": {
+        "n": 9,
+        "first": 9,
+        "top3": 9,
+        "top8": 9,
+        "mrr": 1,
+        "maxMissPerKind": 0
+      },
+      "en-fr": {
+        "n": 9,
+        "first": 6,
+        "top3": 8,
+        "top8": 8,
+        "mrr": 0.7777777777777778,
+        "maxMissPerKind": 1
+      },
+      "en-zh": {
+        "n": 9,
+        "first": 2,
+        "top3": 6,
+        "top8": 7,
+        "mrr": 0.4232804232804233,
+        "maxMissPerKind": 1
+      },
+      "fr-en": {
+        "n": 9,
+        "first": 1,
+        "top3": 1,
+        "top8": 3,
+        "mrr": 0.1611111111111111,
+        "maxMissPerKind": 5
+      },
+      "fr-fr": {
+        "n": 9,
+        "first": 6,
+        "top3": 9,
+        "top8": 9,
+        "mrr": 0.8148148148148148,
+        "maxMissPerKind": 0
+      },
+      "fr-zh": {
+        "n": 9,
+        "first": 0,
+        "top3": 0,
+        "top8": 2,
+        "mrr": 0.036111111111111115,
+        "maxMissPerKind": 5
+      },
+      "zh-en": {
+        "n": 9,
+        "first": 0,
+        "top3": 0,
+        "top8": 0,
+        "mrr": 0,
+        "maxMissPerKind": 5
+      },
+      "zh-fr": {
+        "n": 9,
+        "first": 0,
+        "top3": 0,
+        "top8": 0,
+        "mrr": 0,
+        "maxMissPerKind": 5
+      },
+      "zh-zh": {
+        "n": 9,
+        "first": 6,
+        "top3": 7,
+        "top8": 9,
+        "mrr": 0.751984126984127,
+        "maxMissPerKind": 0
+      }
+    },
+    "kinds": {
+      "section": {
+        "n": 45,
+        "first": 13,
+        "top3": 20,
+        "top8": 23,
+        "mrr": 0.3683862433862433
+      },
+      "declaration": {
+        "n": 36,
+        "first": 17,
+        "top3": 20,
+        "top8": 24,
+        "mrr": 0.530787037037037
+      }
+    },
+    "sectionOnly": {
+      "n": 45,
+      "first": 14,
+      "top3": 20,
+      "top8": 30,
+      "mrr": 0.412063492063492
+    },
+    "cross": 0.23304673721340385,
+    "english": 1,
+    "dilution": 0.0436772486772487,
+    "zeroOverlap": {
+      "n": 53,
+      "first": 8,
+      "top3": 14,
+      "top8": 19,
+      "mrr": 0.21716082659478886
+    },
+    "short": {
+      "n": 9,
+      "first": 1,
+      "top3": 4,
+      "top8": 5,
+      "mrr": 0.2916666666666667
+    },
+    "long": {
+      "n": 9,
+      "first": 4,
+      "top3": 5,
+      "top8": 5,
+      "mrr": 0.5
+    },
+    "permanent": {
+      "n": 6,
+      "first": 1,
+      "top3": 2,
+      "top8": 6,
+      "mrr": 0.3263888888888889
+    }
+  },
+  "failures": []
+}

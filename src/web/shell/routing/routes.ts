@@ -4,10 +4,10 @@ import type { IconName } from '../ui/icons.js';
 /** Identifier for every top-level portal page resolved by {@link routeOf}. */
 type PageId =
   | 'overview' | 'runs' | 'run-detail' | 'issues' | 'brainstorming' | 'brainstorm-detail' | 'pull-requests' | 'insights'
-  | 'information' | 'jobs' | 'agents' | 'plugins' | 'settings' | 'skills' | 'mcp-servers' | 'not-found';
+  | 'information' | 'repositories' | 'jobs' | 'agents' | 'plugins' | 'settings' | 'skills' | 'mcp-servers' | 'not-found';
 
 /** Identifier for every navigation link rendered in the left rail. */
-export type RailId = 'overview' | 'runs' | 'issues' | 'brainstorming' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'settings';
+export type RailId = Exclude<PageId, 'run-detail' | 'brainstorm-detail' | 'not-found'>;
 
 /** Normalized route descriptor computed from a portal `URL`. */
 export interface Route {
@@ -36,6 +36,7 @@ export const railEntries: readonly RailEntry[] = [
   { id: 'pull-requests', label: 'Pull requests', icon: 'pull-requests', group: 'work' },
   { id: 'insights', label: 'Insights', icon: 'insights', group: 'work' },
   { id: 'information', label: 'Information', icon: 'information', group: 'factory' },
+  { id: 'repositories', label: 'Repositories', icon: 'repositories', group: 'factory' },
   { id: 'jobs', label: 'Jobs', icon: 'jobs', group: 'factory' },
   { id: 'agents', label: 'Agents', icon: 'agents', group: 'factory' },
   { id: 'plugins', label: 'Plugins', icon: 'plugins', group: 'factory' },
@@ -48,7 +49,7 @@ export const railEntries: readonly RailEntry[] = [
 export const pageTitles: Readonly<Record<PageId, string>> = {
   overview: 'Overview', runs: 'Runs', 'run-detail': 'Run', issues: 'Issues', 'pull-requests': 'Pull requests',
   brainstorming: 'Brainstorming', 'brainstorm-detail': 'Brainstorm',
-  insights: 'Insights', information: 'Information', jobs: 'Jobs', settings: 'Settings',
+  insights: 'Insights', information: 'Information', repositories: 'Repositories', jobs: 'Jobs', settings: 'Settings',
   agents: 'Agents', plugins: 'Plugins', skills: 'Skills', 'mcp-servers': 'MCP servers', 'not-found': 'Page not found',
 };
 
@@ -73,7 +74,7 @@ export function settingsSection(hash: string) {
 const aliases = new Map([
   ['/', '/overview'], ['/setup', '/settings'],
   ['/settings/jobs', '/jobs'], ['/settings/plugins', '/plugins'],
-  ['/settings/factory', '/settings'], ['/settings/copilot', '/settings'], ['/settings/repository', '/settings'],
+  ['/settings/factory', '/settings'], ['/settings/copilot', '/settings'], ['/settings/repository', '/repositories'],
 ]);
 
 /** Resolve old links without rewriting the owner's address or creating a history entry. */
@@ -93,6 +94,7 @@ const pages = new Map<string, Route>([
   ['/pull-requests', page('pull-requests', 'pull-requests', true)],
   ['/insights', page('insights', 'insights', true)],
   ['/information', page('information', 'information')],
+  ['/repositories', page('repositories', 'repositories')],
   ['/jobs', page('jobs', 'jobs')],
   ['/plugins', page('plugins', 'plugins')],
   ['/settings', settings],
@@ -139,6 +141,8 @@ export function routeOf(url: URL): Route {
 /** Keep the active repository when linking to an unfiltered work page. */
 export const narrowed = (path: string, scope: string | null) => scope === null ? path : `${path}?repo=${encodeURIComponent(scope)}`;
 
+export const repositoryHref = (id: string) => `/repositories?connection=${encodeURIComponent(id)}`;
+
 /** Computes the canonical destination `href` for a rail link given the active repository scope. */
 export function railHref(id: RailId, { scope }: RailTargets): string {
   switch (id) {
@@ -149,6 +153,7 @@ export function railHref(id: RailId, { scope }: RailTargets): string {
     case 'pull-requests': return narrowed('/pull-requests', scope);
     case 'insights': return narrowed('/insights', scope);
     case 'information': return '/information';
+    case 'repositories': return '/repositories';
     case 'jobs': return '/jobs';
     case 'agents': return '/settings/agents';
     case 'plugins': return '/settings/plugins';
@@ -171,6 +176,7 @@ export function routeTemplateOf(url: URL): string {
     case 'pull-requests': return '/pull-requests';
     case 'insights': return '/insights';
     case 'information': return '/information';
+    case 'repositories': return '/repositories';
     case 'jobs': return '/jobs';
     case 'agents': return '/settings/agents';
     case 'plugins': return '/settings/plugins';

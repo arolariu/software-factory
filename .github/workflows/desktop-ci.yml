@@ -125,7 +125,7 @@ jobs:
           bash scripts/package-desktop-sidecar.sh \
             "${{ matrix.target }}" \
             "$RUNNER_TEMP/desktop-package"
-      - name: Test packaged sidecar lifecycle
+      - name: Test unpacked parser, offline encoder and sidecar lifecycle
         run: |
           # From the finished package, and away from the checkout, whose files could stand in for missing ones.
           FACTORY_TEST_DESKTOP_STAGE=$(

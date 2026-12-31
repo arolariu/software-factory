@@ -109,7 +109,7 @@ const PENDING_COPIES: Partial<Record<PendingItemDto['type'], string>> = {
   pull_closed: "The run's pull request was closed without merging, so the run cannot continue.",
   plan_incompatible: "This run's approved plan can't be read, so it cannot continue.",
   runs_disabled: 'Team runs are currently turned off in Factory settings.',
-  reconnect: 'Reconnect your GitHub or Copilot authorization in Settings to resume this run.',
+  reconnect: 'Reconnect the repository in Repositories or your Copilot account in Settings to resume this run.',
 };
 
 /** Live evidence is independent of the run's merge decision and command eligibility. */

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { repositoryHref } from '../../../shell/routing/routes.js';
   import { feedbackKey, submitKeyLabel } from '../../../shell/ui/keys.js';
   import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
   import { icons } from '../../../shell/ui/icons.js';
@@ -77,6 +78,9 @@
   } = $props();
 
   const run = $derived(detail.run);
+  // Classic Git has no repository token. On GitHub either grant can require reauthorization.
+  const reconnect = $derived(detail.attention?.code === 'ACCESS_LOST' ? 'repository'
+    : detail.localGit && detail.attention?.code === 'REAUTH_REQUIRED' ? 'copilot' : 'either');
   let cancelSkip = $state<HTMLButtonElement>();
   $effect(() => { if (confirmingSkipPieceId) cancelSkip?.focus(); });
   const pendingItems: readonly PendingItemDto[] = $derived(detail.pendingItems ?? []);
@@ -263,13 +267,17 @@
           {/if}
         </article>
       {:else}
+        {@const scoped = item.type === 'reconnect' && reconnect !== 'either'}
+        {@const reason = scoped ? (reconnect === 'repository' ? 'Repository access lost' : 'Copilot access expired')
+          : item.id === 'conflict-recheck' && detail.attention?.code !== 'PULL_HEAD_INVALID' && item.detail === 'Check the pull request on GitHub, then recheck.'
+            ? 'Check the pull request on GitHub.' : item.detail}
         <article id={`pending-${item.id}`} class="sheet pending-card" data-kind={item.kind}>
           <div class="pending-body">
             <div class="pending-meta">
               <StatusChip status={{ family: pendingFamily(item.kind), label: item.label }} />
-              <span class="muted">{`${item.id === 'conflict-recheck' && detail.attention?.code !== 'PULL_HEAD_INVALID' && item.detail === 'Check the pull request on GitHub, then recheck.' ? 'Check the pull request on GitHub.' : item.detail} · `}</span><When at={item.since} ago />
+              <span class="muted">{reason} · </span><When at={item.since} ago />
             </div>
-            {#if pendingCopy(item, detail.attention?.note ?? null) !== item.detail}
+            {#if !scoped && pendingCopy(item, detail.attention?.note ?? null) !== item.detail}
               <p class="pending-copy">{pendingCopy(item, detail.attention?.note ?? null)}</p>
             {/if}
           </div>
@@ -362,7 +370,14 @@
             {:else if item.type === 'runs_disabled'}
               <a class="control-link" href={teamRunsSettingsHref}>Open Settings</a>
             {:else if item.type === 'reconnect'}
-              <a class="control-link" href="/settings/repository">Reconnect</a>
+              <div class="inline-actions">
+                {#if reconnect !== 'repository'}
+                  <a class="control-link" href="/settings#connections">Reconnect Copilot</a>
+                {/if}
+                {#if reconnect !== 'copilot'}
+                  <a class="control-link" href={detail.meta ? repositoryHref(detail.meta.connectionId) : '/repositories'}>Reconnect repository</a>
+                {/if}
+              </div>
             {:else if !mirrored && (item.type === 'pull_closed' || item.type === 'plan_incompatible') && detail.actions.stop.available}
               <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
             {/if}

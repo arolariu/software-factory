@@ -74,7 +74,8 @@ tells it, and never reads GitHub.
 
 **Server build.** The [TypeScript build](../../tsconfig.build.json) starts from the server,
 the desktop sidecar and the development CLIs. [Build artifacts](../../scripts/build-artifacts.mjs)
-add the database schema and migrations, the bundled agent packages and build metadata. The desktop app
+add the database schema and migrations, the bundled agent packages and build metadata.
+The build also stages the parser runtime and [verified encoder](#offline-embedding). The desktop app
 ships the compiled sidecar as [a bundle](../../scripts/bundle-desktop-server.mjs) of a few files.
 Ship the server and portal output together.
 
@@ -104,6 +105,8 @@ To connect a GitHub.com repository, the owner enters its URL and approves a devi
 grant to its app registration and account. [Connecting](diagrams/s2-connect-a-repository-and-sync.md)
 queues a read-only [Sync](../../src/server/slices/repositories/sync.ts). On a writable repository it
 also starts a **write** in the background: it creates the owner's artifact branch.
+If GitHub denies a token refresh, Identity notifies the portal for every connection
+sharing the grant after the revocation commits. The portal retires their cached evidence.
 
 Each portal tab shares four slots across Issues and Pull Requests snapshot reads.
 One repository holds a slot through its page chain, including cursor recovery.
@@ -359,6 +362,401 @@ before loading the Node SDK, exporters and HTTP instrumentations. When enabled,
 registration still finishes before Fastify loads ([T2](diagrams/t2-telemetry-flow.md)).
 The [client entry hook](../../src/web/hooks.client.ts) initializes browser telemetry
 before the first layout and route reads. Navigation events use route templates, not raw URLs.
+
+### Repository information
+
+The [Repositories page](../../src/web/slices/repositories/RepositoriesPage.svelte)
+opens [Information settings](../../src/web/slices/repository-information/InformationSettings.svelte)
+for one verified connection or the factory. The editor keeps unsaved changes
+in memory. Internal picker and tab changes guard them separately from a route
+leave. The portal reads the catalog and local inventory for estimates, not a
+download plan. It rechecks the binding and saved revisions before discovery
+and after confirmation. The server remains authoritative about the scope
+and files at dispatch. See the [owner flow](../operations.md#choose-information-settings)
+and [pack management](../operations.md#manage-pack-storage).
+
+Owner-only `GET /api/repository-information/defaults` and
+`GET /api/connections/:id/repository-information/configuration` expose the
+[versioned settings](../../src/shared/slices/repository-information/configuration.ts)
+and release bounds. Preview a factory replacement with `POST /api/repository-information/defaults/preview`.
+It checks every effective policy and lists affected connection IDs and rebuilds.
+Defaults and pack reviews use stored repository identities, including those awaiting
+reauthorization, so narrowing still retires their disabled folder approvals.
+Reading or saving an override requires current access to that connection only.
+`PUT` requires the preview digest and expected revision; the connection `PUT` instead
+replaces a sparse override with the binding token and both expected revisions. Both
+require CSRF and a request ID. Reload after a conflict. Repeating the same confirmed
+request returns current settings without applying it again.
+
+Automatic detection counts eligible files by format before applying the optional
+format filter. Only enabled groups get review positions. Settings never lower the
+source, passage, tokenizer or safety limits. A direct channel is mandatory, its
+weight must be positive exactly when enabled, and corroboration cannot exceed the
+threshold. The existing retrieval and ranking validators enforce the release bounds
+and model floors. Only Granite 97M Multilingual R2 passed the end-to-end gate;
+the three other recipes remain visible as held, not owner-selectable alternatives.
+Changes retire affected reviews and staged work. See the separate
+[processing and query revisions](data-model.md#repository-information-branch).
+
+Owner-only `GET /api/repository-information/packs` checks the local store. It
+reports actual bytes, limits, missing, partial, invalid or installed packs,
+busy assets and affected connection IDs. Shared files count once in the store
+total. `POST` to `/plan` under that path reviews one release pack for download
+or removal, including shared assets and affected repositories. A held recipe
+can be removed, not downloaded. The review expires after five minutes, belongs
+to one session and is superseded by its next inspection. `POST /operations`
+under the same path requires the review digest, CSRF and a new request ID.
+It waits for completion. While active, poll `GET /operations/:id` or cancel
+a download with `POST /operations/:id/cancel`. A failed or interrupted command
+requires a new review and ID; recheck local storage first. Removal never evicts
+a live lease or races a writer. It checks the session, expiry, settings and store
+revision before each deletion. Interruption can leave a partially installed pack.
+Neither action grants source consent, changes
+the selected recipe or writes a Git ref.
+
+The [repository information slice](../../src/server/slices/repository-information/module.ts)
+owns [manual publication](../operations.md#index-a-repository), status and recovery.
+Its owner-only discovery route groups eligible committed entries by exact
+directory and format in UTF-8 byte order. Each page and command checks the
+connection and both revisions. The server keeps at most eight reviews and
+100,000 eligible entries in memory for up to five minutes. Each review has
+its own fingerprint, expiry and paging progress. A separate digest binds
+the owner, connection and generation, repository, source ref and commit,
+information head, policy, ignore files and ordered inventory. Commands
+identify groups by sorted, unique positions already shown in that review.
+No paths or wildcard approvals come from the browser. The review also pins
+the local [scope revision](data-model.md#repository-information). Confirmation
+records the exact choices with the receipt before staging. Only those groups
+start checked on a later review of the same binding, ref and policy.
+
+`POST /api/connections/:id/repository-information/plan` takes the discovery
+fingerprint, action and selected positions. It checks model and language files locally. Each
+review keeps one current pack plan, bound to the session, selection, action and encoder recipe.
+Starting another inspection of that review supersedes an earlier confirmation
+even while it checks local files. An observed change in access, repository
+identity, author or either revision retires affected reviews immediately,
+even if a later read times out. GitHub's repository response can confirm a
+change in push permission or default branch before the identity or commit
+lookup finishes. An unreported permission blocks writes but does not prove
+revocation. A timeout alone does not retire a review.
+Restoring the earlier value does not restore consent.
+The browser sends the plan's `digest` as `planDigest` on the operation, never
+a file, URL or version. A missing digest cannot authorize a transfer. Changed
+requirements need a new decision. The server rechecks authority and both tips
+before each request, including a model redirect, and after installation. A verified file can
+serve another repository, but its download approval cannot.
+
+The [build](../../scripts/build-artifacts.mjs) copies just the generic parser
+JavaScript, WASM, package metadata and license to `dist/node_modules`. The
+grammar package is a development input only. The production npm install omits
+it, and the web updater prunes build dependencies before swapping directories.
+Desktop packaging copies the same isolated runtime. The
+[runtime check](../../scripts/verify-parser-runtime.mjs) rejects extra grammars;
+`--fixture` exercises real structural captures using pinned inputs from the
+development tree, not from the shipped runtime.
+
+The slice extracts selected Markdown and declarations and enriches that
+evidence with local vectors in a single version 5 snapshot. It checks the
+resulting shards and verifies both revisions before publication.
+Each GitHub observation checks the repository ID and push permission and
+uses the exact, untrimmed default branch from that same response. The Git ref
+endpoint confirms the ref name and commit object ID without returning commit patches.
+Selection precedes blob batching, record reuse and link resolution. During
+extraction, the server yields between files after 16 ms of work so progress
+and cancellation requests can run even when all reads resolve from memory.
+One remark parse supplies headings, links and positions for masking Markdown
+destinations, reference definitions, HTML and autolinks before extracting
+terms, measuring model tokens or encoding passages. Only plain image labels
+that match the original bytes enter passages. Literal comparisons such as
+`x < y` also count toward heading anchors. The parser rejects HTML and
+autolinks before flattening image labels for headings.
+YAML and TOML front matter are not evidence. Adding eligible paths can require
+re-reading unchanged documents and modules: omitted links have no stored target.
+The factory recomputes the profile and graph from approved facts on every build.
+When a prior build skipped files, a moved tip can require listing the old
+pinned tree and applying its committed ignore rules to the same selection.
+If an omitted input changed, a previously missing link may now resolve.
+Otherwise the factory reuses those omissions, including the malformed count,
+without re-reading their contents. When selected links were pruned, versions
+4 and 5 keep only their counts in approved inventory order, not omitted
+paths or target hashes. Reuse charges these counts alongside retained links
+against the same extraction limits as a fresh build. Changed sources replace
+their counts. Record reuse requires matching processing versions, pack identities and encoder recipe.
+Adoption checks the manifest’s selection digest against the confirmed groups
+before reading source content. At an older source commit, the factory applies
+the same group digests to that tree’s eligible files, not the current page
+positions. It requires the same paths, blobs and sizes in both directions,
+including files that yielded no shard. Only then does it rebuild from the
+original source and compare processing versions, counts and shard digests.
+This verification needs no Git write access. For version 4 the verifier
+reproduces the original image-label handling and byte-only splits without
+loading an encoder. Only a subsequent approved refresh writes version 5.
+After a definite refusal,
+a fresh review can reuse staging only for the same inventory, scope revision,
+selection and author. Losing access, even during status inspection or discovery,
+discards the refused stage. A new scope immediately makes the previous snapshot
+ineligible for reuse, even if publication fails.
+Neither the issue composer nor its drafting sessions depend on this index.
+
+#### Candidate discovery and resolution
+
+The server-only [reader](../../src/server/slices/repository-information/reader.ts)
+offers `candidates`, `search` and `resolve`, not a raw corpus or HTTP endpoint.
+None publishes or refreshes an index. They check the
+owner, connection generation, repository, live source and information refs,
+private approval revision, publication receipt, pending work and processing
+versions. They recheck before returning, including after inference or a blob
+read. Confirmed drift, loss of read access or narrower approval retires the
+affected snapshot, including queued loads, active readers and query handles.
+Readers, status polls and indexing commands retire the snapshot as soon as
+they confirm a change, even if the next check stalls or fails. A changed
+GitHub default branch retires it before the principal and ref probes.
+A malformed shard found during status inspection also retires warm evidence.
+A transient Git failure, timeout or caller cancellation alone does not invalidate other reads.
+Restoring the same binding does not revive old queries. Losing write access
+alone does not revoke trusted reads.
+Classic Git uses the approved root and committed target, never working files.
+
+Up to four verified snapshots share an 80 MiB in-memory budget for retained
+records, decoded vectors, SQLite pages, graph, query permissions and exclusion
+masks. At most 16 concurrent readers share the cache. Each mask reserves one
+byte per record, with copies sharing a slot. This is an accounting limit,
+not process RSS. Cold loads check the published tree;
+adopted snapshots also require a local rebuild and comparison. One hydration
+runs at a time with up to eight waiting readers. Warm discovery still verifies
+access and both tips but reads no source blobs.
+
+The [retriever](../../src/server/slices/repository-information/retrieval.ts)
+keeps independent ranks and scores for exact declaration names, lexical
+FTS5/BM25 matches, multilingual vector similarity and verified links. The
+server can pass a `RetrievalPolicy` to `candidates`. It is copied and
+validated before the first read. The default enables all four channels.
+At least one direct channel must be enabled. The per-channel limit is 1–64
+observations (default 64, at most 256 total), not a final result count.
+Only eligible direct hits seed one hop, with 1–8 distinct seeds and 1–8
+targets per seed (both default 8). Only an explicit link between verified
+records qualifies. The entire link must fit in the origin passage; a file
+link never identifies a declaration. Until an approved graph 6 refresh,
+graph 5 can prove a Markdown link's definition only in a whole-file passage.
+
+Changing the policy reuses the same verified corpus. Disabling semantic
+search skips query inference and opens no model on a warm read. A cold
+adopted version 5 snapshot still requires an exact local rebuild, including
+its vectors. Indexing, verification and search share one bounded encoder
+runtime. A failed channel fails the query rather than returning partial
+observations. If the query encoder is unavailable, the reader still checks
+the live binding. A full encoder queue alone does not retire the snapshot,
+other readers or existing grants. This includes grants issued while a cold
+read of an adopted snapshot rechecks the binding after an encoder failure.
+
+Query exclusions remove evidence IDs, entire source IDs and equivalent
+copies before channel limits and traversal. Approved corpus statistics stay
+fixed. Markdown copies share a grouping key derived from the verified
+[section digest](data-model.md#repository-information). Trailing whitespace,
+file names and encoding batches do not separate copies. Different word order,
+headings or internal line endings do. Direct observations keep their own
+evidence IDs and scores. A group supplies at most one graph seed, and a seed
+with no eligible targets does not count against the limit. Equal sanitized
+signatures alone do not group distinct overloads.
+
+`candidates` returns the independent observations without a final order.
+`search` runs discovery once, with one query encoding for a nonblank query
+on a nonempty index. It [ranks](../../src/server/slices/repository-information/ranking.ts)
+under the same read lease and rechecks access, scope and both tips before
+release, even for an empty result or a model or ranking failure. An empty
+index (`EMPTY`), no candidates (`NO_MATCH`, including a blank query or all
+records excluded) and candidates with no admitted hits (`BELOW_THRESHOLD`)
+are not read failures. None of these results or a failure grants resolution.
+
+`search` accepts the same optional `RetrievalPolicy` as `candidates`, followed
+by an optional `RankingPolicy`. The reader copies and checks explicit settings
+before the first read. With no explicit retrieval policy it checks ranking weights
+against the verified connection's saved channels before retrieval. It matches the
+ranking model to the verified encoder recipe. An explicit retrieval policy alone
+uses that recipe's default ranking for those channels; omitting both uses saved settings.
+Production accepts only complete release catalog descriptors. A supplied
+pack must agree with the descriptor and catalog ID, including at the final
+recheck. Test and offline evaluation encoders bind separate profiles to
+their full descriptors in server code; query settings cannot register one
+or override a release binding. An unknown or mismatched recipe fails the
+search. Neither policy changes the index or authorizes additional reads.
+
+Query policy 4 [admits](../../src/server/slices/repository-information/admission.ts)
+**direct** support only for a literal declaration lookup. A related name,
+strong semantic similarity or sufficient lexical evidence can supply
+**related** context, not proof of behavior. A link alone never qualifies.
+Original name matches take priority over expansions. Each enabled direct
+channel contributes `weight / (constant + best rank)` once per evidence ID.
+Fusion compares the exact sums of these fractions. Lexical admission uses
+the indexer's original ICU words, not generated aliases. A quoted folded
+name or qualified suffix can supply related evidence only.
+Weights range from 0.01 to 100 (default 1); disabled channels require 0.
+The integer constant ranges from 1 to 1,000 (default 60). Best verified
+link rank and stable ID break ties. The reader skips duplicate keys and
+same-file overlapping spans after admission. The ranking limit is 1–20
+(default 8); a query may request fewer. `rejected` counts failed admissions,
+not suppressed copies, overlaps or hits beyond the limit.
+
+The two similarity floors are for semantic evidence alone and for
+corroboration of specific original lexical matches, respectively:
+Granite 97M 0.79/0.74, Granite 311M 0.84/0.79, Bekko A8M 0.38/0.25 and
+Bekko A25M 0.39/0.27. Settings may raise either floor up to 1, with the
+corroboration floor no higher than the standalone one. Both channels must
+rank a corroborated match in the top two by default (configurable from
+1 to 8). A strong full lexical match can qualify without semantic retrieval.
+There is no minimum number of results.
+
+With related hits alone, `PARTIAL_EVIDENCE` warns that the results may not
+answer the question. Gaps mark offsets of simple quoted names missing from
+the returned declaration signatures, not from the repository. A passage
+suppresses this check because discovery has no passage text. An empty gap
+list does not imply completeness. Channel limits, tokenization, similarity thresholds
+and ambiguous names can all cause misses or irrelevant matches. Issue
+drafting still uses the separate [documentation reader](#draft-and-publish).
+
+A query handle identifies only its returned candidates or, for `search`,
+the selected hits and their admitted origins. A search never grants its
+rejected or truncated candidates. Only the latest eight grants per snapshot
+are valid, for at most five minutes. Resolution must repeat the original exclusions and may add more
+(256 IDs total). The server verifies required ID digests, then reconstructs
+the union of blocked copies from that same immutable snapshot. A graph-only
+hit needs at least one still-permitted original seed; an independent direct
+observation survives loss of a link. Resolution reads one pinned blob through
+the authorized source reader and checks eligibility and object identity.
+It rechecks the digest of a selected Markdown span and returns its exact
+UTF-8 byte range. For a declaration it returns just the sanitized signature.
+Neither the handle nor an evidence ID grants access by itself.
+
+The offline ranking evaluation (`evals/README.md`, Ranking v1) separates
+discovery, pre-admission order and exact resolved evidence. It compares
+each model against frozen original readers, independently of fixed
+candidate replays. Historical regressions are not calibration inputs.
+
+#### Offline embedding
+
+The [local encoder](../../src/server/slices/repository-information/embeddings.ts)
+supplies the passage token budget and encodes masked Markdown spans and
+sanitized declaration signatures. No code bodies or graph facts go into
+the encoder. Changing one file invalidates its entire batch, not the vectors
+for other unchanged files in the same approved selection. Version 5 adoption
+recomputes all vectors from approved source and requires identical bytes.
+Version 5 uses graph 6 to keep Markdown reference definitions within the
+link's own passage. Graph 5 is reproduced exactly for adoption, but is not
+reused when rebuilding graph facts. A verified graph 6 refresh at the same pin and
+scope rechecks access and both revisions without opening the encoder or
+writing to Git. No search or ranking API is exposed to the portal.
+
+One lazy CPU session takes a single query or up to 64 passages from one
+file. Both use unprefixed text and at most 512 tokens including special tokens.
+The server selects a [release recipe](../../src/server/slices/repository-information/model-catalog.ts)
+for the connection, never from the information branch. A lease holds that recipe
+and its verified files until work drains. After acquiring the lease, indexing
+and verification recheck the folder review before reading source contents.
+A change of recipe disposes the old worker before loading the next. A locally trusted
+head on a known older recipe can be rebuilt only by explicit re-indexing;
+an untrusted version 5 must match the selected recipe for verification.
+The server uses one tokenizer for synchronous counting and for padding inputs.
+Markdown splits prefer word boundaries and recheck the actual token count.
+Version 5 chooses splits without trailing section whitespace so copies keep
+the same passage digests. The final citation retains original whitespace up
+to the 4,096-byte UTF-8 boundary. The encoder receives that whitespace only
+if it fits the token budget.
+An oversized signature fails with its measured token count and limit, never a
+truncated signature. A dedicated
+[inference worker](../../src/server/slices/repository-information/inference-worker.ts)
+runs the blocking native calls so HTTP requests and deadlines can run meanwhile.
+The server sends one batch of at most 16 at a time because dynamic quantization
+depends on batch neighbors. Up to eight opens can wait for the encoder and up
+to eight inference calls can wait on a lease. Cancellation or the staging
+deadline frees a waiting slot immediately, without starting the cancelled work.
+An active batch finishes, but the server discards its result and sends no
+further batches for that call. Closing drains the queue before disposing of
+the encoder. If the worker exits, the next open starts a fresh session.
+
+The encoder returns 384 finite, L2-normalized float32 values. The Granite
+97M default uses the first token. Granite 311M uses the first 384 of that
+token's 768 coordinates before normalization. Bekko A8M and A25M use the
+mean of unmasked tokens. The full recipe and file pins identify the vector
+space, not just its dimensions. See `evals/README.md` in the source tree
+for the independent nine-direction comparison with the English control.
+
+Builds ship the generic tokenizer and CPU runtime, not weights or vocabulary.
+The [store](../../src/server/slices/repository-information/packs.ts) verifies
+each file on installation and every open. The graph bytes are transferred
+directly to the worker, not reopened by path.
+The container and desktop [keep only the host's CPU runtime](../../scripts/prune-inference.mjs)
+and omit the browser distribution and Windows DirectML, DXCompiler and DXIL
+libraries. Before signing or compression, the installed ONNX Runtime binaries
+total 46,218,000 bytes for Linux x64, 29,053,080 for Windows x64 and 89,446,696
+for macOS ARM64. The [native pins](../../src/server/slices/repository-information/native-runtime.ts)
+cover the binding and companion libraries, not just the JavaScript version.
+Packaging and cold opens verify the files; the encoder worker also checks
+which libraries the operating system loaded. The desktop bundle places the
+adapter and worker beside the sidecar. [Build checks](../../scripts/smoke-embedding.mjs)
+run local inference on a weight-free graph separately from server startup.
+
+**Why IBM Granite Embedding 97M Multilingual R2?** In the original evaluation on two frozen synthetic
+sets of 81 queries each, nine for every English, French and Chinese query/target
+pair, the first-party quint8 graph recovered all targets in the first eight
+places. The English BGE-small control recovered 41 of 81 in each set. We ranked
+21 sections and 13 sanitized declarations by cosine, using one input per call.
+Classic Git and scripted GitHub gave identical ranks; repeats are not extra samples.
+
+| Set | Granite first / top three / top eight | Granite MRR@8 | English control MRR@8 |
+|---|---|---|---|
+| Replay | 74 / 80 / 81 | .9510 | .2887 |
+| Fresh | 72 / 81 / 81 | .9403 | .2848 |
+
+On the fresh set, cross-language MRR rose from .1621 to .9383 and adding
+declarations reduced section MRR by .0093. The five files total 123,564,497
+bytes. Windows x64 measurements including repeats peaked at 557,816 KiB RSS
+and 2,467 ms for a cold process to verify and load. These are not portability,
+mixed-batch or arbitrary repository quality guarantees. The
+[permanent controls](../../src/server/slices/repository-information/evaluation.test-helper.ts)
+cover all six cross-language directions without shared query terms.
+
+#### Structural index capabilities
+
+The [release catalog](../../src/server/slices/repository-information/catalog.ts)
+maps a suffix to a stable format ID and a Markdown or Tree-sitter adapter.
+Before reading selected blobs, the [adapter](../../src/server/slices/repository-information/declarations.ts)
+leases each required grammar and capture document from the verified pack
+store. It checks the grammar ABI and turns closed JSON mappings into fixed
+queries. Extraction runs offline, without builds, project plugins, repository
+code execution or inferred calls. Markdown syntax needs no grammar pack.
+Records identify declarations by their original identifier byte span, not a body.
+File-scoped names use validated identifier components, not intervening text.
+If a scope is unrecognized, its declarations cannot become unqualified targets.
+Grouped parameters keep each name with its shared, screened annotation.
+Parameter annotations are kept only when every named node belongs to the
+grammar's supported type syntax. A literal, expression, comment or unknown
+node drops the annotation from both the signature and its lexical terms.
+The table gives representative supported forms, not exhaustive language coverage.
+
+| Format | Records | Outgoing references beyond containment or definition |
+|---|---|---|
+| Markdown | GFM headings, duplicate GitHub slugs, preamble and section passages | Inline links and uses of reference definitions to exact relative files and fragments |
+| TypeScript, TSX | Named classes, interfaces, methods, function signatures, type aliases and variables | Exact relative imports and re-exports |
+| JavaScript | Named classes, methods, functions and variables | Same static relative paths as TypeScript |
+| C# | Namespaces, classes, structs, records, interfaces, methods, constructors and properties | None |
+| Python | Classes and functions, including methods | None |
+| Go | Named types, functions and methods with simple receivers | None |
+| Rust | Named types, modules, traits, functions and methods in simple `impl` blocks | None |
+| Java | Classes, records, interfaces, constructors and methods | None |
+
+The [graph](../../src/server/slices/repository-information/graph.ts) keeps one edge per
+explicit relationship. Each Markdown passage has its own containment edge, so
+links from continuations remain reachable. A section slug points only to its first
+passage. A file link or import points to that file alone, never all
+its declarations. A Markdown fragment may identify a section slug or one exact,
+case-sensitive qualified declaration title in the named file. Duplicate declarations
+stay ambiguous. Missing or ambiguous fragments have no target. Omitted files
+have no links or inbound counts.
+
+Version 4 stores exact [processing identities and section digests](data-model.md#repository-information).
+Versions 1–3 are recognized only for an explicit rebuild of a locally
+verified parent. They cannot supply evidence, trigger a download or authorize
+an adoption. See [ADR 0046](../adr/0046-verify-release-pinned-index-packs.md).
 
 ## Deployment
 

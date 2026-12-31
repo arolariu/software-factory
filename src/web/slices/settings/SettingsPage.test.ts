@@ -10,12 +10,15 @@ import { startSessionReads } from '../../shell/session.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { checkDeviceFlowAction, readSettings } from './api.js';
 import SettingsPage from './SettingsPage.svelte';
+import RepositoriesPage from '../repositories/RepositoriesPage.svelte';
+import { readRepositories } from '../repositories/api.js';
 import '../../portal.css';
 
 type Accounts = CopilotAccountsDto;
 type CatalogModel = NonNullable<CopilotCatalogDto['models']>[number];
 
 let cleanup: (() => Promise<void>) | undefined;
+const testUrl = location.href;
 
 async function enableTelemetryLogSpy() {
   const handle = initBrowserTelemetry({
@@ -43,6 +46,7 @@ async function enableTelemetryLogSpy() {
 
 afterEach(async () => {
   await cleanup?.();
+  history.replaceState(null, '', testUrl);
   cleanup = undefined;
   await getBrowserTelemetry()?.shutdown();
   vi.useRealTimers();
@@ -50,11 +54,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-function mountSetup() {
+function mountSetup(path = '/setup') {
   const root = document.createElement('div');
   document.body.append(root);
   const previous = location.href;
-  history.replaceState(null, '', '/setup');
+  history.replaceState(null, '', path);
   try {
     const app = mount(Portal, { target: root });
     cleanup = async () => { await unmount(app); root.remove(); };
@@ -134,7 +138,7 @@ it('expires a Classic Git review and ignores a late inspection until a new regis
     if (path.endsWith('/local/connect')) { writes++; return json({ connectionId: 'local' }); }
     return other(input, init);
   });
-  const root = mountSetup();
+  const root = mountSetup('/repositories#connect');
   await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
   const repo = page.getByRole('combobox', { name: 'Registered repository' });
   const confirm = page.getByRole('button', { name: 'Connect Classic Git' });
@@ -185,7 +189,7 @@ it.each(['before confirmation', 'during CSRF'])('uses the selected deadline even
     if (path.endsWith('/local/connect')) connects++;
     return other(input, init);
   });
-  mountSetup();
+  mountSetup('/repositories#connect');
   await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
   const repo = page.getByRole('combobox', { name: 'Registered repository' });
   await repo.selectOptions('short');
@@ -226,12 +230,12 @@ it('inspects a host selection before confirming Classic Git, then reconnects wit
       posts.push(JSON.parse(String(init?.body)));
       connections[0] = { id: 'local', repoId: 'project', name: 'catalog', provider: 'local_git', host: 'local',
         state: 'connected', access: 'checked', targetBranch: 'stable', repositoryUrl: '/issues?repo=project',
-        accountLabel: 'Classic Git', artifactBranch: null };
+        accountLabel: 'Classic Git', generation: connections.length + 1, artifactBranch: null };
       return json({ connectionId: 'local' });
     }
     return other(input, init);
   });
-  mountSetup();
+  mountSetup('/repositories');
   const project = page.getByRole('combobox', { name: 'Registered repository' });
   await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
   await project.selectOptions('ticket');
@@ -240,10 +244,12 @@ it('inspects a host selection before confirming Classic Git, then reconnects wit
   await expect.element(page.getByText('software-factory-artifacts-owner', { exact: true })).toBeVisible();
   expect(posts).toEqual([{ selectionId: 'ticket' }, { selectionId: 'ticket', targetBranch: 'stable' }]);
   await page.getByRole('button', { name: 'Connect Classic Git' }).click();
+  await expect.element(page.getByRole('combobox', { name: 'Repository', exact: true })).toHaveFocus();
   await page.getByRole('button', { name: 'Reconnect catalog' }).click();
   await project.selectOptions('ticket');
   await page.getByRole('button', { name: 'Adopt tracker and reconnect' }).click();
-  await expect.element(page.getByRole('button', { name: 'Classic Git', exact: true })).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(project).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Reconnect catalog' })).toHaveFocus();
   expect(posts).toHaveLength(5);
   expect(posts[2]).toEqual({ requestId: expect.any(String), selectionId: 'ticket', targetBranch: 'stable',
     expectedTargetSha: 'b'.repeat(40), expectedArtifactHead: null, confirmed: true });
@@ -265,7 +271,7 @@ it('does not let a late Classic Git connection retire the next portal session', 
     if (path.endsWith('/local/connect')) return connected.promise;
     return base(input, init);
   });
-  mountSetup();
+  mountSetup('/repositories#connect');
   await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
   await page.getByRole('combobox', { name: 'Registered repository' }).selectOptions('ticket');
   await page.getByRole('button', { name: 'Connect Classic Git' }).click();
@@ -300,7 +306,7 @@ it('treats native picker cancellation as a no-op and explains an invalid selecti
     }
     return other(input, init);
   });
-  mountSetup();
+  mountSetup('/repositories#connect');
   await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
   const pick = page.getByRole('button', { name: 'Choose folder' });
   await pick.click();
@@ -329,7 +335,7 @@ it.each(['listing', 'inspection'])('requires a fresh folder selection when the n
     }
     return other(input, init);
   });
-  mountSetup();
+  mountSetup('/repositories#connect');
   await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
   await page.getByRole('button', { name: 'Choose folder' }).click();
   await expect.element(page.getByRole('button', { name: 'Refresh list' })).toBeEnabled();
@@ -361,7 +367,7 @@ it('inspects a native Classic Git selection and reuses the same confirmation aft
     }
     return other(input, init);
   });
-  mountSetup();
+  mountSetup('/repositories#connect');
   const open = page.getByRole('button', { name: 'Classic Git', exact: true });
   await open.click();
   await page.getByRole('button', { name: 'Choose folder' }).click();
@@ -373,7 +379,7 @@ it('inspects a native Classic Git selection and reuses the same confirmation aft
   await page.getByRole('combobox', { name: 'Registered repository' }).selectOptions('picked');
   const confirm = page.getByRole('button', { name: 'Adopt tracker and connect' });
   await confirm.click();
-  await expect.element(page.getByText(/Check Connections before retrying/)).toBeVisible();
+  await expect.element(page.getByText(/Check Repositories before retrying/)).toBeVisible();
   await confirm.click();
   await expect.element(page.getByText('Local connected on release.')).toBeVisible();
   expect(receipts).toEqual([expect.any(String), receipts[0]]);
@@ -396,7 +402,7 @@ it('requires an explicit target for a detached repository and invalidates the pr
     if (path === '/api/connections' && connected) return new Response(null, { status: 503 });
     return other(url, init);
   });
-  mountSetup();
+  mountSetup('/repositories#connect');
   const toggle = page.getByRole('button', { name: 'Classic Git', exact: true });
   await toggle.click();
   await expect.element(page.getByText('No registered repositories.')).toBeVisible();
@@ -421,7 +427,31 @@ it('titles the page Settings, and says what it holds', async () => {
   signedInOwner();
   mountSetup();
   await expect.element(page.getByRole('heading', { level: 1 })).toHaveTextContent('Settings');
-  await expect.element(page.getByText('Accounts, repositories and run configuration', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Accounts and run configuration', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Manage repositories' })).toHaveAttribute('href', '/repositories');
+});
+
+it('keeps pending Copilot approval inside Connections without replacing the requested runtime editor', async () => {
+  const wire = signedInOwner(() => json({ workMode: null }));
+  const base = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => url === '/api/authorization/flows' ? json({ flow: {
+    flowId: 'pending', target: { purpose: 'copilot' }, browserInstructions: { userCode: 'TEST-CODE' },
+  } }) : base(url, init));
+  history.replaceState(null, '', '/settings#runtimes');
+  const root = mountSetup('/settings#runtimes');
+  const pending = page.getByRole('link', { name: 'Link GitHub Copilot' });
+  await expect.element(page.getByRole('group', { name: 'Team runs' })).toBeVisible();
+  await expect.element(pending).toHaveAttribute('href', '/settings#connections');
+  expect(root.textContent).not.toContain('TEST-CODE');
+  expect(page.getByRole('button', { name: 'Check approval' }).query()).toBeNull();
+  expect(page.getByRole('button', { name: 'Cancel authorization' }).query()).toBeNull();
+  await pending.click();
+  const connections = page.getByRole('tabpanel', { name: 'Connections' });
+  await expect.element(connections.getByText('TEST-CODE')).toBeVisible();
+  await expect.element(connections.getByRole('button', { name: 'Check approval' })).toBeEnabled();
+  await openTab('Agentic Runs');
+  await expect.element(pending).toBeVisible();
+  expect(root.textContent).not.toContain('TEST-CODE');
 });
 
 it('links Copilot separately and shows models and account quota in their reported units', async () => {
@@ -442,7 +472,7 @@ it('links Copilot separately and shows models and account quota in their reporte
     if (path === '/api/authorization/flows') {
       if (init?.method !== 'POST') return json({ flow: null });
       expect(init.body).toBe(JSON.stringify({ intent: 'link_copilot', hostId: 'github.com' }));
-      return json({ flowId: 'flow', browserInstructions: { userCode: 'ABCD-EFGH' } });
+      return json({ flowId: 'flow', target: { purpose: 'copilot' }, browserInstructions: { userCode: 'ABCD-EFGH' } });
     }
     if (path === '/api/authorization/flows/flow') return json({ state: 'ready' });
     if (path === '/api/authorization/flows/flow/complete') { linked = true; return noContent(); }
@@ -578,10 +608,58 @@ function mountConnections(context: ReturnType<typeof shellContext>) {
   const root = document.createElement('div');
   document.body.append(root);
   const session = startSessionReads();
-  const read = beginRead((signal) => readSettings(session, signal));
-  const app = mount(SettingsPage, { target: root, context, props: { read, initialHash: '#connections', onSignOut: async () => {} } });
+  const read = beginRead((signal) => readRepositories(session, signal));
+  const app = mount(RepositoriesPage, { target: root, context, props: { read } });
   cleanup = async () => { await unmount(app); session.cancel(); root.remove(); };
 }
+
+it('only inspects the selected repository and retires its local copy when switching', async () => {
+  const writes = disconnectFixture([{ ...hosted, generation: 1 }, { ...local, id: 'c2', name: 'Reports' }]);
+  const base = fetch;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => url.endsWith('/github-cache')
+    ? json({ state: 'failed', generation: 1, information: 'unknown', problem: 'CACHE_FULL' }) : base(url, init));
+  mountConnections(shellContext({ confirm: async () => false }));
+  await openTab('Local copy');
+  await expect.element(page.getByRole('button', { name: 'Retry download' })).toBeVisible();
+  expect(document.body.textContent).toContain('disk space');
+  await page.getByRole('combobox', { name: 'Repository', exact: true }).selectOptions('c2');
+  await expect.element(page.getByRole('tab', { name: 'Local copy' })).not.toBeInTheDocument();
+  expect(document.body.textContent).not.toContain('Retry download');
+  await openTab('Information');
+  await expect.element(page.getByRole('group', { name: 'Repository index for Reports' })).toBeVisible();
+  await openTab('Connection');
+  await expect.element(page.getByRole('group', { name: 'Repository index for Reports' })).not.toBeInTheDocument();
+  expect(writes).toEqual([]);
+});
+
+it('withholds disconnect consent when only the connection generation changes', async () => {
+  const items: ConnectionsDto['items'] = [{ ...hosted, generation: 1 }];
+  const writes = disconnectFixture(items);
+  mountConnections(shellContext({ confirm: async () => true }));
+  await openTab('Information');
+  const index = page.getByRole('group', { name: 'Repository index for Catalog' });
+  await expect.element(index).toBeVisible();
+  await openTab('Connection');
+  items[0] = { ...hosted, generation: 2 };
+  await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/changed.*review/i);
+  await expect.element(index).not.toBeInTheDocument();
+  expect(writes).toEqual([]);
+});
+
+it('retires a pending disconnect if the picker moves away and back during review', async () => {
+  const writes = disconnectFixture([hosted, { ...local, id: 'c2', repoId: 'r2', name: 'Reports' }]);
+  const answer = Promise.withResolvers<boolean>();
+  mountConnections(shellContext({ confirm: () => answer.promise }));
+  const picker = page.getByRole('combobox', { name: 'Repository', exact: true });
+  await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
+  await picker.selectOptions('c2');
+  await expect.element(page.getByRole('button', { name: 'Disconnect Reports' })).toBeEnabled();
+  await picker.selectOptions('c1');
+  answer.resolve(true);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/changed.*review/i);
+  expect(writes).toEqual([]);
+});
 
 it('disconnect checks the reviewed binding', async () => {
   const items: ConnectionsDto['items'] = [hosted];
@@ -620,10 +698,12 @@ it('rejects a Classic Git binding that changed and came back during review', asy
   await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
   items[0] = { ...local, repositoryId: 'replacement' };
   await vi.advanceTimersByTimeAsync(1_500);
+  await expect.element(page.getByText('replacement', { exact: true })).toBeVisible();
   items[0] = local;
   items.pop();
   await vi.advanceTimersByTimeAsync(1_500);
-  await expect.element(page.getByRole('button', { name: 'Disconnect Reports' })).not.toBeInTheDocument();
+  await expect.element(page.getByText('catalog', { exact: true })).toBeVisible();
+  expect(page.getByRole('option').elements()).toHaveLength(1);
   answer.resolve(true);
   await expect.element(page.getByRole('alert')).toMatchTextContent(/review/i);
   expect(writes).toEqual([]);
@@ -685,7 +765,7 @@ it('does not disconnect when access retires while waiting for CSRF', async () =>
   await vi.waitFor(() => expect(readCsrf).toHaveBeenCalledOnce());
   drafts.retireConnection('c1');
   csrf.resolve(json({ csrfToken: 'fixture' }));
-  await expect.element(page.getByRole('button', { name: 'Disable repository authorization' })).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: 'Reconnect Catalog' })).toBeEnabled();
   expect(writes).toEqual([]);
   await expect.element(page.getByRole('alert')).toMatchTextContent(/changed.*review/i);
 });
@@ -693,11 +773,11 @@ it('does not disconnect when access retires while waiting for CSRF', async () =>
 it('retires the old owner view instead of disconnecting under a replacement session', async () => {
   let owner = 'Original';
   const writes = disconnectFixture([hosted], () => json({ user: { id: owner, displayName: owner, avatarUrl: null }, accounts: [] }));
-  mountSetup();
+  mountSetup('/repositories');
   await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
   owner = 'Replacement';
   await page.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click();
-  await expect.element(page.getByRole('main').getByText('Signed in as Replacement')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Account: Replacement' })).toBeVisible();
   expect(writes).toEqual([]);
 });
 
@@ -717,7 +797,7 @@ it('retires only the disconnected repository drafts even when the post-revoke re
 
 it('keeps disconnect cancel-first and restores focus without sharing consent with another repository', async () => {
   const writes = disconnectFixture([local, { ...hosted, id: 'c2', repoId: 'r2', name: 'Reports' }]);
-  mountSetup();
+  mountSetup('/repositories');
   const trigger = page.getByRole('button', { name: 'Disconnect Catalog' });
   const other = page.getByRole('button', { name: 'Disconnect Reports' });
   const dialog = page.getByRole('dialog', { name: 'Disconnect repository?' });
@@ -741,16 +821,17 @@ it('keeps disconnect cancel-first and restores focus without sharing consent wit
   await keep.click();
   await expect.element(trigger).toHaveFocus();
   expect(writes).toEqual([]);
-  const competing = other.element() as HTMLButtonElement;
+  const competing = trigger.element() as HTMLButtonElement;
   await trigger.click();
   competing.click();
   await disconnect.click();
-  await expect.element(page.getByRole('heading', { name: 'Repository connections' })).toHaveFocus();
+  await expect.element(page.getByRole('combobox', { name: 'Repository', exact: true })).toHaveFocus();
   await expect.element(other).toBeEnabled();
   expect(writes).toEqual(['DELETE /api/connections/c1/authorization']);
 });
 
 it('pairs, completes GitHub sign-in, toggles settings and manages repository authorization', async () => {
+  await page.viewport(1080, 720);
   let signed = false;
   let claimed = false;
   let allowed = true;
@@ -768,7 +849,9 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
     if (path === '/api/authorization/flows' && method === 'GET') return json({ flow: null });
     if (path === '/api/authorization/flows') {
       flowNumber++;
-      return json({ flowId: `flow-${flowNumber}`, browserInstructions: { userCode: 'ABCD-EFGH' } });
+      const target = !signed ? { purpose: 'portal' } : { purpose: 'repository', repository: 'org/repo',
+        ...(String(init?.body).includes('"intent":"reconnect"') && { reconnect: { id: 'connection', generation: 1 } }) };
+      return json({ flowId: `flow-${flowNumber}`, target, browserInstructions: { userCode: 'ABCD-EFGH' } });
     }
     if (path.startsWith('/api/authorization/flows/')) {
       if (path.endsWith('/complete')) { signed = true; claimed = true; return noContent(); }
@@ -782,8 +865,8 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
         visualEvidenceEnabled: false, instanceId: '11111111-1111-4111-8111-111111111111', deviceLabel: 'Test-Workstation',
       });
     }
-    if (path === '/api/connections') return json({ items: [{ ...hosted, id: 'connection', name: 'Sample',
-      state: connection, access: connection === 'connected' ? 'checked' : 'denied' }] });
+    if (path === '/api/connections') return json({ items: [{ ...hosted, id: 'connection', generation: 1, name: 'Sample',
+      state: connection, access: connection === 'connected' ? 'checked' : 'denied', ...(connection === 'needs_auth' && { disconnected: true }) }] });
     if (path === '/api/connections/connection/authorization') { connection = 'needs_auth'; return noContent(); }
     if (path === '/api/auth/logout') { signed = false; return noContent(); }
     throw new Error('Unexpected management request');
@@ -799,16 +882,25 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
   await click(root, 'Check approval');
   await vi.waitFor(() => expect(root.textContent).toContain('GitHub App Client ID: factory-client'));
   await click(root, 'Disable repository authorization');
-  await page.getByLabelText('GitHub repository URL').fill('https://github.com/org/repo');
-  await expect.element(page.getByRole('button', { name: 'Connect repository' })).toBeDisabled();
-  await click(root, 'Enable repository authorization');
+  await page.getByRole('link', { name: 'Manage repositories' }).click();
   await click(root, 'Connect repository');
+  await page.getByLabelText('GitHub repository URL').fill('https://github.com/org/repo');
+  await expect.element(page.getByRole('button', { name: 'Connect GitHub' })).toBeDisabled();
+  await click(root, 'Close');
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Settings' }).click();
+  await click(root, 'Enable repository authorization');
+  await page.getByRole('link', { name: 'Manage repositories' }).click();
+  await click(root, 'Connect repository');
+  await page.getByLabelText('GitHub repository URL').fill('https://github.com/org/repo');
+  await click(root, 'Connect GitHub');
   await click(root, 'Cancel authorization');
+  await click(root, 'Close');
   await click(root, 'Reconnect Sample');
   await click(root, 'Check approval');
   await click(root, 'Disconnect Sample');
   await click(root, 'Disconnect');
-  await vi.waitFor(() => expect(root.textContent).toContain('needs_auth'));
+  await vi.waitFor(() => expect(root.textContent).toContain('Disconnected'));
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Settings' }).click();
   await click(root, 'Sign out');
   await vi.waitFor(() => expect(root.textContent).toContain('Sign in with GitHub'));
   const pair = wire.mock.calls.find(([url]) => url === '/api/setup/pair');
@@ -852,7 +944,7 @@ it('keeps fresh owner and account requests alive when a disconnect resolves firs
     if (url === '/api/connections') return json({ items: [{
       id: 'sample', repoId: 'repo', name: 'Sample', provider: 'github', host: 'github.com',
       repositoryUrl: 'https://github.com/org/sample', accountLabel: 'Owner',
-      state: disconnected ? 'needs_auth' : 'connected', access: disconnected ? 'denied' : 'checked',
+      state: disconnected ? 'needs_auth' : 'connected', access: disconnected ? 'denied' : 'checked', ...(disconnected && { disconnected: true }),
     }] });
     if (disconnected && (url === '/api/me' || url === '/api/copilot/accounts')) {
       signals.push(init?.signal);
@@ -860,14 +952,14 @@ it('keeps fresh owner and account requests alive when a disconnect resolves firs
     }
     return base(url, init);
   });
-  mountSetup();
+  mountSetup('/repositories');
   await page.getByRole('button', { name: 'Disconnect Sample' }).click();
   await page.getByRole('dialog', { name: 'Disconnect repository?' }).getByRole('button', { name: 'Disconnect', exact: true }).click();
   await vi.waitFor(() => expect(signals).toHaveLength(2));
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   release.resolve();
   expect(signals.map((signal) => signal?.aborted)).toEqual([false, false]);
-  await expect.element(page.getByText('needs_auth', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Disconnected', { exact: true })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Reconnect Sample' })).toBeEnabled();
 });
 
@@ -877,7 +969,7 @@ it.each(['/api/authorization/flows', '/api/me'])('keeps setup usable and retries
     if (path === failed && unavailable) return new Response(null, { status: 503 });
     if (path === '/api/setup/status') return json({ state: 'claimed', paired: true, signInAvailable: true });
     if (path === '/api/authorization/flows') return json({ flow: {
-      flowId: 'existing', browserInstructions: { userCode: 'TEST-CODE' },
+      flowId: 'existing', target: { purpose: 'portal' }, browserInstructions: { userCode: 'TEST-CODE' },
     } });
     return new Response(null, { status: 401 });
   });
@@ -934,13 +1026,15 @@ it('offers a useful recovery path after repository device approval fails', async
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     if (path === '/api/setup/status') return json({ state: 'claimed', pairingAvailable: false, signInAvailable: true });
     if (path === '/api/authorization/flows') return json({ flow: {
-      flowId: 'recovered', browserInstructions: { userCode: 'ABCD-EFGH' },
+      flowId: 'recovered', target: { purpose: 'repository', repository: 'org/repo' }, browserInstructions: { userCode: 'ABCD-EFGH' },
     } });
     if (path === '/api/authorization/flows/recovered') return json({ state: 'failed' });
-    if (path === '/api/me') return new Response(null, { status: 401 });
+    if (path === '/api/me') return ownerResponse();
+    if (path === '/api/settings/instance') return json({ repositoryEnabled: true });
+    if (path === '/api/connections') return json({ items: [] });
     return json({ revision: null, builtAt: null, runUrl: null });
   }));
-  const root = mountSetup();
+  const root = mountSetup('/repositories#connect');
   await click(root, 'Check approval');
   await vi.waitFor(() => expect(root.textContent).toContain('Check the GitHub App installation'));
   expect(root.textContent).not.toContain('ABCD-EFGH');
@@ -950,7 +1044,7 @@ it('offers a useful recovery path after repository device approval fails', async
 it('resumes the paired browser flow after reloading without showing the pairing input again', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path) => {
     if (path === '/api/setup/status') return json({ state: 'unclaimed', pairingAvailable: true, paired: true, signInAvailable: true });
-    if (path === '/api/authorization/flows') return json({ flow: { flowId: 'recovered', browserInstructions: { userCode: 'ABCD-EFGH' } } });
+    if (path === '/api/authorization/flows') return json({ flow: { flowId: 'recovered', target: { purpose: 'portal' }, browserInstructions: { userCode: 'ABCD-EFGH' } } });
     if (path === '/api/me') return new Response(null, { status: 401 });
     return json({ revision: null, builtAt: null, runUrl: null });
   }));
@@ -961,7 +1055,7 @@ it('resumes the paired browser flow after reloading without showing the pairing 
 
 it('allows entering a fresh host code after cancelling an expired pairing', async () => {
   let paired = true;
-  const active = { flowId: 'original', browserInstructions: { userCode: 'ABCD-EFGH' } };
+  const active = { flowId: 'original', target: { purpose: 'portal' }, browserInstructions: { userCode: 'ABCD-EFGH' } };
   vi.stubGlobal('fetch', vi.fn(async (path, init?: RequestInit) => {
     if (path === '/api/setup/status') return json({ state: 'unclaimed', pairingAvailable: true, paired, signInAvailable: true });
     if (path === '/api/me') return new Response(null, { status: 401 });
@@ -970,7 +1064,7 @@ it('allows entering a fresh host code after cancelling an expired pairing', asyn
     if (path === '/api/setup/pair') { paired = true; return noContent(); }
     if (path === '/api/authorization/flows') {
       return init?.method === 'POST'
-        ? json({ flowId: 'new', browserInstructions: { userCode: 'WXYZ-ABCD' } })
+        ? json({ flowId: 'new', target: { purpose: 'portal' }, browserInstructions: { userCode: 'WXYZ-ABCD' } })
         : json({ flow: paired ? active : null });
     }
     return json({ revision: null, builtAt: null, runUrl: null });
@@ -1426,7 +1520,7 @@ it('signs out, reconnects a Copilot account needing auth, and renders unmeasured
     if (path === '/api/me' && signedOut) return new Response(null, { status: 401 });
     if (path === '/api/auth/logout' && init?.method === 'POST') { signedOut = true; return noContent(); }
     if (path === '/api/authorization/flows' && init?.method === 'POST') {
-      return json({ flowId: 'reauth-1', browserInstructions: { userCode: 'REAU-1234' } });
+      return json({ flowId: 'reauth-1', target: { purpose: 'copilot', accountId: 'old' }, browserInstructions: { userCode: 'REAU-1234' } });
     }
     return base(url, init);
   });
@@ -1436,6 +1530,7 @@ it('signs out, reconnects a Copilot account needing auth, and renders unmeasured
   await expect.element(page.getByText('Claude Sonnet 4')).toBeVisible();
 
   await click(root, 'Reconnect Copilot for old');
+  await expect.element(page.getByText('Reconnect Copilot for old', { exact: true })).toBeVisible();
   await expect.element(page.getByText('REAU-1234')).toBeVisible();
   expect(wire.mock.calls.some(([url, init]) =>
     url === '/api/authorization/flows' && init?.method === 'POST'
@@ -1555,14 +1650,16 @@ it('offers initialize and recheck but routes external commits through the Jobs d
     return base(url, init);
   });
 
-  const root = mountSetup();
-  const rowFor = (name: string) => [...root.querySelectorAll('li')].find((li) => li.querySelector('strong')?.textContent === name)!;
+  mountSetup('/repositories#artifact-branch');
+  const picker = page.getByRole('combobox', { name: 'Repository', exact: true });
+  const rowFor = async (id: string) => {
+    await picker.selectOptions(id);
+    return page.getByRole('tabpanel', { name: 'Artifact branch' }).element() as HTMLElement;
+  };
   const buttonLabels = (li: Element) => [...li.querySelectorAll('button')].map((b) => b.textContent?.trim());
 
-  await vi.waitFor(() => expect(rowFor('ready-repo')).toBeDefined());
-
   // Ready connection shows branch name, Ready chip, and Recheck only
-  const readyRow = rowFor('ready-repo');
+  const readyRow = await rowFor('c-ready');
   expect(readyRow.textContent).toContain('software-factory-artifacts-arolariu');
   expect(readyRow.textContent).toContain('Ready');
   expect(buttonLabels(readyRow)).toContain('Recheck');
@@ -1570,19 +1667,20 @@ it('offers initialize and recheck but routes external commits through the Jobs d
   expect(buttonLabels(readyRow)).not.toContain('Acknowledge drift');
 
   // Unavailable connections (EMPTY_REPOSITORY and MISSING_WRITE_PERMISSION) show Unavailable, reason, and Initialize
-  const emptyRow = rowFor('empty-repo');
+  const emptyRow = await rowFor('c-empty');
+  expect(page.getByRole('button', { name: 'Initialize artifact branch for empty-repo' }).element().textContent?.trim()).toBe('Initialize');
   expect(emptyRow.textContent).toContain('Unavailable');
   expect(emptyRow.textContent).toMatch(/empty/i);
   expect(buttonLabels(emptyRow)).toContain('Initialize');
   expect(buttonLabels(emptyRow)).not.toContain('Recheck');
   expect(buttonLabels(emptyRow)).not.toContain('Acknowledge drift');
 
-  const permRow = rowFor('perm-repo');
+  const permRow = await rowFor('c-perm');
   expect(permRow.textContent).toContain('Unavailable');
   expect(permRow.textContent).toMatch(/write permission/i);
   expect(buttonLabels(permRow)).toContain('Initialize');
 
-  const extRow = rowFor('ext-drift-repo');
+  const extRow = await rowFor('c-ext');
   expect(extRow.textContent).toContain('Drifted');
   expect(buttonLabels(extRow)).not.toContain('Acknowledge drift');
   await expect.element(page.getByRole('link', { name: 'Review drift for ext-drift-repo in Jobs' })).toHaveAttribute('href', '/jobs');
@@ -1590,7 +1688,7 @@ it('offers initialize and recheck but routes external commits through the Jobs d
   expect(buttonLabels(extRow)).not.toContain('Initialize');
 
   // FOREIGN_BRANCH_CONTENT shows Drifted, guidance about inspecting/renaming/removing on GitHub, and Recheck ONLY (NO Acknowledge drift!)
-  const foreignRow = rowFor('foreign-drift-repo');
+  const foreignRow = await rowFor('c-foreign');
   expect(foreignRow.textContent).toContain('Drifted');
   expect(foreignRow.textContent).toMatch(/inspect|rename|remove/i);
   expect(buttonLabels(foreignRow)).toContain('Recheck');
@@ -1598,14 +1696,14 @@ it('offers initialize and recheck but routes external commits through the Jobs d
   expect(buttonLabels(foreignRow)).not.toContain('Initialize');
 
   // BRANCH_DELETED shows Drifted, Initialize, and Recheck (NO Acknowledge drift!)
-  const deletedRow = rowFor('deleted-drift-repo');
+  const deletedRow = await rowFor('c-deleted');
   expect(deletedRow.textContent).toContain('Drifted');
   expect(buttonLabels(deletedRow)).toContain('Initialize');
   expect(buttonLabels(deletedRow)).toContain('Recheck');
   expect(buttonLabels(deletedRow)).not.toContain('Acknowledge drift');
 
   // OWNER_ALIAS_UNAVAILABLE shows Needs recovery and Recheck only (no branch code element)
-  const aliasRow = rowFor('alias-recovery-repo');
+  const aliasRow = await rowFor('c-alias');
   expect(aliasRow.textContent).toContain('Needs recovery');
   expect(aliasRow.querySelector('code')).toBeNull();
   expect(buttonLabels(aliasRow)).toContain('Recheck');
@@ -1613,42 +1711,39 @@ it('offers initialize and recheck but routes external commits through the Jobs d
   expect(buttonLabels(aliasRow)).not.toContain('Acknowledge drift');
 
   // Null, pending, and provisioning states
-  const nullRow = rowFor('null-repo');
+  const nullRow = await rowFor('c-null');
   expect(buttonLabels(nullRow)).toContain('Initialize');
   expect(buttonLabels(nullRow)).not.toContain('Recheck');
 
-  const pendingRow = rowFor('pending-repo');
+  const pendingRow = await rowFor('c-pending');
   expect(pendingRow.textContent).toContain('Pending');
   expect(buttonLabels(pendingRow)).toContain('Initialize');
 
-  const provRow = rowFor('prov-repo');
+  const provRow = await rowFor('c-prov');
   expect(provRow.textContent).toContain('Provisioning');
   expect(buttonLabels(provRow)).not.toContain('Initialize');
   expect(buttonLabels(provRow)).toContain('Recheck');
   expect(buttonLabels(provRow)).not.toContain('Acknowledge drift');
 
   // Accessible labels identify the target repository while keeping visible button text
-  expect(page.getByRole('button', { name: 'Initialize artifact branch for empty-repo' }).element().textContent?.trim()).toBe('Initialize');
   expect(page.getByRole('button', { name: 'Recheck artifact branch for prov-repo' }).element().textContent?.trim()).toBe('Recheck');
 
-  // Non-GitHub (azure_devops) does not render GitHub artifact branch controls
-  const adoRow = rowFor('ado-repo');
-  expect(adoRow.textContent).not.toContain('Artifact branch');
-  expect(buttonLabels(adoRow)).not.toContain('Initialize');
-
   // Clicking Initialize calls POST .../initialize and refreshes connections
-  await click(emptyRow, 'Initialize');
+  await click(await rowFor('c-empty'), 'Initialize');
   await vi.waitFor(() => {
     expect(actions).toContain('initialize:c-empty');
-    expect(rowFor('empty-repo').textContent).toContain('Ready');
+    expect(page.getByRole('tabpanel').element().textContent).toContain('Ready');
   });
 
   // Clicking Recheck calls POST .../recheck and refreshes connections
-  await click(rowFor('foreign-drift-repo'), 'Recheck');
+  await click(await rowFor('c-foreign'), 'Recheck');
   await vi.waitFor(() => {
     expect(actions).toContain('recheck:c-foreign');
-    expect(rowFor('foreign-drift-repo').textContent).toContain('Ready');
+    expect(page.getByRole('tabpanel').element().textContent).toContain('Ready');
   });
+  await picker.selectOptions('c-ado');
+  await expect.element(page.getByRole('tab', { name: 'Artifact branch' })).not.toBeInTheDocument();
+  expect(buttonLabels(page.getByRole('tabpanel').element())).not.toContain('Initialize');
 });
 
 it('reloads artifact branch state even when an action fails and auto-refreshes transient provisioning rows', async () => {
@@ -1702,23 +1797,43 @@ it('reloads artifact branch state even when an action fails and auto-refreshes t
     return base(url, init);
   });
 
-  const root = mountSetup();
-  const rowFor = (name: string) => [...root.querySelectorAll('li')].find((li) => li.querySelector('strong')?.textContent === name)!;
-  await vi.waitFor(() => expect(rowFor('drift-repo')).toBeDefined());
+  mountSetup('/repositories#artifact-branch');
+  const panel = page.getByRole('tabpanel', { name: 'Artifact branch' });
 
   // A failed recheck refreshes connections and removes the review link for foreign content.
   await page.getByRole('button', { name: 'Recheck artifact branch for drift-repo' }).click();
   await vi.waitFor(() => {
-    expect(rowFor('drift-repo').textContent).toMatch(/inspect|rename|remove/i);
+    expect(panel.element().textContent).toMatch(/inspect|rename|remove/i);
     expect(page.getByRole('link', { name: 'Review drift for drift-repo in Jobs' }).query()).toBeNull();
   });
 
   // Transient provisioning row retries past a failed GET (503) and settles to Ready.
   await vi.advanceTimersByTimeAsync(1_500);
   expect(postActionReads).toBe(2);
-  expect(rowFor('prov-repo').textContent).toContain('Provisioning');
+  await page.getByRole('combobox', { name: 'Repository', exact: true }).selectOptions('c-prov');
+  expect(panel.element().textContent).toContain('Provisioning');
   await vi.advanceTimersByTimeAsync(1_500);
-  await vi.waitFor(() => expect(rowFor('prov-repo').textContent).toContain('Ready'));
+  await vi.waitFor(() => expect(panel.element().textContent).toContain('Ready'));
+});
+
+it('bounds repeated provisioning polls even if every response returns a new connection object', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const wire = signedInOwner();
+  const base = wire.getMockImplementation()!;
+  let reads = 0;
+  wire.mockImplementation(async (url, init) => {
+    if (url !== '/api/connections') return base(url, init);
+    reads++;
+    return json({ items: [{ ...hosted, artifactBranch: { state: 'provisioning', branchName: `branch-${reads}` } }] });
+  });
+  mountConnections(shellContext({}));
+  await openTab('Artifact branch');
+  for (let i = 0; i < 12; i++) {
+    await vi.advanceTimersByTimeAsync(1500);
+    await new Promise(requestAnimationFrame);
+  }
+  expect(reads).toBe(11);
+  await expect.element(page.getByText('branch-11', { exact: true })).toBeVisible();
 });
 
 it('polls post-connect null artifact branch rows until settled and skips polling idle pending rows', async () => {
@@ -1759,32 +1874,33 @@ it('polls post-connect null artifact branch rows until settled and skips polling
       });
     }
     if (path === '/api/authorization/flows' && init?.method === 'POST') {
-      return json({ flowId: 'flow-connect', browserInstructions: { userCode: 'ABCD-1234' } });
+      return json({ flowId: 'flow-connect', target: { purpose: 'repository', repository: 'arolariu/new-repo' }, browserInstructions: { userCode: 'ABCD-1234' } });
     }
     if (path === '/api/authorization/flows/flow-connect') return json({ state: 'ready' });
     if (path === '/api/authorization/flows/flow-connect/complete' && init?.method === 'POST') {
       stage = 1;
-      return noContent();
+      return json({ connectionId: 'c-new' });
     }
     return base(url, init);
   });
 
-  const root = mountSetup();
-  const rowFor = (name: string) => [...root.querySelectorAll('li')].find((li) => li.querySelector('strong')?.textContent === name)!;
-  await vi.waitFor(() => expect(rowFor('idle-pending')).toBeDefined());
+  mountSetup('/repositories');
+  await expect.element(page.getByRole('button', { name: 'Reconnect idle-pending' })).toBeVisible();
   // Idle pending row waits for Initialize without firing background polls.
   const readsAfterInitialLoad = reads;
   await vi.advanceTimersByTimeAsync(1_700);
   expect(reads).toBe(readsAfterInitialLoad);
 
   // Completing device-flow connect triggers bounded polling even when initial artifactBranch is null.
-  await page.getByLabelText('GitHub repository URL').fill('https://github.com/arolariu/new-repo');
   await page.getByRole('button', { name: 'Connect repository' }).click();
+  await page.getByLabelText('GitHub repository URL').fill('https://github.com/arolariu/new-repo');
+  await page.getByRole('button', { name: 'Connect GitHub' }).click();
   await expect.element(page.getByText('ABCD-1234')).toBeVisible();
   await page.getByRole('button', { name: 'Check approval' }).click();
-  await vi.waitFor(() => expect(rowFor('new-repo')).toBeDefined());
+  await expect.element(page.getByRole('button', { name: 'Reconnect new-repo' })).toBeVisible();
+  await openTab('Artifact branch');
   await vi.advanceTimersByTimeAsync(1_500);
-  await vi.waitFor(() => expect(rowFor('new-repo').textContent).toContain('Ready'));
+  await expect.element(page.getByRole('tabpanel')).toMatchTextContent('Ready');
   const settledReads = reads;
   await vi.advanceTimersByTimeAsync(1_500);
   expect(reads).toBe(settledReads);
@@ -1825,8 +1941,9 @@ it('displays and saves the editable Device name and shows pending metadata count
     return base(url, init);
   });
 
-  const root = mountSetup();
+  const root = mountSetup('/repositories#artifact-branch');
   await expect.element(page.getByText('3 metadata updates pending')).toBeVisible();
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Settings' }).click();
   await openTab('Managed Runtimes');
   await openTab('Factory');
   const deviceInput = page.getByLabelText('Device name');
@@ -1982,12 +2099,14 @@ it('mounts SettingsPage directly across unclaimed setup and claimed Connections,
 
 it('updates flowState to ready before complete rejects and preserves repo URL, phase, and phaseWidth across device flows', async () => {
   await page.viewport(1080, 720);
-  const wire = signedInOwner();
+  const wire = signedInOwner(() => json({ workMode: null }));
   const base = wire.getMockImplementation()!;
   wire.mockImplementation(async (url, init) => {
     const path = String(url);
     if (path === '/api/authorization/flows' && init?.method === 'POST') {
-      return json({ flowId: 'flow-conflict', browserInstructions: { userCode: 'WXYZ-9876' } });
+      const target = String(init.body).includes('"intent":"connect"')
+        ? { purpose: 'repository', repository: 'arolariu/preserved-repo' } : { purpose: 'copilot' };
+      return json({ flowId: 'flow-conflict', target, browserInstructions: { userCode: 'WXYZ-9876' } });
     }
     if (path === '/api/authorization/flows/flow-conflict') {
       return json({ state: 'ready' });
@@ -2022,10 +2141,8 @@ it('updates flowState to ready before complete rejects and preserves repo URL, p
   await vi.waitFor(() => expect(Number(divider.element().getAttribute('aria-valuenow'))).toBeGreaterThan(initialWidth));
   const resizedWidth = divider.element().getAttribute('aria-valuenow')!;
 
-  // Type a repository URL in Connections and start a device flow (unmounting tab panels).
   await openTab('Connections');
-  await page.getByLabelText('GitHub repository URL').fill('https://github.com/arolariu/preserved-repo');
-  await page.getByRole('button', { name: 'Connect repository' }).click();
+  await page.getByRole('button', { name: 'Link GitHub Copilot' }).click();
   await expect.element(page.getByText('WXYZ-9876')).toBeVisible();
   await expect.element(page.getByText('Authorization: pending')).toBeVisible();
 
@@ -2034,10 +2151,16 @@ it('updates flowState to ready before complete rejects and preserves repo URL, p
   await expect.element(page.getByRole('alert')).toHaveTextContent('That action could not be completed. Check your session or try again.');
   await expect.element(page.getByText('Authorization: ready')).toBeVisible();
 
-  // Cancel the flow: Connections and Agentic Runs remount with typed repo, selected phase, and phaseWidth intact.
+  // Cancelling the flow preserves the selected phase and phaseWidth.
   await page.getByRole('button', { name: 'Cancel authorization' }).click();
-  await expect.element(page.getByLabelText('GitHub repository URL')).toHaveValue('https://github.com/arolariu/preserved-repo');
   await openTab('Agentic Runs');
   await expect.element(page.getByRole('tab', { name: 'Reviewer' })).toHaveAttribute('aria-selected', 'true');
   await expect.element(page.getByRole('separator', { name: 'Phase index width' })).toHaveAttribute('aria-valuenow', resizedWidth);
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Repositories' }).click();
+  await page.getByLabelText('GitHub repository URL').fill('https://github.com/arolariu/preserved-repo');
+  await page.getByRole('button', { name: 'Connect GitHub' }).click();
+  await page.getByRole('button', { name: 'Check approval' }).click();
+  await expect.element(page.getByText('Authorization: ready')).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel authorization' }).click();
+  await expect.element(page.getByLabelText('GitHub repository URL')).toHaveValue('https://github.com/arolariu/preserved-repo');
 });

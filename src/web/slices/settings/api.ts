@@ -1,28 +1,29 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { AuthorizationIntent, CopilotCatalogDto, CsrfDto } from '../../../shared/slices/identity/schemas.js';
-import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import {
   DEFAULT_FACTORY_MANAGED_CONCURRENT,
   MAX_FACTORY_MANAGED_CONCURRENT,
   MIN_FACTORY_MANAGED_CONCURRENT,
 } from '../../../shared/slices/settings/constants.js';
 import type {
+  ActiveFlow,
+  FlowStart,
   FlowStatus,
   InstanceSettings,
+  RepositoryFlowResult,
   SetupStatus,
   UpdateInstanceSettings,
 } from '../../../shared/slices/settings/schemas.js';
 import type { RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
-import { accessProblem, readOwner, readPortal } from '../../shell/http/client.js';
+import { accessProblem, readPortal } from '../../shell/http/client.js';
 import { resolveRead, type Outcome } from '../../shell/http/pending.js';
-import { supersedeGet } from '../../shell/http/shared-get.js';
 import type { SessionReads } from '../../shell/session.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { MANAGEMENT_TELEMETRY_COMPONENT } from './constants.js';
-import type { ArtifactBranchAction, DeviceApprovalFlow, SettingsSnapshot } from './types.js';
+import type { SettingsSnapshot } from './types.js';
 
-export async function readSettings(session: SessionReads, signal: AbortSignal): Promise<SettingsSnapshot> {
+export async function readSettings(session: SessionReads, signal: AbortSignal, surface: 'settings' | 'repositories' = 'settings'): Promise<SettingsSnapshot> {
   signal.throwIfAborted();
   const initial = session.takeBootstrap();
   const unavailable: string[] = [];
@@ -57,12 +58,14 @@ export async function readSettings(session: SessionReads, signal: AbortSignal): 
   const settings = part('instance settings', instance);
   if (!settings) return { ...base, owner: undefined };
   signal.throwIfAborted();
+  const copilot = surface === 'settings' && settings.copilotEnabled;
   const [connections, accounts, defaults] = await Promise.all([
     initial?.connections ?? resolveRead(session.connections.read, signal),
-    settings.copilotEnabled ? initial?.accounts ?? resolveRead(session.accounts.read, signal) : undefined,
-    settings.copilotEnabled ? resolveRead(fetchRunDefaults, signal) : undefined,
+    copilot ? initial?.accounts ?? resolveRead(session.accounts.read, signal) : undefined,
+    copilot ? resolveRead(fetchRunDefaults, signal) : undefined,
   ]);
-  const snapshot = { ...base, owner, settings, connections: part('repository connections', connections)?.items };
+  const snapshot = { ...base, owner, settings, connections: part('repository connections', connections)?.items,
+    bootstrapConnections: !!initial };
   if (!accounts || !defaults) return snapshot;
   return { ...snapshot, accounts: part('Copilot accounts', accounts), defaults };
 }
@@ -124,7 +127,7 @@ const submitSetupPairCode = (code: string, signal: AbortSignal, traceContext?: C
 
 /** Reads any active GitHub device flow for the current session (`GET /api/authorization/flows`). */
 const fetchActiveDeviceFlow = (signal: AbortSignal, traceContext?: Context) =>
-  readSettingsJson<{ flow: DeviceApprovalFlow | null }>(
+  readSettingsJson<ActiveFlow>(
     '/api/authorization/flows',
     signal,
     undefined,
@@ -137,7 +140,7 @@ const startDeviceAuthorizationFlow = (
   signal: AbortSignal,
   traceContext?: Context,
 ) =>
-  mutateSettingsJson<DeviceApprovalFlow>(
+  mutateSettingsJson<FlowStart>(
     '/api/authorization/flows',
     'POST',
     signal,
@@ -153,20 +156,6 @@ const fetchDeviceFlowStatus = (
 ) =>
   readSettingsJson<FlowStatus>(
     `/api/authorization/flows/${flowId}`,
-    signal,
-    undefined,
-    traceContext,
-  );
-
-/** Completes a `ready` GitHub device authorization flow (`POST /api/authorization/flows/:id/complete`). */
-const completeDeviceAuthorizationFlow = (
-  flowId: string,
-  signal: AbortSignal,
-  traceContext?: Context,
-) =>
-  mutateSettingsJson<void>(
-    `/api/authorization/flows/${flowId}/complete`,
-    'POST',
     signal,
     undefined,
     traceContext,
@@ -201,43 +190,6 @@ const saveInstanceSettings = (
     'PUT',
     signal,
     payload,
-    traceContext,
-  );
-
-/** Reads connected repositories (`GET /api/connections`). */
-export const fetchConnections = (signal: AbortSignal, traceContext?: Context) =>
-  readSettingsJson<ConnectionsDto>('/api/connections', signal, undefined, traceContext);
-
-/** Revokes authorization only if the review still holds after obtaining CSRF. */
-async function revokeConnectionAuthorization(
-  connectionId: string,
-  signal: AbortSignal,
-  isCurrent: () => boolean,
-  traceContext: Context = context.active(),
-): Promise<boolean> {
-  const headers = await csrfHeaders(signal, traceContext);
-  if (signal.aborted || !isCurrent()) return false;
-  await readSettingsJson<void>(
-    `/api/connections/${encodeURIComponent(connectionId)}/authorization`,
-    signal,
-    { method: 'DELETE', headers },
-    traceContext,
-  );
-  return true;
-}
-
-/** Triggers an artifact-branch lifecycle action (`POST /api/connections/:id/artifacts/branch/:action`). */
-const triggerArtifactBranchAction = (
-  connectionId: string,
-  action: ArtifactBranchAction,
-  signal: AbortSignal,
-  traceContext?: Context,
-) =>
-  mutateSettingsJson<void>(
-    `/api/connections/${encodeURIComponent(connectionId)}/artifacts/branch/${action}`,
-    'POST',
-    signal,
-    undefined,
     traceContext,
   );
 
@@ -332,18 +284,24 @@ export function startDeviceFlowAction(intent: AuthorizationIntent, signal: Abort
 export const checkDeviceFlowAction = (
   flowId: string,
   signal: AbortSignal,
-  onReady: (ctx: Context) => Promise<void>,
+  onReady: (connectionId?: string) => Promise<void>,
   onState?: (state: FlowStatus['state']) => void,
+  isCurrent: () => boolean = () => !signal.aborted,
 ) =>
   trackAction(
     'ui.action.auth.device_flow_complete',
     { 'ui.component': MANAGEMENT_TELEMETRY_COMPONENT, 'flow.id': flowId },
     async (ctx) => {
       const { state } = await fetchDeviceFlowStatus(flowId, signal, ctx);
+      if (!isCurrent()) return state;
       onState?.(state);
       if (state === 'ready') {
-        await completeDeviceAuthorizationFlow(flowId, signal, ctx);
-        await onReady(ctx);
+        const headers = await csrfHeaders(signal, ctx);
+        if (!isCurrent()) return state;
+        const completed = await readSettingsJson<RepositoryFlowResult | undefined>(
+          `/api/authorization/flows/${flowId}/complete`, signal, { method: 'POST', headers }, ctx,
+        );
+        await onReady(completed?.connectionId);
       }
       return state;
     },
@@ -467,58 +425,3 @@ export const saveRunDefaultsAction = (
         ctx,
       ),
   );
-
-/** Disconnects a repository connection inside `ui.action.settings.disconnect_repo`. */
-export const disconnectRepositoryAction = (
-  connectionId: string,
-  signal: AbortSignal,
-  review: {
-    ownerId: string;
-    isCurrent(): boolean;
-    onConnections(items: ConnectionsDto['items']): void;
-    afterDisconnect(): Promise<void>;
-  },
-) =>
-  trackAction(
-    'ui.action.settings.disconnect_repo',
-    { 'ui.component': MANAGEMENT_TELEMETRY_COMPONENT, 'connection.id': connectionId },
-    async (ctx) => {
-      // Revalidation must not join layout or provisioning reads started before consent.
-      supersedeGet('/api/me');
-      const owner = await readOwner(signal, ctx);
-      if (signal.aborted || owner?.user.id !== review.ownerId || !review.isCurrent()) return false;
-      supersedeGet('/api/connections');
-      const { items } = await fetchConnections(signal, ctx);
-      if (signal.aborted || !review.isCurrent()) return false;
-      if (!Array.isArray(items)) throw new Error('Invalid repository list');
-      review.onConnections(items);
-      if (!review.isCurrent()) return false;
-      const revoked = await revokeConnectionAuthorization(connectionId, signal, review.isCurrent, ctx);
-      if (revoked) await review.afterDisconnect();
-      return revoked;
-    },
-  );
-
-/** Runs an artifact-branch lifecycle action and refreshes `/api/connections` in `finally`. */
-export function runArtifactBranchLifecycleAction(
-  connectionId: string,
-  action: ArtifactBranchAction,
-  signal: AbortSignal,
-  onConnections: (items: ConnectionsDto['items']) => void,
-) {
-  return trackAction(
-    `ui.action.artifact_branch.${action}`,
-    { 'ui.component': MANAGEMENT_TELEMETRY_COMPONENT, 'connection.id': connectionId },
-    async (ctx) => {
-      try {
-        await triggerArtifactBranchAction(connectionId, action, signal, ctx);
-      } finally {
-        try {
-          onConnections((await fetchConnections(signal, ctx)).items);
-        } catch {
-          // Keep original action error surfaced by caller.
-        }
-      }
-    },
-  );
-}

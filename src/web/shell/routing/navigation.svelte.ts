@@ -35,7 +35,7 @@ type GoOptions = { replace?: boolean; remount?: boolean; shallow?: boolean; stat
 /** Kit owns history; the portal decides when it is safe to leave and retire an editor. */
 export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons: readonly string[]) => Promise<boolean>,
   queues?: () => ReturnType<typeof createDrafts>['queues'], hasDrafts?: () => boolean) {
-  const guards = new SvelteMap<Guard, (() => void) | undefined>();
+  const guards = new SvelteMap<Guard, { discard: (() => void) | undefined; confirm: (() => Promise<boolean>) | undefined }>();
   let version = 0;
   let disposed = false;
   // Set while an accepted reload may still ask whether it can leave.
@@ -50,16 +50,19 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
   let replay: { href: string; delta: number } | null = null;
   let intent: { href: string; replace: boolean; remount: boolean; discard: (() => void)[] } | null = null;
   let opening = $state.raw<URL | null>(null);
-  const reasons = () => [...guards.keys()].flatMap((guard) => {
+  const pending = () => [...guards].flatMap(([guard, options]) => {
     const reason = guard();
-    return reason ? [reason === true ? 'Unsaved changes on this page' : reason] : [];
+    return reason ? [{ ...options, message: reason === true ? 'Unsaved changes on this page' : reason }] : [];
   });
-  const discards = () => [...guards].flatMap(([guard, discard]) => guard() && discard ? [discard] : []);
+  const reasons = () => pending().map(item => item.message);
+  const discards = () => pending().flatMap(item => item.discard ? [item.discard] : []);
   function confirmLeave() {
-    const messages = reasons();
-    if (!messages.length) return true;
+    const work = pending();
+    if (!work.length) return true;
     const ticket = ++version;
-    return confirmDiscard?.(messages).then((accepted) => accepted && ticket === version) ?? false;
+    const confirm = work.length === 1 && work[0]?.confirm;
+    const answer = confirm ? confirm() : confirmDiscard?.(work.map(item => item.message));
+    return answer?.then((accepted) => accepted && ticket === version) ?? false;
   }
 
   async function go(href: string, { replace = false, remount = true, shallow = false, state = null }: GoOptions = {}) {
@@ -88,7 +91,8 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
     replay = null;
     // A link back to the base page re-enters it, even from a shallow tab.
     // A scoped history traversal can restore a different queue at the same URL.
-    const fragment = next.pathname === original.pathname && next.search === original.search &&
+    // Repository fragments select distinct editors, even at an identical path and query.
+    const fragment = router.route.page !== 'repositories' && next.pathname === original.pathname && next.search === original.search &&
       next.hash !== original.hash && (delta ? !router.route.scoped : !!next.hash);
     const allowed = approved || fragment || confirmLeave();
     if (allowed !== true) {
@@ -139,9 +143,9 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
       reloading = setTimeout(endReload, 1_000);
       router.reload();
     },
-    guardLeave(guard: Guard, onDiscard?: () => void) {
+    guardLeave(guard: Guard, discard?: () => void, confirm?: () => Promise<boolean>) {
       version++;
-      guards.set(guard, onDiscard);
+      guards.set(guard, { discard, confirm });
       return () => { guards.delete(guard); version++; };
     },
     get url() { return router.url; },

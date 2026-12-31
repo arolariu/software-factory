@@ -126,7 +126,7 @@ it('changes shortcut mode without leaving the reference dialog', async () => {
   const destinations = () => bindings(pages.element().closest('section')!);
   expect(destinations()).toEqual({
     Overview: 'G then O', Runs: 'G then R', Issues: 'G then I', 'Pull requests': 'G then P', Insights: 'G then N',
-    Information: 'G then F', Jobs: 'G then J', Agents: 'G then A', Plugins: 'G then L', Skills: 'G then K',
+    Information: 'G then F', Repositories: 'G then E', Jobs: 'G then J', Agents: 'G then A', Plugins: 'G then L', Skills: 'G then K',
     'MCP servers': 'G then M', Settings: 'G then S',
   });
   expect(dialog.element().textContent).not.toContain('G then O,');

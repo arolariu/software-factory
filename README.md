@@ -60,6 +60,13 @@ the [Linux container](docs/operations.md#linux-container). To run it in its own 
 You need Bash (Git Bash on Windows) and the exact Node.js and npm versions in
 [package.json](package.json). Node.js comes with a different npm, so install the right one with
 `npm install --global npm@<version>`. Factory-managed runs also need Git 2.38 or later.
+On Windows x64, builds and repository indexing also need the
+[Microsoft Visual C++ v14 Redistributable (x64)](docs/operations.md#index-a-repository)
+on the factory host. The factory does not install it.
+Builds and ordinary issue drafting need no model weights.
+[Manual repository indexing](docs/operations.md#index-a-repository) asks
+before downloading missing files (about 124 MB for the default IBM Granite
+model). You can also [provision them offline](docs/operations.md#provision-language-packs-offline).
 
 ```bash
 git clone https://github.com/arolariu/software-factory.git
@@ -89,10 +96,10 @@ node dist/server/main.js setup-code
 > [what it holds](docs/architecture/data-model.md#artifact-branch), such as run instructions, feedback,
 > job output and screenshots you upload **before** you publish an issue.
 
-Go to **Settings → Connections**:
+Go to **Factory → Repositories**. If you already have a connection, choose **Connect repository**:
 
 - **GitHub.com:** install the [GitHub App](https://github.com/apps/arolariu-software-factory) on the
-  repository. Enter its URL and choose **Connect repository**. Then approve the new code on GitHub and
+  repository. Enter its URL and choose **Connect GitHub**. Then approve the new code on GitHub and
   choose **Check approval**.
 - **Classic Git:** choose a folder in the desktop app, or
   [register the repository on the server](docs/operations.md#classic-git).

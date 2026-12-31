@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "declarations": [
+    { "node": "type_spec", "field": "name" },
+    { "node": "function_declaration", "field": "name" },
+    { "node": "method_declaration", "field": "name" }
+  ],
+  "containers": ["source_file", "type_declaration", "block"],
+  "scopes": [],
+  "namespace": null,
+  "receiver": { "field": "receiver", "type": "type", "unwrap": "pointer_type" },
+  "parameters": {
+    "field": "parameters", "skip": ["comment"], "direct": [], "first": [],
+    "names": ["name"], "identifiers": ["identifier"], "type": "type"
+  },
+  "types": [
+    "type_identifier", "slice_type", "qualified_type", "package_identifier",
+    "generic_type", "type_arguments", "type_elem"
+  ],
+  "imports": null
+}

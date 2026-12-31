@@ -228,7 +228,8 @@ it('claims only via the initiating browser and authorizes repositories explicitl
     const repo = await start(signed, { intent: 'connect', repositoryUrl: 'https://github.com/org/repo' });
     const repoId = repo.json().flowId as string;
     await due(repoId);
-    expect((await app.inject({ method: 'POST', url: `/api/authorization/flows/${repoId}/complete`, headers: signed })).statusCode).toBe(204);
+    const completed = await app.inject({ method: 'POST', url: `/api/authorization/flows/${repoId}/complete`, headers: signed });
+    expect(completed.statusCode).toBe(200);
     const deviceStarts = wire.mock.calls.filter(([url]) => url === 'https://github.com/login/device/code');
     expect(deviceStarts.map(([, request]) => String(request?.body))).toEqual([
       'client_id=factory-client&scope=offline_access',
@@ -238,12 +239,14 @@ it('claims only via the initiating browser and authorizes repositories explicitl
       { purpose: 'portal' }, { purpose: 'repository' },
     ]);
     const connection = (await app.inject({ url: '/api/connections', headers: signed })).json().items[0];
+    expect(completed.json()).toEqual({ connectionId: connection.id });
     expect(connection.repositoryUrl).toBe('https://github.com/org/repo');
     expect((await app.inject({ url: `/api/connections/${connection.id}/issues?state=open`, headers: signed })).statusCode).toBe(200);
     wire.mockResolvedValueOnce(device()).mockResolvedValueOnce(token()).mockResolvedValueOnce(profile());
     const linked = await start(signed, { intent: 'link_copilot', hostId: 'github.com' });
     expect(linked.statusCode).toBe(200);
     const linkedId = linked.json().flowId as string;
+    expect((await app.inject({ url: '/api/authorization/flows', headers: signed })).json().flow.target).toEqual({ purpose: 'copilot' });
     await due(linkedId);
     expect((await app.inject({ method: 'POST', url: `/api/authorization/flows/${linkedId}/complete`, headers: signed })).statusCode).toBe(204);
     const account = (await app.inject({ url: '/api/copilot/accounts', headers: signed })).json().items[0];
@@ -314,10 +317,16 @@ it('claims only via the initiating browser and authorizes repositories explicitl
       .mockResolvedValueOnce(new Response(null, { status: 404 }));
     const revoke = await start(signed, { intent: 'reconnect', connectionId: connection.id });
     await due(revoke.json().flowId);
+    const deniedConnection = (await app.inject({ url: '/api/connections', headers: signed })).json().items[0];
+    expect(deniedConnection).toMatchObject({ state: 'needs_auth', access: 'denied' });
+    expect(deniedConnection.disconnected).toBeUndefined();
     expect((await app.inject({ url: `/api/connections/${connection.id}/issues?state=open`, headers: signed })).statusCode).toBe(403);
     expect((await app.inject({
       method: 'DELETE', url: `/api/connections/${connection.id}/authorization`, headers: signed,
     })).statusCode).toBe(204);
+    expect((await app.inject({ url: '/api/connections', headers: signed })).json().items[0]).toMatchObject({
+      state: 'needs_auth', access: 'denied', disconnected: true,
+    });
     expect((await app.inject({ url: `/api/connections/${connection.id}/issues?state=open`, headers: signed })).statusCode).toBe(403);
     wire.mockResolvedValueOnce(device()).mockResolvedValueOnce(Response.json({ error: 'authorization_pending' }));
     const reconnect = await start(signed, { intent: 'reconnect', connectionId: connection.id });
@@ -594,7 +603,8 @@ it('handles anonymous flow queries, missing capability stores, and unresolved re
       method: 'POST', url: '/api/authorization/flows/00000000-0000-4000-8000-000000000002/complete',
       headers: { cookie, origin, 'x-csrf-token': csrf },
     });
-    expect(completed2.statusCode).toBe(204);
+    expect(completed2.statusCode).toBe(200);
+    expect(completed2.json()).toEqual({ connectionId: 'conn-2' });
     expect(syncConnection).toHaveBeenCalledExactlyOnceWith({ id: 'owner-1' }, 'conn-2');
     expect(initializeArtifactBranch).toHaveBeenCalledExactlyOnceWith({ id: 'owner-1' }, 'conn-2');
   } finally {

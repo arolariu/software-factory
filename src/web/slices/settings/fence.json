@@ -1,5 +1,8 @@
 {
   "tags": ["web/settings"],
-  "exports": [{ "modules": ["SettingsPage.svelte", "api"], "accessibleTo": "web/composition" }],
-  "imports": ["web/repo-connectors", "web/runs"]
+  "exports": [
+    { "modules": ["SettingsPage.svelte", "api"], "accessibleTo": "web/composition" },
+    { "modules": ["api", "types", "constants", "device-flow.svelte", "components/SetupClaimPanel.svelte"], "accessibleTo": "web/repositories" }
+  ],
+  "imports": ["web/runs"]
 }
