@@ -518,6 +518,20 @@ it('does not submit an index command after losing access during final verificati
   expect(writes).toHaveLength(2);
 });
 
+it('dismisses the index confirmation when its connection is replaced', async () => {
+  const access = Promise.withResolvers<Response>();
+  const writes = show(url => url === '/api/access-checks' ? access.promise : undefined, '/repositories?connection=two#information');
+  await review.click();
+  await button('Select this page').click();
+  await button('Download and index').click();
+  const dialog = page.getByRole('dialog');
+  await expect.element(dialog).toMatchTextContent(/Maps:/);
+  access.resolve(Response.json({ items: [repositories[0], rebound] }));
+  await expect.element(page.getByRole('group', { name: 'Repository index for Replacement' })).toBeVisible();
+  expect(dialog.query()).toBeNull();
+  expect(writes.map(item => item.url.split('/').at(-1))).toEqual(['discover', 'plan']);
+});
+
 it('keeps a newer folder review when a cancelled final verification arrives late', async () => {
   const waiting = Promise.withResolvers<Response>();
   let reads = 0;

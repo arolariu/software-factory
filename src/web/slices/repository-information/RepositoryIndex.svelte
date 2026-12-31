@@ -236,7 +236,7 @@
     const { source, head, audit } = current;
     const adopting = intent === 'adopt';
     return {
-      title: `${submitLabel}?`, confirmLabel: submitLabel, cancelLabel: 'Cancel',
+      title: `${submitLabel}?`, confirmLabel: submitLabel, cancelLabel: 'Cancel', signal,
       message: (plan?.missingBytes ? `Download ${count(plan.missingBytes, 'byte')} to this factory first. Verified files will be kept. ` : '') +
         'Only the selected groups will be saved locally, even if this operation fails or is cancelled. ' +
         (adopting ? 'Verification requires the exact original groups, including groups with only skipped files. This does not change Git history.' :

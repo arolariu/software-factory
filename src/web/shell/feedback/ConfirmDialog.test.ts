@@ -59,6 +59,31 @@ it('rejects a second request rather than applying one owner confirmation to two 
   expect(await first).toBe(true);
 });
 
+it('dismisses only the confirmation whose owner was retired', async () => {
+  document.body.append(target);
+  const controller = createConfirmController();
+  app = mount(ConfirmDialog, { target, props: { controller } });
+  const first = new AbortController();
+  const request = { title: 'Publish?', message: 'Publish to the repository.', signal: first.signal };
+  const outstanding = controller.ask(request);
+  await expect.element(page.getByRole('dialog')).toBeVisible();
+  first.abort();
+  await tick();
+  expect(page.getByRole('dialog').query()).toBeNull();
+  expect(await outstanding).toBe(false);
+  expect(await controller.ask(request)).toBe(false);
+
+  const retired = new AbortController();
+  const answered = controller.ask({ ...request, signal: retired.signal });
+  controller.resolve(true);
+  expect(await answered).toBe(true);
+  const next = controller.ask({ title: 'Leave?', message: 'Discard the edit.' });
+  retired.abort();
+  await expect.element(page.getByRole('dialog', { name: 'Leave?' })).toBeVisible();
+  controller.resolve(true);
+  expect(await next).toBe(true);
+});
+
 it('locks Escape and backdrop while a dialog is busy', async () => {
   document.body.append(target);
   app = mount(DialogShell, { target, props: {
