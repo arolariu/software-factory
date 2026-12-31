@@ -72,7 +72,7 @@ function createObserver(deps: InformationDeps, retry: { clear(id: string): void 
       reviews.retire(owner, id, { fresh: ctx });
       return ctx;
     } catch (error) {
-      if (failure(error) === 'ACCESS_DENIED') reviews.retire(owner, id);
+      if (failure(error) === 'ACCESS_DENIED' || invalidClassicBinding(error)) reviews.retire(owner, id);
       throw error;
     }
   };
@@ -85,6 +85,10 @@ function packFailure(error: unknown) {
   if (error instanceof Error && error.name === 'TimeoutError') return 'PACK_TIMEOUT';
   if (error instanceof Error && 'code' in error && error.code === 'ENOSPC') return 'PACK_FULL';
   return packReasons.find(reason => error instanceof Error && reason === error.message) ?? 'PACK_STORAGE_FAILED';
+}
+
+function invalidClassicBinding(error: unknown) {
+  return error instanceof ApiFailure && ['LOCAL_GIT_CHANGED', 'LOCAL_GIT_DRIFT', 'LOCAL_GIT_UNSAFE'].includes(error.code);
 }
 
 function failure(error: unknown): InformationStatusDto['reason'] {
@@ -286,9 +290,9 @@ function retryBuffer(reviews: ReturnType<typeof discoveryCache>) {
       return notice.failure;
     },
     rejected(owner: Requester, id: string, error: unknown) {
-      if (failure(error) !== 'ACCESS_DENIED') return;
+      if (failure(error) !== 'ACCESS_DENIED' && !invalidClassicBinding(error)) return;
       this.clear(id);
-      if (error instanceof ProviderFailure || error instanceof BeforeDispatchFailure) reviews.retire(owner, id);
+      if (invalidClassicBinding(error) || error instanceof ProviderFailure || error instanceof BeforeDispatchFailure) reviews.retire(owner, id);
     },
     save(id: string, key: string, value: Staged) {
       clearStage();
@@ -669,6 +673,7 @@ export function operations(deps: InformationDeps, store: Store) {
   }
   function clearRetry(id?: string) {
     retry.clear(id);
+    for (const job of active.values()) if ((!id || job.context.id === id) && !job.sent) job.controller.abort();
     for (const [controller, connection] of reviewing) if (!id || id === connection) controller.abort();
     if (id) reviews.invalidate(id);
     else reviews.clear();
@@ -676,7 +681,6 @@ export function operations(deps: InformationDeps, store: Store) {
   function stop() {
     epoch++;
     clearRetry();
-    for (const job of active.values()) if (!job.sent) job.controller.abort();
   }
   return { status: guarded(status), discover: guarded(discover), plan: guarded(plan), start: guarded(start),
     cancel: guarded(cancel), recheck: guarded(recheck), stop, clearRetry };

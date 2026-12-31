@@ -1251,13 +1251,14 @@ it('does not cancel a dispatched write or reuse it after an unconfirmed reply', 
   await expect(service.start(owner, id, { ...command, requestId: 'second' })).rejects.toThrow();
 });
 
-it.each(['read-only', 'denied', 'forbidden', 'revoked'])('drops a refused stage on %s access even after restoration', async reason => {
+it.each(['read-only', 'denied', 'forbidden', 'revoked', 'changed'])('drops a refused stage on %s access even after restoration', async reason => {
   const { deps, owner, connectionId: id, state } = await evaluationFixture();
   const access = await deps.access(owner, id);
   const read = vi.spyOn(access.reader, 'read');
   let writable = true;
   const service = createRepositoryInformationModule({ ...deps, access: async () => {
     if (!writable && reason === 'denied') throw new ApiFailure('ACCESS_DENIED');
+    if (!writable && reason === 'changed') throw new ApiFailure('LOCAL_GIT_CHANGED');
     return { ...access, writable, git: {
       ...access.git, async write(...args) {
         if (reason === 'forbidden' || reason === 'revoked') {
@@ -1272,6 +1273,13 @@ it.each(['read-only', 'denied', 'forbidden', 'revoked'])('drops a refused stage 
   const command = { action: 'index' as const, generation: state.generation, expectedHead: null,
     ...await reviewAll(service, owner, id), expectedSource: (await service.status(owner, id)).source! };
   const result = await service.start(owner, id, { ...command, requestId: 'first' });
+  if (reason === 'changed') {
+    const pending = await reviewAll(service, owner, id);
+    writable = false;
+    await expect(service.status(owner, id)).rejects.toThrow('LOCAL_GIT_CHANGED');
+    writable = true;
+    await expect(service.plan(owner, id, { ...pending, action: 'index' })).rejects.toThrow('ACTION_UNAVAILABLE');
+  }
   writable = reason === 'forbidden' || reason === 'revoked';
   expect(result.reason).toBe(writable ? 'ACCESS_DENIED' : 'PUSH_REFUSED');
   if (reason === 'denied') await expect(service.status(owner, id)).rejects.toThrow('ACCESS_DENIED');
