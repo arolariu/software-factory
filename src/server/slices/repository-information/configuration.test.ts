@@ -200,7 +200,7 @@ it('keeps reconfirmed legacy approvals but drops unclassified ones on narrowing'
   expect((await discover()).groups.map(group => group.approved)).toEqual([false, false]);
 });
 
-it('rejects dispatch if effective defaults change and are restored while publishing', async () => {
+it.each(['formats', 'query'])('rejects dispatch if %s defaults change and are restored while publishing', async edit => {
   const { a, deps, owner, state, read, propose } = await fixture();
   const indexing = createRepositoryInformationModule(deps);
   onTestFinished(indexing.stop);
@@ -209,7 +209,8 @@ it('rejects dispatch if effective defaults change and are restored while publish
   const write = git.write.bind(git);
   vi.spyOn(git, 'write').mockImplementationOnce((...args) => {
     const original = read().effective;
-    propose({ ...original, formats: ['markdown'] }).save();
+    propose(edit === 'formats' ? { ...original, formats: ['markdown'] } :
+      { ...original, ranking: { ...original.ranking, limit: 1 } }).save();
     propose(original).save();
     return write(...args);
   });
@@ -217,4 +218,23 @@ it('rejects dispatch if effective defaults change and are restored while publish
     generation: state.generation, expectedHead: null, expectedSource: page.source, selected: [0], requestId: 'dispatch' });
   expect(result.reason).toBe('PACK_REVIEW_CHANGED');
   expect(state.writes).toBe(0);
+});
+
+it('confirms a dispatched write after a query-only save without requiring reconciliation', async () => {
+  const { a, deps, owner, state, service, save, index } = await fixture();
+  save({ formats: ['markdown'] });
+  const { git } = await deps.access(owner, a);
+  const write = git.write.bind(git);
+  vi.spyOn(git, 'write').mockImplementationOnce(async (...args) => {
+    const head = await write(...args);
+    save({ formats: ['markdown'], ranking: { limit: 1 } });
+    return head;
+  });
+  expect(await index()).toMatchObject({ state: 'current', reason: null });
+  service.stop();
+  const restarted = createRepositoryInformationModule(deps);
+  onTestFinished(restarted.stop);
+  expect(await restarted.status(owner, a)).toMatchObject({ state: 'current', head: state.head });
+  expect((await restarted.candidates(owner, a, { text: 'cancel' }, signal)).snapshot).toBeTruthy();
+  expect(state.writes).toBe(1);
 });

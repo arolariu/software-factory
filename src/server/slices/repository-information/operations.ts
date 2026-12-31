@@ -63,9 +63,11 @@ export function selectionFor(deps: InformationDeps, store: Store, { id, generati
     settings, formats: settings.formats, processingRevision, queryRevision, settingsDigest };
 }
 
-function currentSettings(deps: InformationDeps, store: Store, ctx: Context) {
+function currentSettings(deps: InformationDeps, store: Store, ctx: Context, sent = false) {
   const current = selectionFor(deps, store, ctx);
-  return current.recipe === ctx.recipe && current.settingsDigest === ctx.settingsDigest;
+  // Once dispatched, the receipt pins processing, not the policy used by future searches.
+  return current.recipe === ctx.recipe && (sent ? current.processingRevision === ctx.processingRevision :
+    current.settingsDigest === ctx.settingsDigest);
 }
 
 function requireSettings(deps: InformationDeps, store: Store, ctx: Context) {
@@ -444,7 +446,7 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
     job.controller.signal.throwIfAborted();
     requireBinding(deps, ctx);
     if (store.pending(ctx.key)?.sequence !== row.sequence || scopeOf(store, ctx).digest !== row.scopeDigest ||
-      !currentSettings(deps, store, ctx)) {
+      !currentSettings(deps, store, ctx, job.sent)) {
       throw new Error('PACK_REVIEW_CHANGED');
     }
   }

@@ -321,7 +321,9 @@ transaction before staging. Failure or cancellation does not undo that choice.
 A receipt deduplicates a request; a staging or sent receipt excludes another
 writer but does not verify a head. Only the latest confirmed head on this binding
 can be a known parent. Reusing its records also requires a matching scope digest,
-the verified tree digest and a compatible snapshot. After failed narrowing, the previous head remains known
+the verified tree digest and a compatible snapshot. A query-only edit still invalidates
+an undispatched review, but does not prevent confirmation of an already dispatched
+write against its pinned processing revision. After failed narrowing, the previous head remains known
 for an explicit clean rebuild but is out of date even if the source did not move.
 A compatible version 4 or 5 head without current consent can be verified again
 on a read-only connection. Locally verified version 1–3 heads allow only
