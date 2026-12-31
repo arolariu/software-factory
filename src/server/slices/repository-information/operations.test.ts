@@ -68,6 +68,20 @@ it('requires reviewed model bytes even for Markdown and releases the lease on a 
     expect(state.writes).toBe(1);
     expect(request).toHaveBeenCalledTimes(3);
     expect(release).toHaveBeenCalledTimes(3);
+    for (const file of recipe.files) await deps.packs.remove(file);
+    const refresh = { ...await reviewAll(service, owner, id), action: 'reindex' as const };
+    const unchanged = await service.plan(owner, id, refresh);
+    if ('reason' in unchanged) throw new Error(unchanged.reason);
+    expect(unchanged).toMatchObject({ files: [], missingBytes: 0 });
+    const read = vi.spyOn((await deps.access(owner, id)).reader, 'read');
+    expect(await service.start(owner, id, { ...refresh, requestId: 'offline', expectedHead: state.head,
+      expectedSource: page.source, generation: page.generation, planDigest: unchanged.digest })).toMatchObject({ state: 'current' });
+    expect(read).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(state.writes).toBe(1);
+    state.source = 'd'.repeat(40);
+    expect((await index()).reason).toBe('PACK_MISSING');
+    expect(request).toHaveBeenCalledTimes(3);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

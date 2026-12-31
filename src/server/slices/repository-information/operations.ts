@@ -204,14 +204,19 @@ async function previousSnapshot(store: Store, ctx: Context, action: InformationC
   return { previous, prior: rebuild ? null : prior, structure };
 }
 
+function unchanged(ctx: Context, action: InformationSelectionDto['action'],
+  prior: Awaited<ReturnType<typeof previousSnapshot>>['prior'], groups: readonly string[]) {
+  return action === 'reindex' && prior?.manifest.source.commit === ctx.pin.commit &&
+    prior.manifest.selectionDigest === selectionDigest(groups);
+}
+
 async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, action: InformationCommandDto['action'],
   inventory: ReturnType<typeof selectInventory>, check: () => void) {
   const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(15 * 60_000)]);
   const { previous, prior, structure } = await previousSnapshot(store, ctx, action);
   check();
   // An admitted head already binds this exact selection and recipe. execute still rechecks access and both refs.
-  if (action === 'reindex' && prior?.manifest.source.commit === ctx.pin.commit &&
-    prior.manifest.selectionDigest === selectionDigest(inventory.groups)) return { verifiedDigest: treeDigest(previous) };
+  if (unchanged(ctx, action, prior, inventory.groups)) return { verifiedDigest: treeDigest(previous) };
   signal.throwIfAborted();
   const input: Omit<Parameters<typeof buildSnapshot>[0], 'encoder'> = {
     checkReview: check,
@@ -302,10 +307,11 @@ function retryBuffer(reviews: ReturnType<typeof discoveryCache>) {
 }
 
 async function localPlan(ctx: { packs?: InformationDeps['packs'] }, reviewed: Pick<Reviewed, 'inventory'>,
-  selection: InformationSelectionDto, model?: InformationDeps['embedding']['pack']) {
+  selection: InformationSelectionDto, model?: InformationDeps['embedding']['pack'] | 'unchanged') {
   if (!ctx.packs) return { reason: 'PACK_MISSING' } as const;
   try {
     const inventory = selectInventory(reviewed.inventory, selection.selected);
+    if (model === 'unchanged') return await ctx.packs.plan([]);
     return await ctx.packs.plan(model ? [...inventory.packs, model] : inventory.packs);
   } catch (error) {
     if (error instanceof IndexLimit) return { reason: 'LIMIT_EXCEEDED', limit: error.limit } as const;
@@ -313,11 +319,12 @@ async function localPlan(ctx: { packs?: InformationDeps['packs'] }, reviewed: Pi
   }
 }
 
-async function planModel(store: Store, ctx: Context, action: InformationSelectionDto['action']) {
+async function planModel(store: Store, ctx: Context, action: InformationSelectionDto['action'], reviewed: Reviewed) {
   if (!ctx.embedding.pack || !ctx.head) return ctx.embedding.pack;
   // Inspect the pinned head before authorizing any transfer, never select a model from it.
   try {
-    const { structure } = await previousSnapshot(store, ctx, action);
+    const { structure, prior } = await previousSnapshot(store, ctx, action);
+    if (unchanged(ctx, action, prior, reviewed.groups)) return 'unchanged' as const;
     return action === 'adopt' && structure ? undefined : ctx.embedding.pack;
   } catch {
     throw new ApiFailure('ACTION_UNAVAILABLE');
@@ -346,7 +353,7 @@ async function checkPacks(job: Job, command: InformationCommandDto, reviewed: Re
   if (approved.missingBytes) await install(job, approved, revalidate, checkReview);
   const model = job.context.embedding.pack;
   const live = await localPlan(job.context, reviewed, command,
-    model && approved.packs.some(pack => pack.id === model.id) ? model : undefined);
+    !approved.packs.length ? 'unchanged' : model && approved.packs.some(pack => pack.id === model.id) ? model : undefined);
   if ('reason' in live) throw new Error(live.reason);
   const expected = { ...approved, digest: live.digest, files: approved.files.map(file => ({ ...file, installed: true })),
     missingBytes: 0, storageBytes: 0 };
@@ -500,7 +507,7 @@ export function operations(deps: InformationDeps, store: Store) {
     const reviewed = reviews.reviewed(ctx, selection);
     requireAction(store, ctx, selection.action, reviewed);
     const issue = reviewed.inspect(ticket);
-    const view = await localPlan(ctx, reviewed, selection, await planModel(store, ctx, selection.action));
+    const view = await localPlan(ctx, reviewed, selection, await planModel(store, ctx, selection.action, reviewed));
     const fresh = await observe(owner, id, undefined, session);
     requireBinding(deps, fresh);
     requireAction(store, fresh, selection.action, reviewed);
@@ -573,7 +580,7 @@ export function operations(deps: InformationDeps, store: Store) {
   }
   async function preflight(ctx: Context, reviewed: Reviewed, command: InformationCommandDto) {
     const approved = command.planDigest && reviewed.consume(command.planDigest);
-    const view = await localPlan(ctx, reviewed, command, await planModel(store, ctx, command.action));
+    const view = await localPlan(ctx, reviewed, command, await planModel(store, ctx, command.action, reviewed));
     if ('reason' in view) return view;
     if (!approved) return view.missingBytes ? { reason: 'PACK_MISSING' as const } : view;
     if (approved.digest !== view.digest) throw new ApiFailure('ACTION_UNAVAILABLE');
