@@ -21,8 +21,9 @@ export function disconnectRequest(connection: ConnectionItemDto): ConfirmRequest
 }
 
 export function connectionStatus(connection: ConnectionItemDto) {
-  if (connection.state !== 'connected') return 'Disconnected';
+  if ('disconnected' in connection && connection.disconnected) return 'Disconnected';
   if (connection.access === 'denied') return 'Access denied';
+  if (connection.state !== 'connected') return 'Needs authorization';
   return connection.access === 'unchecked' ? 'Access unchecked' : 'Connected';
 }
 

@@ -843,7 +843,7 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
       });
     }
     if (path === '/api/connections') return json({ items: [{ ...hosted, id: 'connection', generation: 1, name: 'Sample',
-      state: connection, access: connection === 'connected' ? 'checked' : 'denied' }] });
+      state: connection, access: connection === 'connected' ? 'checked' : 'denied', ...(connection === 'needs_auth' && { disconnected: true }) }] });
     if (path === '/api/connections/connection/authorization') { connection = 'needs_auth'; return noContent(); }
     if (path === '/api/auth/logout') { signed = false; return noContent(); }
     throw new Error('Unexpected management request');
@@ -921,7 +921,7 @@ it('keeps fresh owner and account requests alive when a disconnect resolves firs
     if (url === '/api/connections') return json({ items: [{
       id: 'sample', repoId: 'repo', name: 'Sample', provider: 'github', host: 'github.com',
       repositoryUrl: 'https://github.com/org/sample', accountLabel: 'Owner',
-      state: disconnected ? 'needs_auth' : 'connected', access: disconnected ? 'denied' : 'checked',
+      state: disconnected ? 'needs_auth' : 'connected', access: disconnected ? 'denied' : 'checked', ...(disconnected && { disconnected: true }),
     }] });
     if (disconnected && (url === '/api/me' || url === '/api/copilot/accounts')) {
       signals.push(init?.signal);

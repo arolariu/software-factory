@@ -707,6 +707,8 @@ export function createIdentity({
       return {
         items: store.listConnections(requester.id).map((row) => {
           const grant = store.readGrant(row.id, requester);
+          // Disconnect advances the binding past the denied access row. Provider denial stays in its generation.
+          const disconnected = row.denied_at !== null && row.verified_generation !== null && row.verified_generation < row.generation;
           return {
             id: row.id,
             repoId: row.repo_id,
@@ -718,6 +720,7 @@ export function createIdentity({
             accountLabel: row.display_name || row.identity_id,
             state: grant === 'denied' ? ('needs_auth' as const) : ('connected' as const),
             access: CONNECTION_ACCESS_BY_GRANT[grant],
+            ...(disconnected && { disconnected: true as const }),
           };
         }),
       };

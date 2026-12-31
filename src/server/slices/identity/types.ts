@@ -97,6 +97,7 @@ export interface IdentityConnectionSummary {
   accountLabel: string;
   state: 'connected' | 'needs_auth';
   access: 'checked' | 'unchecked' | 'denied';
+  disconnected?: true;
 }
 
 /** Resolved GitHub.com Copilot account metadata eligible for launching agent sessions. */

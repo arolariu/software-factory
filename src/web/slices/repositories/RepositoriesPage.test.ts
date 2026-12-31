@@ -230,7 +230,7 @@ it('keeps an access loss observed during a slow setup read ahead of its bootstra
   const setup = Promise.withResolvers<Response>();
   const wire = show('/repositories?connection=one#information', (url) => {
     if (url === '/api/setup/status') return setup.promise;
-    if (url === '/api/access-checks') return Response.json({ items: [{ ...hosted, access: 'denied' }] });
+    if (url === '/api/access-checks') return Response.json({ items: [{ ...hosted, state: 'needs_auth', access: 'denied' }] });
     return undefined;
   });
   await expect.element(page.getByText('Loading repositories…')).toBeVisible();

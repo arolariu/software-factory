@@ -317,10 +317,16 @@ it('claims only via the initiating browser and authorizes repositories explicitl
       .mockResolvedValueOnce(new Response(null, { status: 404 }));
     const revoke = await start(signed, { intent: 'reconnect', connectionId: connection.id });
     await due(revoke.json().flowId);
+    const deniedConnection = (await app.inject({ url: '/api/connections', headers: signed })).json().items[0];
+    expect(deniedConnection).toMatchObject({ state: 'needs_auth', access: 'denied' });
+    expect(deniedConnection.disconnected).toBeUndefined();
     expect((await app.inject({ url: `/api/connections/${connection.id}/issues?state=open`, headers: signed })).statusCode).toBe(403);
     expect((await app.inject({
       method: 'DELETE', url: `/api/connections/${connection.id}/authorization`, headers: signed,
     })).statusCode).toBe(204);
+    expect((await app.inject({ url: '/api/connections', headers: signed })).json().items[0]).toMatchObject({
+      state: 'needs_auth', access: 'denied', disconnected: true,
+    });
     expect((await app.inject({ url: `/api/connections/${connection.id}/issues?state=open`, headers: signed })).statusCode).toBe(403);
     wire.mockResolvedValueOnce(device()).mockResolvedValueOnce(Response.json({ error: 'authorization_pending' }));
     const reconnect = await start(signed, { intent: 'reconnect', connectionId: connection.id });
