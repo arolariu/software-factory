@@ -15,8 +15,10 @@ const treeSchema = Type.Object({
 
 type Client = Pick<GitDataApiClient, 'request' | 'ref' | 'createCommitOnBranch'>;
 
-async function readTree(api: Client, head: string) {
+async function readTree(api: Client, head: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const commit = payload(Type.Object({ sha, tree: object }), await api.request(`/git/commits/${head}`));
+  signal?.throwIfAborted();
   if (commit.sha !== head) throw new Error('HEAD_CHANGED');
   const { tree } = payload(treeSchema, await api.request(`/git/trees/${commit.tree.sha}?recursive=1`));
   const entries = tree.flatMap(entry => {
@@ -27,8 +29,10 @@ async function readTree(api: Client, head: string) {
   checkInformationSizes(entries);
   const result = new Map<string, string>();
   for (const entry of entries) {
+    signal?.throwIfAborted();
     const blob = payload(Type.Object({ sha, encoding: Type.Literal('base64'), content: Type.String() }),
       await api.request(`/git/blobs/${entry.blob}`));
+    signal?.throwIfAborted();
     const bytes = Buffer.from(blob.content, 'base64');
     if (blob.sha !== entry.blob || bytes.length !== entry.size) throw new Error('Invalid information blob');
     result.set(entry.path, bytes.toString());
@@ -37,7 +41,7 @@ async function readTree(api: Client, head: string) {
 }
 
 export function githubPublication(api: Client, objects?: {
-  readTree(head: string): Promise<Map<string, string>>;
+  readTree(head: string, signal?: AbortSignal): Promise<Map<string, string>>;
   publish(candidate: { parent: string | null; source: string; files: SnapshotTree; author: string;
     message: string; dispatch: (() => void) | undefined; sourceRef: string | undefined }): Promise<string>;
 }, author?: string) {
@@ -47,7 +51,7 @@ export function githubPublication(api: Client, objects?: {
       if (ref === 'not_modified') throw new Error('Missing information head');
       return ref?.sha ?? null;
     },
-    readTree: (head: string) => objects ? objects.readTree(head) : readTree(api, head),
+    readTree: (head: string, signal?: AbortSignal) => objects ? objects.readTree(head, signal) : readTree(api, head, signal),
     async commit(head: string) {
       const value = payload(Type.Object({
         sha, parents: Type.Array(object), message: Type.String(), author: Type.Object({ name: Type.String() }),
