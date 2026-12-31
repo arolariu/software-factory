@@ -16,6 +16,27 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('applies saved format settings only to the verified GitHub or Classic connection', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Keel'], ['helm.js', 'export class Rudder {}']]));
+  const { module, owner } = pair.github;
+  const signal = new AbortController().signal;
+  const before = pair.github.costs();
+  const formats = new Map([[pair.github.id, 'javascript'], [pair.classic.id, 'markdown']]);
+  for (const [id, format] of formats) {
+    const { binding, revision, defaultsRevision } = module.configuration(owner, id);
+    module.saveConfiguration(owner, id, { version: 1, binding, requestId: `only-${format}`, expectedRevision: revision,
+      defaultsRevision, override: { formats: [format] } });
+  }
+  expect(pair.github.costs()).toEqual(before);
+  for (const [id, format] of formats) {
+    const review = await module.discover(owner, id, signal);
+    expect(review.groups).toMatchObject([{ format, approved: false }]);
+  }
+  pair.deny();
+  expect(() => module.configuration(owner, pair.github.id)).toThrow('ACCESS_DENIED');
+  expect(module.configuration(owner, pair.classic.id).effective.formats).toEqual(['markdown']);
+});
+
 it('returns equivalent authorized evidence through GitHub and Classic Git', async () => {
   const guide = '# Tide\nEstimer la marée.';
   const encoder = syntheticEncoder(2);

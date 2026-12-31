@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { InformationOverrideDto, InformationSettingsDto } from '../../../shared/slices/repository-information/configuration.js';
+import { effective } from './configuration.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
 import { createRepositoryInformationModule } from './module.js';
 import * as ranking from './ranking.js';
@@ -71,6 +72,15 @@ it('refuses incompatible inherited channel weights and never silently substitute
   expect(() => save({ retrieval: { graph: false, lexical: false, exact: false, semantic: false } })).toThrow('INVALID_REQUEST');
   expect(() => save({ ranking: { corroboration: 0.9 } })).toThrow('INVALID_REQUEST');
   expect(read().effective.retrieval.semantic).toBe(true);
+});
+
+it('rejects unknown fields even when a non-HTTP caller supplies a policy or override', async () => {
+  const { read } = await fixture();
+  const settings = read().effective;
+  const override = { ranking: { limit: 1, acceptAll: true } };
+  const badDefaults = { ...settings, maxSourceBytes: 1000000000 };
+  expect(() => effective(settings, override)).toThrow('INVALID_REQUEST');
+  expect(() => effective(badDefaults, {})).toThrow('INVALID_REQUEST');
 });
 
 it('does not revive evidence or reviews on processing A-B-A, even after restart', async () => {
