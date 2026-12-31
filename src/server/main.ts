@@ -362,7 +362,7 @@ export async function runCli(
     if (args[2] === 'register-local-repo') {
       if (!process.stdout.isTTY) throw new Error('Local repository registration requires a terminal.');
       await registerLocalRepository(dataDir, process.cwd());
-      process.stdout.write('Repository available for 10 minutes in Settings > Connections > Classic Git.\n');
+      process.stdout.write('Repository available for 10 minutes in Repositories > Connect repository > Classic Git.\n');
       return undefined;
     }
     if (args[2] === 'rebind-github-app') {

@@ -105,7 +105,7 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
     fields: [
       { label: 'Purpose', value: 'Turn an open issue into a reviewed pull request.' },
       { label: 'Owner', value: 'You start runs, approve plans and decide whether to merge.' },
-      { label: 'Repository', value: 'In Settings › Connections, enter a GitHub.com URL or choose Classic Git for a repository on the factory host.' },
+      { label: 'Repository', value: 'In Factory › Repositories, enter a GitHub.com URL or choose Classic Git for a repository on the factory host.' },
       { label: 'History', value: 'Track progress in Runs and compare usage and costs in Insights.' },
     ],
     evidence: [

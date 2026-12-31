@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { repositoryHref } from '../../../shell/routing/routes.js';
   import { feedbackKey, submitKeyLabel } from '../../../shell/ui/keys.js';
   import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
   import { icons } from '../../../shell/ui/icons.js';
@@ -362,7 +363,7 @@
             {:else if item.type === 'runs_disabled'}
               <a class="control-link" href={teamRunsSettingsHref}>Open Settings</a>
             {:else if item.type === 'reconnect'}
-              <a class="control-link" href="/settings/repository">Reconnect</a>
+              <a class="control-link" href={detail.meta ? repositoryHref(detail.meta.connectionId) : '/repositories'}>Reconnect</a>
             {:else if !mirrored && (item.type === 'pull_closed' || item.type === 'plan_incompatible') && detail.actions.stop.available}
               <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
             {/if}

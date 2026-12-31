@@ -76,7 +76,7 @@ sequenceDiagram
       end
     end
   end
-  opt Owner chooses Disconnect in Settings
+  opt Owner chooses Disconnect in Repositories
     Portal-->>Owner: Name the repository and warn about access and unsaved drafts
     opt Owner confirms
       Portal->>Factory: Recheck owner and connections

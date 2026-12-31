@@ -183,7 +183,7 @@ it('lists All, each connection with its mark and label, and Connect a repository
   expect(providers).toHaveLength(3);
   for (const span of providers) expect(span.getBoundingClientRect().width).toBeLessThanOrEqual(1);
   const connect = dialog().getByRole('link', { name: 'Connect a repository' });
-  await expect.element(connect).toHaveAttribute('href', '/settings');
+  await expect.element(connect).toHaveAttribute('href', '/repositories#connect');
   expect(connect.element().querySelector('svg')).not.toBeNull();
   expect(names('link')).toEqual(['Connect a repository']);
 });
@@ -272,7 +272,7 @@ it('offers Reconnect for a connection that needs authorization', async () => {
   show({ connections: [{ ...catalog, state: 'needs_auth' }, portal, imports] });
   await open();
   const reconnect = dialog().getByRole('link', { name: 'Reconnect contoso/catalog-api', exact: true });
-  await expect.element(reconnect).toHaveAttribute('href', '/settings');
+  await expect.element(reconnect).toHaveAttribute('href', '/repositories?connection=a');
   expect(reconnect.element().textContent?.trim()).toBe('Reconnect');
   expect(reconnect.element().closest('li')?.textContent).toContain('contoso/catalog-api');
   expect(names('link')).toEqual(['Reconnect', 'Connect a repository']);

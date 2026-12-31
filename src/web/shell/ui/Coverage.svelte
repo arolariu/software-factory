@@ -1,5 +1,6 @@
 <script lang="ts">
   import { useShell } from '../context.js';
+  import { repositoryHref } from '../routing/routes.js';
 
   /** Repository entry awaiting an interactive or periodic access check. */
   export interface UncheckedRepository { id: string; connectionId: string; name: string }
@@ -59,7 +60,7 @@
     <p class="state-heading">{`Access to ${scoped.name} needs a check`}</p>
     <p class="muted">Software Factory checks access about every 10 minutes while the portal is open. Check it now to see this repository here.</p>
     {#if !busy(scoped.connectionId) && (tried.has(scoped.connectionId) || progress.get(scoped.connectionId) === 'unconfirmed')}
-      <p class="muted" role="status">{`${scoped.name}: access couldn't be confirmed. Try again, or reconnect it in `}<a href="/settings">Settings</a>.</p>
+      <p class="muted" role="status">{`${scoped.name}: access couldn't be confirmed. Try again, or reconnect it in `}<a href={repositoryHref(scoped.connectionId)}>Repositories</a>.</p>
     {/if}
     {@render checkButton(scoped, false)}
   </div>
@@ -83,7 +84,7 @@
             {:else if busy(repo.connectionId)}
               {`${repo.name}: checking access`}
             {:else if state === 'unconfirmed' || tried.has(repo.connectionId)}
-              {`${repo.name}: access couldn't be confirmed. Try again, or reconnect it in `}<a href="/settings">Settings</a>.
+              {`${repo.name}: access couldn't be confirmed. Try again, or reconnect it in `}<a href={repositoryHref(repo.connectionId)}>Repositories</a>.
             {:else}
               {`${repo.name}: access needs a check`}
             {/if}

@@ -32,7 +32,7 @@ export const goTargets: Readonly<Record<string, RailId>> = {
   KeyI: 'issues',
   KeyP: 'pull-requests',
   KeyN: 'insights',
-  KeyF: 'information', KeyJ: 'jobs', KeyA: 'agents', KeyL: 'plugins',
+  KeyF: 'information', KeyE: 'repositories', KeyJ: 'jobs', KeyA: 'agents', KeyL: 'plugins',
   KeyK: 'skills', KeyM: 'mcp-servers', KeyS: 'settings',
 };
 

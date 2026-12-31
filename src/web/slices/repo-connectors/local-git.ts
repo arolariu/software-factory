@@ -49,5 +49,5 @@ const problems: Record<string, string> = {
 
 export function localGitProblem(error: unknown): string {
   return (error instanceof PortalReadError && problems[error.code]) ||
-    'Could not confirm the repository. Check Connections before retrying.';
+    'Could not confirm the repository. Check Repositories before retrying.';
 }

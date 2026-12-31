@@ -62,7 +62,7 @@ it.each([
   [{ generation: 1, state: 'idle' }, 'Download repository'],
   [{ generation: 1, state: 'ready', information: 'absent' }, 'Refresh local copy'],
   [{ generation: 1, state: 'failed', problem: 'FETCH_FAILED' }, 'Check Git, network'],
-  [{ generation: 2, state: 'ready' }, 'Reload Settings'],
+  [{ generation: 2, state: 'ready' }, 'Reload Repositories'],
   [null, 'Could not check the local copy'],
 ] as const)('keeps recovery scoped to the active generation: %s', async (body, text) => {
   vi.stubGlobal('fetch', async () => Response.json(body, { status: body ? 200 : 503 }));

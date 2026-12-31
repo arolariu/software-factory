@@ -141,8 +141,10 @@
       {#if !options.start.available || !options.defaults}
         <p class="notice" role="alert">Runs are not available for this repository right now.</p>
         {#if !options.start.available}
-          {@const fix = prerequisiteHref(options.start.reasonCode)}
-          <p>{reasonText(options.start.reasonCode)} {#if fix}<a href={fix}>Open settings</a>{/if}</p>
+          {@const fix = prerequisiteHref(options.start.reasonCode, connectionId)}
+          <p>{reasonText(options.start.reasonCode)}
+            {#if fix}<a href={fix}>{options.start.reasonCode === 'ACCESS_DENIED' ? 'Open Repositories' : 'Open settings'}</a>{/if}
+          </p>
         {:else}<p>Choose default models in <a href="/settings#agentic">Agentic Runs settings</a>.</p>{/if}
       {:else}
         {#if availableModes.length > 1 || !modeAvailable}

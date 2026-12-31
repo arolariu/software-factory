@@ -1,0 +1,217 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
+import Portal from '../../routes/Portal.test-helper.svelte';
+import '../../portal.css';
+
+const hosted = {
+  id: 'one', repoId: 'work', name: 'Navigator', provider: 'github', host: 'github.com', generation: 1,
+  repositoryUrl: 'https://github.com/atlas/navigator', accountLabel: 'Team', state: 'connected', access: 'checked',
+};
+const local = {
+  ...hosted, id: 'two', repoId: 'other', name: 'Maps', provider: 'local_git', host: 'local',
+  repositoryUrl: '/issues?repo=other', accountLabel: 'Classic Git', targetBranch: 'stable',
+};
+const rail = (name: string) => page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name, exact: true });
+const picker = page.getByRole('combobox', { name: 'Repository', exact: true });
+const tab = (name: string) => page.getByRole('tab', { name, exact: true });
+const original = location.href;
+let app: ReturnType<typeof mount>;
+let root: HTMLDivElement;
+afterEach(async () => {
+  await unmount(app);
+  root.remove();
+  sessionStorage.removeItem('factory.scope');
+  history.replaceState(null, '', original);
+  vi.unstubAllGlobals();
+});
+
+function show(path: string, respond?: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined) {
+  history.replaceState(null, '', path);
+  root = document.createElement('div');
+  document.body.append(root);
+  const wire = vi.fn(async (url: string, init?: RequestInit) => {
+    const override = respond?.(url, init);
+    if (override) return override;
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', signInAvailable: true });
+    if (url === '/api/authorization/flows') return Response.json({ flow: null });
+    if (url === '/api/settings/instance') return Response.json({
+      repositoryEnabled: true, copilotEnabled: true, teamRuns: 'off', visualEvidenceEnabled: false, deviceLabel: 'Host',
+    });
+    if (url === '/api/copilot/run-defaults') return Response.json({ workMode: null, plannerModel: null,
+      implementerModel: null, reviewerModel: null, mergerModel: null });
+    if (url === '/api/connections' || url === '/api/access-checks') return Response.json({ items: [hosted, local] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    return Response.json({ items: [], defaultAccountId: null });
+  });
+  vi.stubGlobal('fetch', wire);
+  app = mount(Portal, { target: root });
+  return wire;
+}
+
+it('opens repository management from the Factory rail and legacy URL without changing work scope', async () => {
+  await page.viewport(1080, 720);
+  sessionStorage.setItem('factory.scope', 'work');
+  show('/settings/repository?connection=two#artifact-branch');
+  await expect.element(rail('Repositories')).toHaveAttribute('aria-current', 'page');
+  await expect.element(picker).toHaveValue('two');
+  await expect.element(tab('Artifact branch')).toHaveAttribute('aria-selected', 'true');
+  expect(location.pathname).toBe('/settings/repository');
+  await rail('Settings').click();
+  await expect.element(page.getByRole('heading', { name: 'Account' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Copilot access' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Disable repository authorization' })).toBeVisible();
+  expect(page.getByRole('button', { name: /Disconnect Maps/ }).query()).toBeNull();
+  await rail('Repositories').click();
+  await expect.element(picker).toHaveValue('one');
+  await tab('Connection').click();
+  await userEvent.keyboard('{End}');
+  await expect.element(tab('Information')).toHaveFocus();
+  await expect.element(page.getByRole('group', { name: 'Repository index for Navigator' })).toBeVisible();
+  await picker.selectOptions('two');
+  await expect.element(page.getByRole('group', { name: 'Repository index for Maps' })).toBeVisible();
+  expect(tab('Local copy').query()).toBeNull();
+  expect(location.pathname + location.search + location.hash).toBe('/repositories?connection=two#information');
+  await expect.element(rail('Runs')).toHaveAttribute('href', '/runs?repo=work');
+  expect(sessionStorage.getItem('factory.scope')).toBe('work');
+});
+
+it('guards a draft URL, preserves it on cancelled approval and restores focus', async () => {
+  await page.viewport(1080, 720);
+  show('/repositories', (url, init) => {
+    if (url === '/api/authorization/flows' && init?.method === 'POST') {
+      return Response.json({ flowId: 'approval', browserInstructions: { userCode: 'TEST-CODE' } });
+    }
+    if (url === '/api/authorization/flows/approval' && init?.method === 'DELETE') return new Response(null, { status: 204 });
+    return undefined;
+  });
+  const connect = page.getByRole('button', { name: 'Connect repository' });
+  const url = page.getByLabelText('GitHub repository URL');
+  await connect.click();
+  await expect.element(url).toHaveFocus();
+  await url.fill('https://github.com/atlas/maps');
+  await rail('Settings').click();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await page.getByRole('button', { name: 'Connect GitHub' }).click();
+  await page.getByRole('button', { name: 'Cancel authorization' }).click();
+  await expect.element(url).toHaveValue('https://github.com/atlas/maps');
+  await expect.element(url).toHaveFocus();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect.element(connect).toHaveFocus();
+});
+
+it('cancels stale information reads when choosing another connection', async () => {
+  const pending = Promise.withResolvers<Response>();
+  let first: AbortSignal | undefined;
+  show('/repositories?connection=one#information', (url, init) => {
+    if (url === '/api/connections/one/repository-information') {
+      first = init?.signal ?? undefined;
+      return pending.promise;
+    }
+    if (url.endsWith('/repository-information')) return Response.json({ generation: 1, state: 'not_indexed', phase: 'idle' });
+    return undefined;
+  });
+  await vi.waitFor(() => expect(first?.aborted).toBe(false));
+  await picker.selectOptions('two');
+  await expect.element(page.getByText('Not indexed', { exact: true })).toBeVisible();
+  expect(first?.aborted).toBe(true);
+  pending.resolve(Response.json({ generation: 1, state: 'blocked', phase: 'idle', reason: 'ACCESS_DENIED' }));
+  await new Promise(requestAnimationFrame);
+  expect(root.textContent).not.toContain('Check repository permissions');
+});
+
+it('retires a live index view on rebind even if the picker id does not change', async () => {
+  const check = Promise.withResolvers<Response>();
+  const pending = Promise.withResolvers<Response>();
+  let previous: AbortSignal | undefined;
+  show('/repositories?connection=one#information', (url, init) => {
+    if (url === '/api/access-checks') return check.promise;
+    if (!url.endsWith('/repository-information')) return undefined;
+    if (previous) return Response.json({ generation: 2, state: 'not_indexed', phase: 'idle' });
+    previous = init?.signal ?? undefined;
+    return pending.promise;
+  });
+  await vi.waitFor(() => expect(previous?.aborted).toBe(false));
+  check.resolve(Response.json({ items: [{ ...hosted, generation: 2 }] }));
+  await expect.element(page.getByText('Not indexed', { exact: true })).toBeVisible();
+  expect(previous?.aborted).toBe(true);
+  pending.resolve(Response.json({ generation: 1, state: 'blocked', phase: 'idle', reason: 'ACCESS_DENIED' }));
+  await new Promise(requestAnimationFrame);
+  expect(root.textContent).not.toContain('Check repository permissions');
+});
+
+it('does not read a sibling index for an unknown connection or denied binding', async () => {
+  const wire = show('/repositories?connection=missing#information', (url) =>
+    url === '/api/connections' || url === '/api/access-checks'
+      ? Response.json({ items: [hosted, { ...local, access: 'denied' }] }) : undefined);
+  await expect.element(page.getByText(/connection is no longer available/i)).toBeVisible();
+  await picker.selectOptions('two');
+  await expect.element(page.getByText('Access denied', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Reconnect Maps' })).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: 'Disconnect Maps' })).toBeDisabled();
+  expect(wire.mock.calls.some(([url]) => url.includes('repository-information'))).toBe(false);
+});
+
+it('keeps an access loss observed during a slow setup read ahead of its bootstrap snapshot', async () => {
+  const setup = Promise.withResolvers<Response>();
+  const wire = show('/repositories?connection=one#information', (url) => {
+    if (url === '/api/setup/status') return setup.promise;
+    if (url === '/api/access-checks') return Response.json({ items: [{ ...hosted, access: 'denied' }] });
+    return undefined;
+  });
+  await expect.element(page.getByText('Loading repositories…')).toBeVisible();
+  await vi.waitFor(() => expect(wire.mock.calls.some(([url]) => url === '/api/access-checks')).toBe(true));
+  await new Promise(requestAnimationFrame);
+  setup.resolve(Response.json({ state: 'claimed', signInAvailable: true }));
+  await expect.element(page.getByText('Access denied', { exact: true })).toBeVisible();
+  expect(wire.mock.calls.some(([url]) => url.includes('repository-information'))).toBe(false);
+});
+
+it('uses the current shell binding rather than a settled bootstrap when first entering from another page', async () => {
+  await page.viewport(1080, 720);
+  const wire = show('/information', url => url === '/api/access-checks'
+    ? Response.json({ items: [{ ...hosted, access: 'denied' }] }) : undefined);
+  await vi.waitFor(() => expect(wire.mock.calls.some(([url]) => url === '/api/access-checks')).toBe(true));
+  await rail('Repositories').click();
+  await expect.element(page.getByText('Access denied', { exact: true })).toBeVisible();
+  expect(tab('Information').query()).toBeNull();
+});
+
+it('checks unverified access and retries a failed read rather than presenting an empty list', async () => {
+  let failed = true, verified = false;
+  show('/repositories', (url, init) => {
+    if (url !== '/api/connections' && url !== '/api/access-checks') return;
+    if (failed) return new Response(null, { status: 503 });
+    if (url === '/api/access-checks' && JSON.parse(String(init?.body)).connectionId === 'one') verified = true;
+    return Response.json({ items: [{ ...hosted, access: verified ? 'checked' : 'unchecked' }] });
+  });
+  await expect.element(page.getByText('Could not load repository connections.')).toBeVisible();
+  expect(page.getByText(/No repositories connected/).query()).toBeNull();
+  failed = false;
+  await page.getByRole('button', { name: 'Retry repositories' }).click();
+  await expect.element(page.getByText('Access unchecked')).toBeVisible();
+  await page.getByRole('button', { name: 'Check access', exact: true }).click();
+  await expect.element(page.getByText('Repository access verified.')).toBeVisible();
+});
+
+it('wraps a long Classic Git name and branch at narrow zoom widths', async () => {
+  const name = 'catalog'.repeat(16);
+  show('/repositories', (url) => url === '/api/connections' || url === '/api/access-checks'
+    ? Response.json({ items: [{ ...local, name, targetBranch: name }] }) : undefined);
+  const viewport = [innerWidth, innerHeight] as const;
+  try {
+    for (const width of [1440, 1080, 616, 390, 320]) {
+      await page.viewport(width, 720);
+      await expect.element(page.getByRole('button', { name: `Reconnect ${name}` })).toBeVisible();
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    }
+  } finally { await page.viewport(...viewport); }
+});
+
+it('keeps setup and repository data behind the owner check', async () => {
+  const wire = show('/repositories', (url) => url === '/api/me' ? new Response(null, { status: 401 }) : undefined);
+  await expect.element(page.getByRole('link', { name: 'Sign in in Settings' })).toHaveAttribute('href', '/settings');
+  expect(picker.query()).toBeNull();
+  expect(wire.mock.calls.some(([url]) => url === '/api/settings/instance')).toBe(false);
+});

@@ -8,7 +8,7 @@ const hrefs: Record<RailId, string> = {
   brainstorming: '/issues/brainstorming',
   'pull-requests': '/pull-requests?repo=ra', insights: '/insights?repo=ra',
   information: '/information', jobs: '/jobs', agents: '/settings/agents', plugins: '/settings/plugins', skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers',
-  settings: '/settings',
+  settings: '/settings', repositories: '/repositories',
 };
 
 const catalog: ConnectionItemDto = {
@@ -29,6 +29,7 @@ it('builds pages, repositories, and actions in order, marking the current scope 
     ['page:pull-requests', 'Pages', null],
     ['page:insights', 'Pages', null],
     ['page:information', 'Pages', null],
+    ['page:repositories', 'Pages', null],
     ['page:jobs', 'Pages', null],
     ['page:agents', 'Pages', null],
     ['page:plugins', 'Pages', null],
@@ -55,6 +56,7 @@ it('navigates to the next decision and settings without running any writes', () 
   expect(matchCommands(commands, '#24')[0]?.group).toBe('Needs You');
   expect(matchCommands(commands, 'next decision')[0]?.action).toEqual({ kind: 'navigate', href: run.href });
   expect(matchCommands(commands, 'agentic runs')[0]?.action).toEqual({ kind: 'navigate', href: '/settings#agentic' });
+  expect(matchCommands(commands, '> connect')[0]?.action).toEqual({ kind: 'navigate', href: '/repositories#connect' });
   expect(matchCommands(commands, 'brainstorm')[0]?.action).toEqual({ kind: 'navigate', href: '/issues/brainstorming' });
 });
 

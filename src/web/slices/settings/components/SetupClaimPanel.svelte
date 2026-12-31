@@ -8,7 +8,7 @@
   let {
     flow,
     flowState,
-    code = $bindable(),
+    code = $bindable(''),
     setup,
     paired,
     busy,
@@ -19,12 +19,12 @@
   }: {
     flow: DeviceApprovalFlow | undefined;
     flowState: FlowStatus['state'];
-    code: string;
-    setup: SetupStatus | undefined;
-    paired: boolean;
+    code?: string;
+    setup?: SetupStatus | undefined;
+    paired?: boolean;
     busy: boolean;
-    onPair: () => void;
-    onStartSignIn: () => void;
+    onPair?: () => void;
+    onStartSignIn?: () => void;
     onCheckFlow: (current: DeviceApprovalFlow) => void;
     onCancelFlow: (current: DeviceApprovalFlow) => void;
   } = $props();

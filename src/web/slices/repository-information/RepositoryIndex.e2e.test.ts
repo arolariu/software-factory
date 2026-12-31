@@ -5,6 +5,7 @@ test(`requires a reviewed choice and explicit confirmation on ${provider}`, asyn
   const source = { ref: 'refs/heads/stable', commit: 'a'.repeat(40) };
   const fingerprint = 'c'.repeat(64);
   const commands: unknown[] = [];
+  await page.route('**/api/access-checks', route => route.fulfill({ status: 503 }));
   await page.route('**/api/connections', route => route.fulfill({ json: { items: [{
     id: 'catalog', repoId: 'project', name: 'Catalog', provider, accountLabel: 'Team',
     ...provider === 'github' ? { host: 'github.com', repositoryUrl: 'https://github.com/org/catalog' } :
@@ -26,9 +27,8 @@ test(`requires a reviewed choice and explicit confirmation on ${provider}`, asyn
       reason: null, operationId: null, phase: 'idle', done: 0, total: 0, audit: null, counts: null,
     } });
   });
-  await page.goto(`${signedInOrigin}/settings`);
-  await page.getByRole('tab', { name: /Connections/ }).click();
-  await page.getByRole('button', { name: 'Repository index for Catalog' }).press('Enter');
+  await page.goto(`${signedInOrigin}/repositories`);
+  await page.getByRole('tab', { name: 'Information' }).press('Enter');
   const group = page.getByRole('group', { name: 'Repository index for Catalog' });
   const review = group.getByRole('button', { name: 'Review folders and formats' });
   await review.press('Enter');

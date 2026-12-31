@@ -477,12 +477,21 @@ first real run. It can't publish.
 
 ## Repository Sync
 
-**Settings** manages repository authorization and connections. For GitHub.com,
+Open **Factory → Repositories** (`/repositories`, or **G** then **E**) to manage
+connections. Choose **Connect repository** to add a project. The form opens
+automatically for the first repository. For GitHub.com,
 install the GitHub App on each selected repository and accept permission changes on the installation.
 Issue and pull request reads need read access; issue publication and editing need
 Issues write. Contents read allows documentation-assisted drafting in private
 repositories. [Starting a run](architecture/runtime-capability-matrix.md#admission-and-defaults)
 requires additional permissions. Disconnecting locally does not revoke the app on GitHub.
+
+The **Repository** picker selects one connection without changing the work
+scope in the top bar. Open **Connection** to check unverified access,
+reconnect or disconnect. Confirm the repository before disconnecting: this
+retires its local drafts. **Settings → Connections** still manages the owner,
+GitHub App repository authorization and Copilot accounts. If GitHub access is
+disabled, enable it there. Classic Git does not need GitHub authorization.
 
 **Sync** queues a read. The server publishes a source snapshot only after a
 complete fetch, with a 20-page provider limit. Each source has its own 15-minute
@@ -497,14 +506,15 @@ reads share the pending Sync for that connection generation.
 Connecting a writable GitHub repository **also** creates its
 [artifact branch](architecture/data-model.md#artifact-branch). So does **Sync** while
 the connection has no record of that branch. Automatic recovery never creates it.
-Inspect unexpected branch changes before acknowledging drift.
+Use **Artifact branch** for status, pending metadata updates, initialization
+and rechecks. Review unexpected changes in **Jobs** before acknowledging drift.
 
 ### Local GitHub copy
 
 Connecting or reconnecting a GitHub.com repository starts a background
 download of the default branch with its **full history**, plus
 `software-factory-information` if present. Existing connections fetch on
-first use. In **Settings → Connections → Repository index** check the local
+first use. In **Repositories → Local copy** check the local
 copy, refresh it or retry a failed download. A missing information branch
 is normal before the first index. Downloading one does not adopt or publish
 it. A download failure does not disable issue sync or ordinary drafting.
@@ -522,7 +532,8 @@ Disconnect to retire the local copy. Classic Git uses its existing repository.
 
 ## Index a repository
 
-In **Settings → Connections**, expand **Repository index** for the connection.
+In **Repositories**, pick the connection and open **Information** for its
+**Repository index**. The separate Factory **Information** page describes runtimes.
 Choose **Review folders and formats**. GitHub uses the committed default
 branch. Classic Git uses the connected target branch, not uncommitted files.
 Review lists the tree and reads committed ignore rules, not document contents.
@@ -542,7 +553,7 @@ changes. If either revision, the saved selection or the connection changes,
 or the review expires, recheck and review again.
 
 With nothing selected, there is no publication. For GitHub and Classic Git,
-review checks the required language and model files locally. Opening Settings, selecting
+review checks the required language and model files locally. Opening Repositories, selecting
 groups and retrying a review never download them. Check the pack versions,
 delivery hosts, license status, bytes to reuse and download, and extra disk
 space. Allow another 64 MiB free. A first install can take a few minutes.
@@ -576,7 +587,7 @@ if those readers should not have that information.
 records, removes deleted and newly excluded records and refreshes
 links. A change in selection can change the published records even at the
 same revision. An identical result at the same revision needs no commit. A moved tip
-makes the index stale immediately. There is no timer. Opening Settings, Sync
+makes the index stale immediately. There is no timer. Opening Repositories, Sync
 and ordinary issue drafting never publish an index. To stop using it,
 stop indexing; no branch deletion or schema downgrade is needed. This release
 does not change Create New Issue.
@@ -636,7 +647,7 @@ pack store and repair or reinstall the application and CPU libraries.
 Then review the folders and formats again and confirm a fresh operation.
 Rechecking status alone does not retry a write. Ordinary issue drafting
 does not open this encoder.
-If you reopen Settings, the factory can show a cancellation, a model failure
+If you reopen Repositories → Information, the factory can show a cancellation, a model failure
 or an indexing limit with its measured values for five minutes for the same
 connection, revisions and approval. A new attempt clears the notice.
 The factory keeps up to eight such notices in memory; restarting clears them.
@@ -677,7 +688,7 @@ The index can hold 4,096 shards, each with up to 4,096 records, 4,096
 references and at most 4 MiB. A record holds up to 512 distinct lexical terms.
 The complete version 5 index, including its schema, manifest and vectors, must
 fit in 64 MiB of UTF-8 JSON. The factory checks the sizes of an existing
-index before reading its blobs. If these limits are exceeded, Settings shows
+index before reading its blobs. If these limits are exceeded, Repositories shows
 the measured count, byte size or declaration token count and the limit,
 without naming a source file. Signatures over 512 tokens are not truncated.
 Nothing is published. Reduce eligible content before retrying.
@@ -969,7 +980,7 @@ linked worktree, shallow or partial clone, network share or factory data directo
   `podman exec -it -w /project software-factory node /app/dist/server/main.js register-local-repo --container`.
 
 Registration makes a selection available to the owner for ten minutes. It
-doesn't connect the repository. In **Settings → Connections → Classic Git**,
+doesn't connect the repository. In **Repositories → Connect repository → Classic Git**,
 choose **Refresh list** after registration. Select the project, check the
 target branch and confirm creation or adoption
 of the separate `software-factory-artifacts-<owner-alias>` branch. Anyone
@@ -1200,7 +1211,7 @@ and start a new one to replan.
 
 **An installation on an older version** reports branch drift once another one
 has upgraded the branch, and stops writing to it. Upgrade that installation,
-then choose **Recheck** in **Settings → Connections**. Do not acknowledge the
+then choose **Recheck** in **Repositories → Artifact branch**. Do not acknowledge the
 drift from the older version: its next write could put the old format back.
 
 **`DATABASE_TOO_NEW`** means that a newer version has used the database. Nothing was changed.

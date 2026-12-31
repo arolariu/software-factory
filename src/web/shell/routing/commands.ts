@@ -31,6 +31,7 @@ export interface Command {
 const pageKeywords: Partial<Record<RailId, string>> = {
   runs: 'active sessions',
   insights: 'statistics',
+  repositories: 'repository connections access reconnect disconnect artifact branch local copy cache information index classic git',
   jobs: 'scheduled cron recurring sessions',
   agents: 'planner implementer reviewer merger custom agent definitions',
   plugins: 'packages zip agents skills mcp',
@@ -103,7 +104,7 @@ export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecis
       label: 'Connect a repository',
       detail: null,
       keywords: 'settings',
-      action: { kind: 'navigate', href: '/settings' },
+      action: { kind: 'navigate', href: '/repositories#connect' },
     },
     {
       id: 'shortcuts',

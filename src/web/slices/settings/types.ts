@@ -12,6 +12,7 @@ export type SettingsSnapshot = {
   owner: MeDto;
   settings: InstanceSettings;
   connections: ConnectionsDto['items'] | undefined;
+  bootstrapConnections?: boolean;
   accounts?: CopilotAccountsDto | undefined;
   defaults?: Outcome<RunDefaultsDto | 'unsupported'>;
 });
@@ -45,9 +46,6 @@ export interface CopilotCatalogInspection {
   readonly data: CopilotCatalogDto;
   readonly checkedAt: number;
 }
-
-/** Supported artifact-branch mutation actions triggered from the Connections wire rail. */
-export type ArtifactBranchAction = 'initialize' | 'recheck';
 
 /** Selectable card descriptor for the `Team runs` runtime-allowance radio group. */
 export interface RuntimeLaneOption {

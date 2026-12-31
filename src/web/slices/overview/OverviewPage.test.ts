@@ -532,10 +532,10 @@ it('shows signed-out panel on 401 and onboarding checklist across partial setup 
   const setup = page.getByRole('region', { name: 'Finish setting up your factory' });
   await expect.element(setup.getByRole('link', { name: 'Link Copilot' })).toBeVisible();
   await expect.element(setup.getByRole('link', { name: 'Link Copilot' })).toHaveAttribute('href', '/settings/copilot');
-  await expect.element(setup.getByRole('link', { name: 'Connect', exact: true })).toHaveAttribute('href', '/settings/repository');
+  await expect.element(setup.getByRole('link', { name: 'Connect', exact: true })).toHaveAttribute('href', '/repositories#connect');
   const root = setup.element();
   expect(root.textContent).toContain('Classic Git');
-  expect(root.textContent).toMatch(/Settings › Connections.*GitHub\.com/i);
+  expect(root.textContent).toMatch(/Factory › Repositories.*GitHub\.com/i);
   expect(root.textContent).toMatch(/trusted repository on the factory host/i);
   expect(root.textContent).toMatch(/Factory-managed only.*separate clone/i);
   expect(root.textContent).toMatch(/local pull request.*no hosted checks/i);

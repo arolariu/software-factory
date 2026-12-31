@@ -325,7 +325,7 @@
         {#if initializableRepos.length > 0}
           Initialize an artifact branch to store this job's YAML and run history.
         {:else}
-          Resolve any artifact branch issues or connect a GitHub repository in <a href="/setup">Settings</a>.
+          Resolve any artifact branch issues or connect a GitHub repository in <a href="/repositories">Repositories</a>.
         {/if}
       </p>
       {#if initializableRepos.length > 0}
@@ -401,7 +401,7 @@
           {#if initializableRepos.length > 0}
             Initialize the artifact branch for <span class="mono">{initializableRepos[0]!.name}</span> to persist scheduled jobs.
           {:else}
-            Resolve any artifact branch issues or connect a GitHub repository in <a href="/setup">Settings</a>.
+            Resolve any artifact branch issues or connect a GitHub repository in <a href="/repositories">Repositories</a>.
           {/if}
         </p>
         {#if initializableRepos.length > 0}

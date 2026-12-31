@@ -96,10 +96,10 @@ node dist/server/main.js setup-code
 > [what it holds](docs/architecture/data-model.md#artifact-branch), such as run instructions, feedback,
 > job output and screenshots you upload **before** you publish an issue.
 
-Go to **Settings → Connections**:
+Go to **Factory → Repositories**. If you already have a connection, choose **Connect repository**:
 
 - **GitHub.com:** install the [GitHub App](https://github.com/apps/arolariu-software-factory) on the
-  repository. Enter its URL and choose **Connect repository**. Then approve the new code on GitHub and
+  repository. Enter its URL and choose **Connect GitHub**. Then approve the new code on GitHub and
   choose **Check approval**.
 - **Classic Git:** choose a folder in the desktop app, or
   [register the repository on the server](docs/operations.md#classic-git).

@@ -106,7 +106,7 @@
   }
   function accept(next: InformationStatusDto) {
     if (next.generation !== (connection.generation ?? status?.generation ?? next.generation)) {
-      error = 'This connection changed. Reload Settings to review the new connection.';
+      error = 'This connection changed. Reload Repositories to review the new connection.';
       clearTimeout(timer);
       return;
     }

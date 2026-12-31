@@ -506,7 +506,7 @@ it.each([true, false])('withholds actions and audit details after a generation c
       expect(document.body.textContent).not.toContain('resolved');
       await recheck();
     }
-    await expect.element(page.getByRole('status')).toMatchTextContent('Reload Settings');
+    await expect.element(page.getByRole('status')).toMatchTextContent('Reload Repositories');
     expect(document.body.textContent).not.toContain('Fixture');
     expect(review().query()).toBeNull();
   } finally { await dispose(); }

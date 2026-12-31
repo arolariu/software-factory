@@ -60,7 +60,7 @@ test('connects a registered Classic Git project, publishes a discussion and leav
       management.start();
       await registerLocalRepository(data, project);
       await context.addCookies([{ name: 'factory_session', value: session, url: origin, httpOnly: true, sameSite: 'Lax' }]);
-      await page.goto(`${origin}/settings`);
+      await page.goto(`${origin}/repositories#connect`);
       await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
       await page.getByRole('combobox', { name: 'Registered repository' }).selectOption({ label: 'catalog' });
       const confirm = page.getByRole('button', { name: 'Connect Classic Git' });
