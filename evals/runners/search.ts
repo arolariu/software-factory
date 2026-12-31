@@ -50,7 +50,7 @@ export async function measure(repo: Repository, index: ReturnType<typeof inspect
   function position(hit: Hit) {
     const ref = index.get(hit.id);
     const answer = ref && repo.spans[ref.position];
-    if (!ref || !answer || hit.path !== answer.path || hit.kind !== answer.kind ||
+    if (!ref || !answer || ('sourceId' in hit && hit.sourceId !== ref.sourceId) || hit.path !== answer.path || hit.kind !== answer.kind ||
         hit.start !== answer.start || hit.end !== answer.end) throw new Error('Unrecognized evidence identity');
     return ref.position;
   }
@@ -73,18 +73,18 @@ export async function measure(repo: Repository, index: ReturnType<typeof inspect
       }
       resolved.push(slot);
     }
-    return { result, resolved };
+    if (new Set(resolved).size !== hits.length) throw new Error('Duplicate selection');
+    if (recipe === 'original') return { result, resolved, discovery: null };
+    const discovery = await service.candidates(owner, id, { text, excluded }, signal);
+    checked(discovery.reason);
+    const ids = new Set(discovery.candidates.map(candidate => candidate.id));
+    if (ids.size !== discovery.candidates.length) throw new Error('Duplicate discovery');
+    if (hits.some(hit => !ids.has(hit.id))) throw new Error('Selection outside authorized discovery');
+    return { result, resolved, discovery };
   }
   for (const probe of repo.cases) {
     const { text } = probe;
-    const { result, resolved } = await search(text, []);
-    const discovery = recipe !== 'original' ? await service.candidates(owner, id, { text }, signal) : null;
-    if (discovery) {
-      checked(discovery.reason);
-      if (result.hits.some(hit => !discovery.candidates.some(candidate => candidate.id === hit.id))) {
-        throw new Error('Selection outside authorized discovery');
-      }
-    }
+    const { result, resolved, discovery } = await search(text, []);
     const row: Observation = {
       candidates: discovery?.candidates.map(position) ?? null,
       ordered: discovery ? ordered(recipe, { text }, discovery.candidates).map(position) : null,
@@ -93,7 +93,8 @@ export async function measure(repo: Repository, index: ReturnType<typeof inspect
       excluded: null,
     };
     if (probe.control === 'copy') {
-      const isCopy = (slot: number) => repo.spans[slot]!.text.trimEnd() === probe.answer!.text.trimEnd();
+      const passage = (slot: number) => repo.spans[slot]!.kind === 'section' ? repo.spans[slot]!.text.trimEnd() : slot;
+      const isCopy = (slot: number) => passage(slot) === probe.answer!.text.trimEnd();
       const twins = [...index].filter(([, ref]) => isCopy(ref.position));
       if (twins.length !== 2) throw new Error('Missing copy pair');
       const selected = result.hits.find(hit => isCopy(position(hit)));
@@ -110,12 +111,17 @@ export async function measure(repo: Repository, index: ReturnType<typeof inspect
           }
         }
         const after = await search(text, [key]);
-        row.excluded += after.resolved.filter(isCopy).length;
-        if (discovery) {
-          const narrowed = await service.candidates(owner, id, { text, excluded: [key] }, signal);
-          checked(narrowed.reason);
-          row.excluded += narrowed.candidates.map(position).filter(isCopy).length;
+        const { hits, support, warning } = after.result;
+        // Copy probes cannot establish direct support. Original #212 had no labels.
+        if ((recipe !== 'original' || support !== undefined) && (hits.some(hit => hit.support !== 'related') ||
+            support !== (hits.length ? 'related' : 'none') || warning !== (hits.length ? 'PARTIAL_EVIDENCE' : null))) {
+          throw new Error('Invalid narrowed support');
         }
+        const blocked = new Set([...index].filter(([evidence, entry]) => evidence === key || entry.sourceId === key)
+          .map(([, entry]) => passage(entry.position)));
+        const leaked = (slot: number) => blocked.has(passage(slot));
+        row.excluded += after.resolved.filter(leaked).length;
+        row.excluded += after.discovery?.candidates.map(position).filter(leaked).length ?? 0;
       }
     }
     rows.push(row);

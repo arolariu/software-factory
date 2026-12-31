@@ -35,8 +35,10 @@ An observation uses zero-based span indices within its repository, in
 fixture order. The two original readers exposed neither independent
 candidates nor pre-admission order. Those measurements remain `null`;
 original #212 also had no support labels. Its `unsupported` count denotes
-unavailable labels, not a safety pass. Exclusion counts include leaked
-selections and successful forbidden resolves by evidence and source ID.
+unavailable labels, not a safety pass. Narrowed searches must still agree
+with authorized discovery and return only related hits with a warning or
+abstain. Exclusion counts cover forbidden resolutions, selections and
+discovery, including every passage from an excluded source and its copies.
 
 The [scorer](scorers/ranking.ts) uses the first exact answer in slots one
 through eight. A miss contributes zero. Repository means receive equal
