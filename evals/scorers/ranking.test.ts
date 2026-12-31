@@ -17,6 +17,7 @@ it('refuses changed candidate ranks even when the input dataset and model still 
 it('rejects changed or substituted original observations and does not infer missing scores', () => {
   const { original, ranked } = originals();
   expect(original.english.candidateRecall).toBeNull();
+  expect(original.safety.falseDirect).toBeNull();
   expect(ranked.multilingual.ordered).toBeNull();
   expect(original.safety.unsupported).toBeGreaterThan(0);
   const bytes = readFileSync(new URL('../results/ranking-v1/original-212.json', import.meta.url));
@@ -84,6 +85,12 @@ it('refuses missing inputs or unverified positions instead of silently removing 
   expect(() => summarize(rows.slice(1))).toThrow();
   rows[0]!.hits = [-1];
   expect(() => summarize(rows)).toThrow();
+  const corrupt: Observation[] = ideal();
+  corrupt[0]!.ordered = null;
+  expect(() => summarize(corrupt)).toThrow();
+  corrupt[0]!.ordered = [];
+  corrupt[0]!.labels = JSON.parse('[null]');
+  expect(summarize(corrupt).safety.inconsistent).toBeGreaterThan(0);
 });
 
 it('detects fabricated direct claims, missing partial warnings, collapsed literals and failed abstention', () => {

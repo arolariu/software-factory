@@ -51,7 +51,9 @@ export function summarize(rows: Observation[]) {
     const group: Point[] = [];
     for (const probe of repo.cases) {
       const row = rows[i++];
-      if (!row || row.hits.length > 8) throw new Error('Invalid observation');
+      if (!row || row.hits.length > 8 || (row.candidates === null) !== (row.ordered === null)) {
+        throw new Error('Invalid observation');
+      }
       for (const slots of [row.hits, row.candidates, row.ordered]) {
         if (slots !== null && (!Array.isArray(slots) || slots.some(slot => !Number.isInteger(slot) || !repo.spans[slot]) ||
             new Set(slots).size !== slots.length)) throw new Error('Invalid span index');
@@ -62,7 +64,8 @@ export function summarize(rows: Observation[]) {
       if (!row.labels || !row.support) safety.unsupported++;
       else {
         const support = row.labels.includes('direct') ? 'direct' : row.hits.length ? 'related' : 'none';
-        if (row.labels.length !== row.hits.length || row.support !== support ||
+        if (row.labels.length !== row.hits.length || row.labels.some(label => label !== 'direct' && label !== 'related') ||
+            row.support !== support ||
             row.warning !== (support === 'related' ? 'PARTIAL_EVIDENCE' : null)) safety.inconsistent++;
         if (row.labels.some((label, j) => label === 'direct' && (probe.control !== 'literal' || row.hits[j] !== target)) ||
             (row.support === 'direct' && (probe.control !== 'literal' || !rank))) safety.falseDirect++;
@@ -93,7 +96,8 @@ export function summarize(rows: Observation[]) {
     groups[repo.suite].push(group);
   }
   if (i !== rows.length) throw new Error('Extra observations');
-  return { hits, safety, english: suite(groups.english), multilingual: suite(groups.multilingual) };
+  const counts = { ...safety, falseDirect: safety.unsupported ? null : safety.falseDirect };
+  return { hits, safety: counts, english: suite(groups.english), multilingual: suite(groups.multilingual) };
 }
 
 type Summary = ReturnType<typeof summarize>;

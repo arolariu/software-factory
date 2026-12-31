@@ -32,6 +32,17 @@ if (experiment === '--dry' && !requested.length) {
   if (!test('evals/runners/capture.test.ts')) process.exitCode = 1;
 } else if (experiment === 'replay' && !requested.length) {
   if (!test('evals/runners/replay.test.ts')) process.exitCode = 1;
+} else if (experiment === 'ranking') {
+  originals();
+  candidates();
+  const { recipes: shipping } = await import('../../src/server/slices/repository-information/model-catalog.js');
+  const supported = ['bge', ...shipping.map(pack => pack.id)];
+  if (supported.some(id => !defaults.includes(id))) throw new Error('Unqualified shipping recipe');
+  if (!test('evals/scorers/evaluation-v4.test.ts')) throw new Error('Changed historical inputs');
+  if (!test('evals/runners/replay.test.ts')) process.exitCode = 1;
+  for (const id of requested.length ? requested : supported) {
+    if (!supported.includes(id) || !test('evals/runners/ranking.test.ts', id)) process.exitCode = 1;
+  }
 } else if (experiment === 'embedding') {
   for (const { id } of inputs) if (!test('evals/runners/embedding.test.ts', id)) process.exitCode = 1;
 } else if (experiment === 'production') {
@@ -40,6 +51,6 @@ if (experiment === '--dry' && !requested.length) {
   }
   if (!requested.length && !test('evals/runners/production.test.ts', 'handoff')) process.exitCode = 1;
 } else {
-  console.error('Usage: npm run eval -- --dry | --smoke | historical | originals | capture | replay | embedding [recipe ...] | production [recipe ...]');
+  console.error('Usage: npm run eval -- --dry | --smoke | historical | originals | capture | replay | ranking [recipe ...] | embedding [recipe ...] | production [recipe ...]');
   process.exitCode = 2;
 }

@@ -545,6 +545,11 @@ It rechecks the digest of a selected Markdown span and returns its exact
 UTF-8 byte range. For a declaration it returns just the sanitized signature.
 Neither the handle nor an evidence ID grants access by itself.
 
+The [offline ranking evaluation](../../evals/README.md#ranking-v1) separates
+discovery, pre-admission order and exact resolved evidence. It compares
+each model against frozen original readers, independently of fixed
+candidate replays. Historical regressions are not calibration inputs.
+
 #### Offline embedding
 
 The [local encoder](../../src/server/slices/repository-information/embeddings.ts)

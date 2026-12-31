@@ -57,6 +57,38 @@ Reversing the input order must not change a result. Compare the ignored
 This rank-only diagnostic does not measure read safety, exclusions or
 resolvability and cannot substitute for end-to-end gates.
 
+### End-to-end comparison
+
+With the original BGE prerequisites above and `SF_EVAL_MODELS` set to the
+prepared directory described below, run `npm run eval -- ranking`. It
+verifies historical pins, runs the fixed replay, and launches an isolated
+process for the BGE control and each shipping catalog recipe. An explicit
+`npm run eval -- ranking granite` runs only that recipe and the diagnostics;
+one recipe is not a full release gate. A failed recipe or missing dependency
+returns nonzero. The runner never provisions a model from the network.
+
+The fresh comparison uses the same synthetic source and publication adapter
+as the original measurements. It runs the actual v5 indexer, authorized
+discovery, `search` and `resolve`, with a separately seeded verified CPU
+runtime for each shipping model. Controlled BGE uses the archived #212
+encoder, not a selectable product recipe. The warm repeat must agree
+exactly and adds no samples. Connector transport parity remains a separate
+composition test, not a second set of scores. Historical v4 English and
+multilingual answers are remeasured separately, without gating on quality.
+
+Check `evals/reports/ranking-<recipe>.json` for candidate recall,
+pre-admission and final scores, per-direction and per-repository results,
+costs and failures. English gates apply to BGE and every shipping recipe;
+multilingual quality gates apply separately to each shipping recipe, not
+to BGE. Safety requires literal names first, no false direct claims, no
+excluded copies, negative abstention and partial answers with a warning.
+Search/resolve timings are wall-clock milliseconds on synthetic Git,
+including every successful selection in the first pass; the first search
+includes hydration. Retained bytes are the indexer's measured corpus charge
+plus the eight-grant reserve, not JS heap. RSS includes the test process and
+worker; model bytes include the notice. See the separate embedding checks
+for CPU qualification and real connector costs.
+
 ## Encoder qualification
 
 Run from the repository root with the project's pinned Node and npm:
