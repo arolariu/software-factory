@@ -199,7 +199,10 @@ export function createConfiguredPortal(
       const { host } = connection.target;
       const api = coordinator.client(connection, token, owner, id, 6 * 1024 ** 2, 32 * 1024 ** 2, subject);
       const verified = githubSourceMetadata(await api.request(''));
-      if (verified.repositoryId !== connection.repositoryId) throw new ApiFailure('NOT_FOUND');
+      if (verified.repositoryId !== connection.repositoryId) {
+        repositoryInformation.clearRetry(id);
+        throw new ApiFailure('NOT_FOUND');
+      }
       observed?.(verified.observation);
       const registration = setup.registry.registration(host, 'repository');
       const profile = await transport.verifyIdentity(registration, await identity.readTokens(connection.grantId, owner), null);

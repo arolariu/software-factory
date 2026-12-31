@@ -83,6 +83,16 @@ it('rejects stale defaults, binding replacement and invalid combinations', async
   expect(state).toMatchObject({ reads: 0, lists: 0, writes: 0 });
 });
 
+it('returns the exact source ref through authenticated status without trimming Unicode whitespace', async () => {
+  const { app, headers, url, reader, state } = await authenticatedRoutes();
+  onTestFinished(async () => { await app.close(); });
+  const ref = 'refs/heads/reviewed\u00a0';
+  reader.pin = async () => ({ repositoryId: '42', ref, commit: state.source });
+  const status = await app.inject({ url, headers });
+  expect(status.statusCode).toBe(200);
+  expect(status.json().source.ref).toBe(ref);
+});
+
 it('does not download on listing, settings, or unconfirmed review', async () => {
   const { app, headers, url, state, deps, discover, reader } = await authenticatedRoutes(
     new Map([['a.ts', 'export class A {}'], ['src/b.ts', 'export class B {}']]));

@@ -549,7 +549,7 @@ export function operations(deps: InformationDeps, store: Store, reader: ReturnTy
   const active = new Map<string, Job>();
   const { retry, reviews } = reader.observer;
   const read: Observer = observe.bind(null, deps, reader.observer);
-  let reviewing = new AbortController();
+  const reviewing = new Map<AbortController, string>();
   let epoch = 0;
   let inspection = 0;
   function guarded<Args extends unknown[], Result>(operation: (owner: Requester, id: string, ...args: Args) => Promise<Result>) {
@@ -566,7 +566,16 @@ export function operations(deps: InformationDeps, store: Store, reader: ReturnTy
   }
   async function discover(owner: Requester, id: string, signal: AbortSignal, page?: InformationPageDto,
     session?: string): Promise<InformationDiscoveryDto> {
-    const combined = AbortSignal.any([signal, reviewing.signal, AbortSignal.timeout(30_000)]);
+    const controller = new AbortController();
+    reviewing.set(controller, id);
+    try {
+      const combined = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(30_000)]);
+      return await discoverPage(owner, id, combined, page, session);
+    } finally {
+      reviewing.delete(controller);
+    }
+  }
+  async function discoverPage(owner: Requester, id: string, combined: AbortSignal, page?: InformationPageDto, session?: string) {
     const ctx = await read(owner, id, combined, session);
     combined.throwIfAborted();
     if (!ctx.writable && (await describe(deps, store, ctx)).reason !== 'ADOPTION_REQUIRED') throw new WriteDenied('ACCESS_DENIED');
@@ -745,9 +754,9 @@ export function operations(deps: InformationDeps, store: Store, reader: ReturnTy
       reader.stop();
       retry.clear();
     }
-    reviewing.abort();
-    reviewing = new AbortController();
-    reviews.clear();
+    for (const [controller, connection] of reviewing) if (!id || id === connection) controller.abort();
+    if (id) reviews.invalidate(id);
+    else reviews.clear();
   }
   function stop() {
     epoch++;

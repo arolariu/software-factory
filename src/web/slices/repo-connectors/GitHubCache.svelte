@@ -40,7 +40,7 @@
     {#if error}{error}
     {:else if !status}Checking
     {:else if status.state === 'preparing'}Downloading Git history
-    {:else if status.state === 'idle'}Not downloaded
+    {:else if status.state === 'idle'}Not verified
     {:else if status.state === 'failed'}
       {status.problem === 'CACHE_FULL' ? 'Check disk space and the 2 GiB repository limit.' : 'Download failed. Check Git, network and repository access.'}
     {:else if status.information === 'failed'}Source ready. The index branch could not be downloaded.

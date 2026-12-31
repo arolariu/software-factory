@@ -59,6 +59,7 @@ it.each(['late reply', 'aborted fetch'])('retires a retry when the owner closes 
 });
 
 it.each([
+  [{ generation: 1, state: 'idle' }, 'Not verified'],
   [{ generation: 1, state: 'idle' }, 'Download repository'],
   [{ generation: 1, state: 'ready', information: 'absent' }, 'Refresh local copy'],
   [{ generation: 1, state: 'failed', problem: 'FETCH_FAILED' }, 'Check Git, network'],
