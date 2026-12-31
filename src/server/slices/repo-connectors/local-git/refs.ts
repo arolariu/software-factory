@@ -10,7 +10,7 @@ const zero = '0'.repeat(40);
 export const objectId = /^[a-f0-9]{40}$/;
 
 export function branchRef(branch: string): string {
-  if (!branch || /[\s\0\\~^:?*[\x7f]/u.test(branch) || branch.includes('..') ||
+  if (!branch || /[\x00-\x20\\~^:?*[\x7f]/u.test(branch) || branch.includes('..') ||
     branch.includes('@{') || branch.startsWith('-') || branch.endsWith('.') ||
     branch.split('/').some((part) => !part || part.startsWith('.') || part.endsWith('.lock'))) {
     throw new ApiFailure('INVALID_REQUEST');

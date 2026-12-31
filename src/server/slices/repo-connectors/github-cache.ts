@@ -84,7 +84,7 @@ async function refresh(entry: Entry, url: string, token: string | undefined) {
   const { dir, controller: { signal } } = entry;
   const options = { signal, ...(token && { githubToken: token }) };
   const remote = await bareText(dir, ['ls-remote', '--symref', '--', url, 'HEAD', infoRef], options);
-  const branch = /^ref: refs\/heads\/(.+)\tHEAD$/mu.exec(remote)?.[1];
+  const branch = /^ref: refs\/heads\/([^\r\n\t]+)\tHEAD$/mu.exec(remote)?.[1];
   const source = /^([a-f0-9]{40})\tHEAD$/mu.exec(remote)?.[1];
   if (!branch || !source || branch === INFORMATION_BRANCH) throw new Error('SOURCE_CHANGED');
   const ref = branchRef(branch);

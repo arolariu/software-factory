@@ -131,7 +131,7 @@ export function createConfiguredPortal(
   const coordinator = createGitHubAccessCoordinator({ resolve: resolveGitHub, fetcher: request, now: Date.now });
   function deny(id: string, owner: Requester, generation: number) {
     const denied = identity.markConnectionDenied(id, owner, generation);
-    if (denied) { repositoryInformation.clearRetry(); cleanCaches(); }
+    if (denied) { repositoryInformation.clearRetry(id); cleanCaches(); }
     return denied;
   }
   const githubCache = setup.repositoriesRoot ? createGitHubCache(setup.repositoriesRoot, (owner, id) => {
@@ -155,7 +155,7 @@ export function createConfiguredPortal(
     return token;
   }) : undefined;
   function connected(owner: Requester, id: string) {
-    repositoryInformation.clearRetry();
+    repositoryInformation.clearRetry(id);
     workers.initializeArtifactBranch(owner, id);
     if (githubCache) void Promise.resolve().then(() => githubCache.prepare(owner, id))
       .catch(error => logEvent('warn', 'REPOSITORY_PREPARATION_FAILED', {}, error));
@@ -194,7 +194,10 @@ export function createConfiguredPortal(
       const { host } = connection.target;
       const api = coordinator.client(connection, token, owner, id, 6 * 1024 ** 2, 32 * 1024 ** 2, subject);
       const verified = githubSourceMetadata(await api.request(''));
-      if (verified.repositoryId !== connection.repositoryId) throw new ApiFailure('NOT_FOUND');
+      if (verified.repositoryId !== connection.repositoryId) {
+        repositoryInformation.clearRetry(id);
+        throw new ApiFailure('NOT_FOUND');
+      }
       observed?.(verified.observation);
       const registration = setup.registry.registration(host, 'repository');
       const profile = await transport.verifyIdentity(registration, await identity.readTokens(connection.grantId, owner), null);
@@ -593,7 +596,7 @@ export function createConfiguredPortal(
     disconnectRepository(connectionId: string, requester: Requester) {
       if (localGit?.resolve(connectionId, requester)) localGit.disconnect(connectionId, requester);
       else identity.disconnectRepository(connectionId, requester);
-      repositoryInformation.clearRetry();
+      repositoryInformation.clearRetry(connectionId);
       if (githubCache) cleanCaches();
     },
     transport,
