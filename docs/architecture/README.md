@@ -493,7 +493,8 @@ its vectors. Indexing, verification and search share one bounded encoder
 runtime. A failed channel fails the query rather than returning partial
 observations. If the query encoder is unavailable, the reader still checks
 the live binding. A full encoder queue alone does not retire the snapshot,
-other readers or existing grants.
+other readers or existing grants. This includes grants issued while a cold
+read of an adopted snapshot rechecks the binding after an encoder failure.
 
 Query exclusions remove evidence IDs, entire source IDs and equivalent
 copies before channel limits and traversal. Approved corpus statistics stay

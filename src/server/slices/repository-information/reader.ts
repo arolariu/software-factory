@@ -208,9 +208,11 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
       request.cacheKey = knownKeys(owner, id).find(key => key.digest === ctx.cacheKey) ??
         { id, owner: owner.id, digest: ctx.cacheKey, model: ctx.descriptor, binding: ctx.binding };
       const data = await cache.get(request.cacheKey, ctx, signal, purpose === 'resolve').catch(async (error: unknown) => {
-        // Cold adoption can fail in the encoder before search has a lease to verify.
-        if (purpose === 'search' && ctx.adopted && failure(error) === 'MODEL_UNAVAILABLE') await ctx.verify();
-        throw error;
+        if (!ctx.adopted || failure(error) !== 'MODEL_UNAVAILABLE') throw error;
+        // Another reader can hydrate this key during the recheck. Only a failed
+        // binding check can retire its grants, not this reader's encoder overload.
+        await ctx.verify();
+        throw new EvidenceFailure('MODEL_UNAVAILABLE');
       });
       borrowed = data;
       ctx.check();

@@ -205,6 +205,42 @@ it('rechecks access when the encoder fails during cold verification of an adopte
   expect(state.writes).toBe(1);
 });
 
+it.each([
+  ['search', 'MODEL_UNAVAILABLE'], ['candidates', 'MODEL_UNAVAILABLE'],
+  ['search', 'ACCESS_DENIED'], ['search', 'STALE'],
+] as const)('keeps a sibling grant only on unchanged authority during cold %s recheck: %s', async (method, reason) => {
+  const { index, connect, adopt, owner, deps, state, reader } = await fixture();
+  await index();
+  const id = 'adopter';
+  connect(id);
+  await adopt(id, 'approve');
+  const query = { text: '海温' };
+  const { access } = deps;
+  const { source } = state;
+  let sibling: EvidenceSelection | undefined;
+  using probe = vi.spyOn(deps, 'access');
+  const encoder = await deps.embedding.open(signal);
+  using encode = vi.spyOn(encoder, 'encode');
+  encode.mockImplementationOnce(async () => {
+    probe.mockImplementationOnce(async (...args) => {
+      // A second request hydrates the same key before the first recheck completes.
+      const grant = await reader.search(owner, id, query, signal);
+      sibling = { snapshot: grant.snapshot!, id: grant.hits[0]!.id };
+      if (reason === 'ACCESS_DENIED') state.allowed = false;
+      if (reason === 'STALE') state.source = 'c'.repeat(40);
+      return access(...args);
+    });
+    throw new Error('MODEL_UNAVAILABLE');
+  });
+  expect(await reader[method](owner, id, query, signal)).toMatchObject({ reason, snapshot: null });
+  state.allowed = true;
+  state.source = source;
+  expect(sibling).toBeDefined();
+  const resolved = reader.resolve(owner, id, sibling!, signal);
+  if (reason === 'MODEL_UNAVAILABLE') await expect(resolved).resolves.toMatchObject({ text: '海温(valeur)' });
+  else await expect(resolved).rejects.toMatchObject({ code: 'UNVERIFIED' });
+});
+
 it('checks consent before releasing a ranking failure and never retries ranking on the error path', async () => {
   const { service, owner, id, index, deps } = await fixture();
   onTestFinished(service.stop);
