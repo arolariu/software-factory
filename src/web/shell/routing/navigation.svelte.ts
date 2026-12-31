@@ -88,7 +88,8 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
     replay = null;
     // A link back to the base page re-enters it, even from a shallow tab.
     // A scoped history traversal can restore a different queue at the same URL.
-    const fragment = next.pathname === original.pathname && next.search === original.search &&
+    // Repository fragments select distinct editors, even at an identical path and query.
+    const fragment = router.route.page !== 'repositories' && next.pathname === original.pathname && next.search === original.search &&
       next.hash !== original.hash && (delta ? !router.route.scoped : !!next.hash);
     const allowed = approved || fragment || confirmLeave();
     if (allowed !== true) {

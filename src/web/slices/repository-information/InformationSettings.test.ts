@@ -139,6 +139,40 @@ it('guards picker, tab, connect, defaults and route changes and restores keyboar
   await expect.element(checkbox('TypeScript')).toBeChecked();
 });
 
+it('guards same-query editor links and Back without losing the previous entry or trapping the skip link', async () => {
+  show();
+  const path = '/repositories?connection=one';
+  const link = document.createElement('a');
+  link.href = `${path}#defaults`;
+  root.append(link);
+  await checkbox('C#').click();
+  link.click();
+  await button('Keep editing').click();
+  expect(location.hash).toBe('#information');
+  await expect.element(checkbox('C#')).not.toBeChecked();
+  (root.querySelector('a[href="#workspace"]') as HTMLAnchorElement).click();
+  await expect.element(page.getByRole('main')).toHaveFocus();
+  await expect.element(checkbox('C#')).not.toBeChecked();
+  link.click();
+  const discard = page.getByRole('dialog').getByRole('button', { name: 'Discard changes' });
+  await discard.click();
+  await expect.element(button('Back to repositories')).toBeVisible();
+  await checkbox('Markdown').click();
+  history.back();
+  await button('Keep editing').click();
+  await expect.poll(() => location.hash).toBe('#defaults');
+  await expect.element(checkbox('Markdown')).not.toBeChecked();
+  history.back();
+  await discard.click();
+  await expect.element(review).toBeEnabled();
+  expect(location.hash).toBe('#information');
+  await checkbox('TypeScript').click();
+  history.forward();
+  await button('Keep editing').click();
+  await expect.poll(() => location.hash).toBe('#information');
+  await expect.element(checkbox('TypeScript')).not.toBeChecked();
+});
+
 it('requires a new Factory impact preview for every change and saves its exact digest', async () => {
   const digest = 'e'.repeat(64);
   const writes = show(url => url.endsWith('/preview') ? Response.json({ version: 1, digest, affected: [

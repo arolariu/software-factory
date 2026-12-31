@@ -107,8 +107,32 @@
   }
 
   $effect(() => { address = shell.url; });
-  onMount(() => shell.guardLeave?.(() => information?.unsaved() ? 'unsaved Information settings' :
-    repo.trim() ? 'an unsaved repository URL' : false));
+  onMount(() => {
+    // Kit handles native hash links and their shallow history without beforeNavigate.
+    window.addEventListener('click', followFragment, { capture: true, signal: lifetime.signal });
+    return shell.guardLeave?.(() => information?.unsaved() ? 'unsaved Information settings' :
+      repo.trim() ? 'an unsaved repository URL' : false);
+  });
+
+  function fragmentLink(target: EventTarget | null) {
+    const link = target instanceof Element && target.closest('a[href]');
+    if (!(link instanceof HTMLAnchorElement) || (link.target && link.target !== '_self') || link.hasAttribute('download')) return;
+    if (link.origin === address.origin && link.pathname === address.pathname && link.search === address.search &&
+      link.href.includes('#')) return link;
+  }
+
+  function followFragment(event: MouseEvent) {
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = fragmentLink(event.target);
+    if (!link) return;
+    const anchor = document.getElementById(link.hash.slice(1));
+    event.preventDefault();
+    if (anchor) {
+      // A skip link moves focus, not the repository section encoded in the address.
+      anchor.focus();
+      anchor.scrollIntoView();
+    } else if (link.hash !== address.hash) shell.navigate(link.href);
+  }
 
   async function mayLeave() {
     const editor = information;

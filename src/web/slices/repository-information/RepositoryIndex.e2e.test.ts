@@ -86,6 +86,43 @@ test(`requires a reviewed choice and explicit confirmation on ${provider}`, asyn
 });
 }
 
+test('guards repository editors across native hash links and Kit history', async ({ page, signedInOrigin }) => {
+  await page.route('**/api/connections', route => route.fulfill({ json: { items: repositories } }));
+  await page.route('**/api/access-checks', route => route.fulfill({ status: 503 }));
+  await page.route('**/api/connections/one/repository-information', route => route.fulfill({ json: indexStatus }));
+  await page.route('**/api/connections/one/repository-information/configuration', route => route.fulfill({ json: configuration }));
+  await page.route('**/api/repository-information/defaults', route => route.fulfill({ json: defaults }));
+  await page.route('**/api/repository-information/packs', route => route.fulfill({ json: storage }));
+  await page.goto(`${signedInOrigin}/repositories?connection=one#information`);
+  const field = page.getByRole('checkbox', { name: 'Markdown' });
+  const keep = page.getByRole('button', { name: 'Keep editing' });
+  const discard = page.getByRole('dialog').getByRole('button', { name: 'Discard changes' });
+  await field.press('Space');
+  await page.evaluate(() => {
+    const link = document.createElement('a');
+    link.href = '#defaults';
+    link.textContent = 'Defaults link';
+    document.querySelector('main')!.append(link);
+  });
+  const link = page.getByRole('link', { name: 'Defaults link' });
+  await link.press('Enter');
+  await keep.press('Enter');
+  await expect(field).not.toBeChecked();
+  await link.press('Enter');
+  await discard.press('Enter');
+  await expect(page).toHaveURL(/\?connection=one#defaults$/);
+  await expect(page.getByRole('button', { name: 'Back to repositories' })).toBeVisible();
+  await field.press('Space');
+  await page.goBack();
+  await keep.press('Enter');
+  await expect(page).toHaveURL(/\?connection=one#defaults$/);
+  await expect(field).not.toBeChecked();
+  await page.goBack();
+  await discard.press('Enter');
+  await expect(page).toHaveURL(/\?connection=one#information$/);
+  await expect(field).toBeChecked();
+});
+
 test('keeps Information costs beside the editor or before its actions', async ({ page, signedInOrigin }, testInfo) => {
   await page.route('**/api/connections', route => route.fulfill({ json: { items: repositories } }));
   await page.route('**/api/access-checks', route => route.fulfill({ status: 503 }));
