@@ -1,22 +1,27 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson } from '../../core/security/digest.js';
 import * as telemetry from '../../core/telemetry/logger.js';
+import { sanitizeAttributes } from '../../core/telemetry/sanitize.js';
 import { ProviderFailure } from '../artifacts/module.js';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
 import { cpuFixture, syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture, reviewAll } from './evaluation.test-helper.js';
 import { githubPublication } from './github-publication.js';
 import { githubSource } from './github-source.js';
-import { createRepositoryInformationModule } from './module.js';
+import { recipes } from './model-catalog.js';
+import { createRepositoryInformationModule, defaultRankingPolicy } from './module.js';
 import { operations } from './operations.js';
 import { treeDigest } from './publication.js';
+import * as ranking from './ranking.js';
+import { fixtureRanking } from './ranking.test-helper.js';
 import { evidenceReader } from './reader.js';
 import * as retrieval from './retrieval.js';
-import { grantBytes } from './selection.js';
+import { EvidenceFailure, grantBytes } from './selection.js';
 import * as snapshots from './snapshot.js';
 import { validateSnapshot } from './snapshot.js';
 import { informationStore } from './store.js';
@@ -63,6 +68,368 @@ function pauseTree(git: Awaited<ReturnType<InformationDeps['access']>>['git']) {
   });
   return { started: started.promise, resume: finish.resolve };
 }
+
+it('copies both policies before access and never opens a disabled semantic channel or grants truncated hits', async () => {
+  const { service, owner, id, index, deps } = await fixture(new Map([
+    ['one.js', 'export function WindUp() {}'], ['two.js', 'export function Unwind() {}'],
+  ]));
+  onTestFinished(service.stop);
+  await index();
+  const channels = { ...retrieval.defaultRetrievalPolicy, semantic: false, lexical: false, graph: false };
+  const adapter = fixtureRanking();
+  const settings = { ...adapter.defaults(channels), limit: 1 };
+  const policy = { ...settings, weights: { ...settings.weights } };
+  const input = { text: 'WindUp', expanded: ['Unwind'] };
+  using access = vi.spyOn(deps, 'access');
+  using open = vi.spyOn(deps.embedding, 'open');
+  for (const invalid of [{ ...settings, limit: 21 }, { ...settings, threshold: NaN }, adapter.defaults()]) {
+    await expect(service.search(owner, id, input, signal, channels, invalid)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  expect(access).not.toHaveBeenCalled();
+  const pending = service.search(owner, id, input, signal, channels, policy);
+  channels.semantic = true;
+  policy.limit = 20;
+  policy.weights.exact = 0;
+  const result = await pending;
+  expect(result.hits.map(hit => hit.title)).toEqual(['WindUp']);
+  channels.semantic = false;
+  const all = await service.search(owner, id, input, signal, channels);
+  expect(all.hits.map(hit => hit.title)).toEqual(['WindUp', 'Unwind']);
+  expect(open).not.toHaveBeenCalled();
+  const resolve = (index: number) => service.resolve(owner, id, { snapshot: result.snapshot!, id: all.hits[index]!.id }, signal);
+  await expect(resolve(1)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await expect(resolve(0)).resolves.toMatchObject({ text: 'WindUp()' });
+});
+
+it('validates explicit ranking against the connection adapter before using its scores', async () => {
+  const encoder = syntheticEncoder();
+  const adapter = ranking.rankingAdapter(encoder.descriptor, { model: 'local', threshold: 0.85, corroboration: 0.7 });
+  const selected = { ...syntheticEmbedding(encoder), ranking: adapter };
+  const binding = { ...syntheticEmbedding(), forConnection: () => selected };
+  const { service, owner, connectionId: id, index } = await evaluationFixture(texts, binding);
+  onTestFinished(service.stop);
+  await index();
+  const policy = { ...adapter.defaults() };
+  const pending = service.search(owner, id, { text: '海温' }, signal, retrieval.defaultRetrievalPolicy, policy);
+  policy.threshold = 0.5;
+  expect(await pending).toMatchObject({ reason: null, support: 'direct' });
+  await expect(service.search(owner, id, { text: '海温' }, signal, retrieval.defaultRetrievalPolicy, policy))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+});
+
+it('binds the selected admission profile to the checked recipe, not the process default or caller', async () => {
+  const files = new Map([['music.md', '# Orchestra\nStrings and woodwinds']]);
+  const encoder = syntheticEncoder();
+  encoder.similarity = () => 0.55;
+  const pack = recipes.find(recipe => recipe.id === 'bekko8')!;
+  const selected = syntheticEmbedding({ ...encoder, descriptor: pack.descriptor });
+  const binding = { ...syntheticEmbedding(), forConnection: () => selected };
+  const { service, owner, connectionId: id, index } = await evaluationFixture(files, binding);
+  onTestFinished(service.stop);
+  await index();
+  const input = { text: '乐器' };
+  const search = (model: string, threshold: number) => service.search(owner, id, input, signal, retrieval.defaultRetrievalPolicy,
+    { ...defaultRankingPolicy(model), threshold });
+  const result = await service.search(owner, id, input, signal);
+  expect(result).toMatchObject({ reason: null, support: 'related', warning: 'PARTIAL_EVIDENCE' });
+  await expect(search('granite', 0.9)).resolves.toMatchObject({ reason: 'INCOMPATIBLE', hits: [], snapshot: null });
+  await expect(search('bekko8', 0.8)).resolves.toMatchObject({ reason: 'BELOW_THRESHOLD', hits: [], snapshot: null });
+  await expect(service.resolve(owner, id, { snapshot: result.snapshot!, id: result.hits[0]!.id }, signal))
+    .resolves.toMatchObject({ text: files.get('music.md') });
+});
+
+it('rejects unknown input recipes rather than using a known model threshold', async () => {
+  const descriptor = { ...recipes[0]!.descriptor, inputRecipe: 'f'.repeat(64) };
+  const embedding = syntheticEmbedding({ ...syntheticEncoder(), descriptor });
+  const { service, owner, connectionId: id, index } = await evaluationFixture(texts, embedding);
+  onTestFinished(service.stop);
+  await index();
+  await expect(service.search(owner, id, { text: '海温' }, signal)).resolves.toMatchObject({
+    reason: 'INCOMPATIBLE', hits: [], snapshot: null,
+  });
+});
+
+it.each(['unbound', 'changed'] as const)('rejects %s synthetic descriptors before granting exact hits', async mode => {
+  const encoder = syntheticEncoder();
+  const descriptor = { ...encoder.descriptor };
+  const embedding = syntheticEmbedding({ ...encoder, descriptor });
+  const binding = mode === 'unbound' ? { descriptor, open: embedding.open } : embedding;
+  if (mode === 'changed') descriptor.assetDigest = 'c'.repeat(64);
+  const { service, owner, connectionId: id, index } = await evaluationFixture(texts, binding);
+  onTestFinished(service.stop);
+  expect((await index()).state).toBe('current');
+  await expect(service.search(owner, id, { text: '海温' }, signal)).resolves.toMatchObject({
+    reason: 'INCOMPATIBLE', hits: [], snapshot: null,
+  });
+});
+
+it('rejects conflicting release and adapter bindings, including pack drift during search', async () => {
+  const pack = recipes[0]!;
+  const encoder = { ...syntheticEncoder(), descriptor: pack.descriptor };
+  const embedding = syntheticEmbedding(encoder);
+  const { service, owner, connectionId: id, index, deps } = await evaluationFixture(texts, embedding);
+  onTestFinished(service.stop);
+  expect((await index()).state).toBe('current');
+  const search = () => service.search(owner, id, { text: '海温' }, signal);
+  const denied = { reason: 'INCOMPATIBLE', hits: [], snapshot: null };
+  deps.embedding = { ...embedding, ranking: ranking.rankingAdapter(pack.descriptor, fixtureRanking().defaults()) };
+  await expect(search()).resolves.toMatchObject(denied);
+  deps.embedding = { ...embedding, pack: recipes[1]! };
+  await expect(search()).resolves.toMatchObject(denied);
+  deps.embedding = { ...embedding, pack };
+  await expect(search()).resolves.toMatchObject({ support: 'direct' });
+  const original = encoder.query;
+  encoder.query = (...args) => {
+    deps.embedding = { ...embedding, pack: { ...pack, descriptor: recipes[1]!.descriptor } };
+    return original(...args);
+  };
+  await expect(search()).resolves.toMatchObject(denied);
+});
+
+it('authorizes only selected hits from one checked search, not rejected or truncated candidates', async () => {
+  const files = new Map([
+    ['first.js', 'export function TrimSail(angle) {}'], ['second.js', 'export function Unfurl() {}'],
+    ['note.md', '# Ocean'], ['extra.js', 'export function Fold() {}'],
+  ]);
+  const encoder = syntheticEncoder(2);
+  encoder.encode = async inputs => inputs.map(() => Float32Array.of(1, 0));
+  encoder.query = async () => Float32Array.of(0, 1);
+  const { service, owner, connectionId: id, deps, index } = await evaluationFixture(files, syntheticEmbedding(encoder));
+  onTestFinished(service.stop);
+  await index();
+  const input = { text: 'TrimSail', expanded: ['Unfurl', 'Fold'], limit: 1 };
+  const all = await service.candidates(owner, id, input, signal);
+  expect(all.candidates.length).toBe(4);
+  const excluded = [all.candidates.find(item => item.title === 'Fold')!.sourceId];
+  using access = vi.spyOn(deps, 'access');
+  using retrieve = vi.spyOn(retrieval, 'retrieve');
+  using query = vi.spyOn(encoder, 'query');
+  await expect(service.search(owner, id, { ...input, limit: 0 }, signal)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(access.mock.calls.length).toBe(0);
+  const request = service.search(owner, id, { ...input, excluded }, signal);
+  input.expanded.length = 0;
+  const result = await request;
+  expect([access.mock.calls.length, retrieve.mock.calls.length, query.mock.calls.length]).toEqual([2, 1, 1]);
+  expect(result.reason).toBeNull();
+  expect([result.hits.length, result.rejected]).toEqual([1, 1]);
+  expect(result.hits[0]!.title === 'TrimSail').toBe(true);
+  const resolve = (entry: string, exclusions: string[] = []) =>
+    service.resolve(owner, id, { id: entry, snapshot: result.snapshot!, excluded: exclusions }, signal)
+      .then(() => null, (error: unknown) => error instanceof EvidenceFailure ? error.code : 'unexpected');
+  const selected = result.hits[0]!.id;
+  expect(await resolve(selected)).toBe('ACCESS_DENIED');
+  for (const candidate of all.candidates) {
+    expect(await resolve(candidate.id, excluded)).toBe(candidate.id === selected ? null : 'ACCESS_DENIED');
+  }
+  const partial = await service.search(owner, id, { text: '`TrimSail` `Fold`', excluded }, signal);
+  expect(partial.support).toBe('related');
+  expect(partial.warning).toBe('PARTIAL_EVIDENCE');
+  expect(partial.gaps).toEqual([{ start: 12, end: 16 }]);
+  const blocked = await service.search(owner, id, { ...input, excluded: all.candidates.map(item => item.id) }, signal);
+  expect(blocked.reason).toBe('NO_MATCH');
+  expect(blocked.snapshot).toBeNull();
+});
+
+it('distinguishes an empty search index from a missing one without opening the encoder', async () => {
+  const { service, owner, id, index, deps, state } = await fixture(new Map([['guide.md', ' ']]));
+  onTestFinished(service.stop);
+  const search = () => service.search(owner, id, { text: 'TrimSail' }, signal);
+  expect((await search()).reason).toBe('NOT_INDEXED');
+  await index();
+  using open = vi.spyOn(deps.embedding, 'open');
+  const empty = await search();
+  expect(empty.reason).toBe('EMPTY');
+  expect(empty.snapshot).toBeNull();
+  expect(open.mock.calls.length).toBe(0);
+  expect(state.writes).toBe(1);
+});
+
+it('distinguishes no candidates and below threshold from failed or cancelled searches and permits retry', async () => {
+  const { service, owner, id, index, deps, state } = await fixture(new Map([['helm.js', 'export function TrimSail(angle) {}']]));
+  onTestFinished(service.stop);
+  const query = (text: string, cancel = signal) => service.search(owner, id, { text }, cancel);
+  await index();
+  expect((await query(' ')).reason).toBe('NO_MATCH');
+  const model = await deps.embedding.open(signal);
+  using encode = vi.spyOn(model, 'query');
+  encode.mockImplementationOnce(async () => {
+    throw new Error('MODEL_UNAVAILABLE');
+  });
+  expect((await query('TrimSail')).reason).toBe('MODEL_UNAVAILABLE');
+  const controller = new AbortController();
+  encode.mockImplementationOnce(async () => {
+    controller.abort();
+    throw controller.signal.reason;
+  });
+  expect((await query('TrimSail', controller.signal)).reason).toBe('CANCELLED');
+  const low = await query('breakwater');
+  expect(low.reason).toBe('BELOW_THRESHOLD');
+  expect([low.hits.length, low.rejected]).toEqual([0, 1]);
+  expect(low.snapshot).toBeNull();
+  expect((await query('TrimSail')).support).toBe('direct');
+  expect(state.writes).toBe(1);
+});
+
+it('rechecks the information head after ranking no hits and access after a failed model call', async () => {
+  const { service, owner, id, index, state, deps } = await fixture();
+  onTestFinished(service.stop);
+  await index();
+  const search = () => service.search(owner, id, { text: '海温' }, signal);
+  const head = state.head;
+  const rank = ranking.rank;
+  using finish = vi.spyOn(ranking, 'rank');
+  finish.mockImplementationOnce((...args) => {
+    const ranked = rank(...args);
+    state.head = 'c'.repeat(40);
+    return ranked;
+  });
+  const changed = await service.search(owner, id, { text: ' ' }, signal);
+  expect(changed.reason).toBe('STALE');
+  expect(changed.snapshot).toBeNull();
+  state.head = head;
+  const old = await search();
+  const encoder = await deps.embedding.open(signal);
+  using encode = vi.spyOn(encoder, 'query');
+  encode.mockImplementationOnce(async () => {
+    state.allowed = false;
+    throw new Error('MODEL_UNAVAILABLE');
+  });
+  const failed = await search();
+  expect(failed.reason).toBe('ACCESS_DENIED');
+  expect(failed.snapshot).toBeNull();
+  expect([failed.hits.length, failed.rejected, failed.gaps.length]).toEqual([0, 0, 0]);
+  state.allowed = true;
+  await expect(service.resolve(owner, id, { snapshot: old.snapshot!, id: old.hits[0]!.id }, signal))
+    .rejects.toMatchObject({ code: 'UNVERIFIED' });
+});
+
+it('rechecks access when the encoder fails during cold verification of an adopted index', async () => {
+  const { index, connect, adopt, owner, deps, state, reader } = await fixture();
+  await index();
+  connect('adopter');
+  await adopt('adopter', 'approve');
+  const search = () => reader.search(owner, 'adopter', { text: '海温' }, signal);
+  const encoder = await deps.embedding.open(signal);
+  using encode = vi.spyOn(encoder, 'encode');
+  encode.mockImplementationOnce(async () => {
+    state.allowed = false;
+    throw new Error('MODEL_UNAVAILABLE');
+  });
+  const denied = await search();
+  expect(denied.reason).toBe('ACCESS_DENIED');
+  expect(denied.snapshot).toBeNull();
+  expect(denied.hits.length).toBe(0);
+  state.allowed = true;
+  encode.mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  expect((await search()).reason).toBe('MODEL_UNAVAILABLE');
+  expect((await search()).support).toBe('direct');
+  expect(state.writes).toBe(1);
+});
+
+it.each([
+  ['search', 'MODEL_UNAVAILABLE'], ['candidates', 'MODEL_UNAVAILABLE'],
+  ['search', 'ACCESS_DENIED'], ['search', 'STALE'],
+] as const)('keeps a sibling grant only on unchanged authority during cold %s recheck: %s', async (method, reason) => {
+  const { index, connect, adopt, owner, deps, state, reader } = await fixture();
+  await index();
+  const id = 'adopter';
+  connect(id);
+  await adopt(id, 'approve');
+  const query = { text: '海温' };
+  const { access } = deps;
+  const { source } = state;
+  let sibling: EvidenceSelection | undefined;
+  using probe = vi.spyOn(deps, 'access');
+  const encoder = await deps.embedding.open(signal);
+  using encode = vi.spyOn(encoder, 'encode');
+  encode.mockImplementationOnce(async () => {
+    probe.mockImplementationOnce(async (...args) => {
+      // A second request hydrates the same key before the first recheck completes.
+      const grant = await reader.search(owner, id, query, signal);
+      sibling = { snapshot: grant.snapshot!, id: grant.hits[0]!.id };
+      if (reason === 'ACCESS_DENIED') state.allowed = false;
+      if (reason === 'STALE') state.source = 'c'.repeat(40);
+      return access(...args);
+    });
+    throw new Error('MODEL_UNAVAILABLE');
+  });
+  expect(await reader[method](owner, id, query, signal)).toMatchObject({ reason, snapshot: null });
+  state.allowed = true;
+  state.source = source;
+  expect(sibling).toBeDefined();
+  const resolved = reader.resolve(owner, id, sibling!, signal);
+  if (reason === 'MODEL_UNAVAILABLE') await expect(resolved).resolves.toMatchObject({ text: '海温(valeur)' });
+  else await expect(resolved).rejects.toMatchObject({ code: 'UNVERIFIED' });
+});
+
+it('checks consent before releasing a ranking failure and never retries ranking on the error path', async () => {
+  const { service, owner, id, index, deps } = await fixture();
+  onTestFinished(service.stop);
+  await index();
+  using finish = vi.spyOn(ranking, 'rank').mockImplementationOnce(() => {
+    deps.db.prepare("UPDATE repository_information_scope SET revision='changed' WHERE connection_id=?").run(id);
+    throw new Error('private diagnostic');
+  });
+  const result = await service.search(owner, id, { text: '海温' }, signal);
+  expect(result.reason).toBe('UNVERIFIED');
+  expect(result.snapshot).toBeNull();
+  expect(result.hits.length).toBe(0);
+  expect(finish.mock.calls.length).toBe(1);
+});
+
+it('keeps only sanitized aggregate search metrics on success and failure', async () => {
+  const { service, owner, id, index, deps } = await fixture(new Map([
+    ['helm.js', 'export function TrimSail(angle) {}'], ['guide.md', '# Tide\n[details](helm.js#TrimSail)'],
+  ]));
+  onTestFinished(service.stop);
+  await index();
+  const encoder = await deps.embedding.open(signal);
+  using events = vi.spyOn(telemetry, 'logEvent');
+  const search = () => service.search(owner, id, { text: 'TrimSail' }, signal);
+  const result = await search();
+  expect(result.support).toBe('direct');
+  using encode = vi.spyOn(encoder, 'query');
+  encode.mockRejectedValueOnce(new Error('private diagnostic'));
+  const failed = await search();
+  expect(failed.reason).toBe('FAILED');
+  expect([failed.rejected, failed.hits.length, failed.gaps.length]).toEqual([0, 0, 0]);
+  const logs = events.mock.calls;
+  expect(logs.length).toBe(2);
+  for (const [i, [level, event, attrs, error]] of logs.entries()) {
+    expect(event === 'INFORMATION_SEARCH').toBe(true);
+    expect(level).toBe('debug');
+    expect(error === undefined).toBe(true);
+    expect(Number.isFinite(attrs?.['duration_ms'])).toBe(true);
+    const expected = {
+      duration_ms: attrs!['duration_ms'], outcome: i ? 'FAILED' : 'direct', count: i ? 0 : 2, selected: i ? 0 : 1,
+      'search.policy_version': result.queryPolicyVersion, 'search.rejected': i ? 0 : 1,
+      'search.exact': i ? 0 : 1, 'search.lexical': i ? 0 : 1, 'search.semantic': i ? 0 : 2, 'search.graph': i ? 0 : 1,
+    };
+    expect(isDeepStrictEqual(attrs, expected)).toBe(true);
+    expect(isDeepStrictEqual(sanitizeAttributes(attrs!), expected)).toBe(true);
+  }
+});
+
+it('keeps a new folder out of search until explicitly reviewed and indexed', async () => {
+  const files = new Map([['first.js', 'export function TrimSail(angle) {}']]);
+  const { service, owner, id, index, state } = await fixture(files);
+  onTestFinished(service.stop);
+  await index();
+  files.set('new/extra.js', 'export function Unfurl() {}');
+  state.source = 'e'.repeat(40);
+  const search = () => service.search(owner, id, { text: 'Unfurl' }, signal);
+  expect((await search()).reason).toBe('STALE');
+  const review = await service.discover(owner, id, signal);
+  expect(review.groups.find(group => group.directory === 'new')?.approved).toBe(false);
+  const refreshed = await service.start(owner, id, {
+    action: 'reindex', generation: state.generation, expectedHead: state.head, expectedSource: review.source,
+    requestId: 'keep-approved', discovery: review.fingerprint, selected: review.groups.filter(g => g.approved).map(g => g.position),
+  });
+  expect(refreshed.state).toBe('current');
+  expect((await search()).hits.length).toBe(0);
+  await index();
+  expect((await search()).support).toBe('direct');
+});
 
 it('resolves every permitted ID, rejects changed refs and narrowed permissions before release', async () => {
   const bytes = Buffer.from('# 第一\r\nUn.\r\n# 海洋\r\nTempérature 🌊.\r\n');

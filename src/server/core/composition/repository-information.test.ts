@@ -10,10 +10,81 @@ import { connectedFixture } from '../../slices/repo-connectors/local-git/fixture
 import { createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { createConfiguredPortal } from './portal.js';
 import { legacySchemaText } from '../../slices/repository-information/legacy.js';
+import * as ranking from '../../slices/repository-information/ranking.js';
 import { cpuFixture, invalidTokenBatch, syntheticEmbedding, syntheticEncoder } from '../../slices/repository-information/encoder.test-helper.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
 
 vi.setConfig({ testTimeout: 300_000 });
+
+it('returns equivalent authorized evidence through GitHub and Classic Git', async () => {
+  const guide = '# Tide\nEstimer la marée.';
+  const encoder = syntheticEncoder(2);
+  encoder.encode = async inputs => inputs.map(text => text.includes('marée') ? Float32Array.of(1, 0) : Float32Array.of(0, 1));
+  encoder.query = async text => text === 'TrimSail' ? Float32Array.of(-1, 0) : Float32Array.of(1, 0);
+  const pair = await pairedRepositories(new Map([
+    ['README.md', guide], ['helm.js', 'export function TrimSail(angle) { return angle; }'],
+  ]), syntheticEmbedding(encoder));
+  const signal = new AbortController().signal;
+  async function run({ module, owner, id, index, pin, costs }: typeof pair.classic) {
+    const { records } = await index();
+    const before = costs();
+    const answerRanks = [], support = [], handles = [];
+    for (const [text, path, start, end, expected] of [
+      ['TrimSail', 'helm.js', 16, 24, 'TrimSail(angle)'],
+      ['tidal forecast', 'README.md', 0, Buffer.byteLength(guide), guide],
+    ] as const) {
+      const result = await module.search(owner, id, { text }, signal);
+      expect(result.reason).toBeNull();
+      expect(result.hits.length).toBe(1);
+      support.push(result.support);
+      handles.push(result.snapshot);
+      const hit = result.hits[0]!;
+      const item = await module.resolve(owner, id, { snapshot: result.snapshot!, id: hit.id }, signal);
+      const source = records.find(entry => entry.file.path === path)!;
+      expect(item.snapshot === result.snapshot && item.commit === pin.commit && item.blob === source.file.blob).toBe(true);
+      expect(item.id === source.records[0]!.id && item.kind === hit.kind && item.text === expected).toBe(true);
+      answerRanks.push(result.hits.findIndex(entry => entry.path === path && entry.start === start && entry.end === end &&
+        entry.id === item.id && item.path === path && item.start === start && item.end === end) + 1);
+    }
+    const after = costs();
+    expect([after.mutations, after.pushes, after.updates]).toEqual([before.mutations, before.pushes, before.updates]);
+    return { answerRanks, support, handles, networkCalls: after.networkCalls };
+  }
+  const classic = await run(pair.classic);
+  const github = await run(pair.github);
+  expect(classic.answerRanks).toEqual([1, 1]);
+  expect(classic.support).toEqual(['direct', 'related']);
+  expect(classic.answerRanks).toEqual(github.answerRanks);
+  expect(classic.support).toEqual(github.support);
+  expect(classic.networkCalls).toBe(0);
+  expect(github.networkCalls).toBeGreaterThan(0);
+  expect(new Set([...classic.handles, ...github.handles]).size).toBe(4);
+});
+
+it('withholds ranked hits after GitHub grant loss or a moving Classic target before release', async () => {
+  const pair = await pairedRepositories(new Map([['helm.js', 'export function TrimSail(angle) {}']]));
+  const signal = new AbortController().signal;
+  const rank = ranking.rank;
+  using finish = vi.spyOn(ranking, 'rank');
+  for (const adapter of [pair.github, pair.classic]) {
+    const { module, owner, id, index } = adapter;
+    await index();
+    let selected = 0;
+    finish.mockImplementationOnce((...args) => {
+      const ranked = rank(...args);
+      selected = ranked.hits.length;
+      if (adapter === pair.github) pair.deny();
+      else pair.edit(new Map([['helm.js', 'export function Fold() {}']]));
+      return ranked;
+    });
+    const unauthorized = await module.search(owner, id, { text: 'TrimSail' }, signal);
+    expect(selected).toBeGreaterThan(0);
+    expect(unauthorized.reason).toBe(adapter === pair.github ? 'ACCESS_DENIED' : 'STALE');
+    expect(unauthorized.snapshot).toBeNull();
+    expect(unauthorized.hits).toHaveLength(0);
+    expect(unauthorized.support).toBe('none');
+  }
+});
 
 it('pins the exact GitHub default even when trimming would select another valid branch', async () => {
   const pair = await pairedRepositories(new Map([['README.md', '# Ballast']]));

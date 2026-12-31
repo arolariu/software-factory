@@ -1,3 +1,6 @@
 *.sh text eol=lf
 Containerfile text eol=lf
+# The frozen comparison hashes the exact bytes of these synthetic inputs.
+evals/datasets/**/*.json text eol=lf
+evals/results/**/*.json text eol=lf
 catalog/languages/*.json text eol=lf

@@ -53,6 +53,17 @@ it.each(['ACCESS_DENIED', 'INCOMPATIBLE'] as const)('rechecks the binding on fai
   await expect(service.resolve(owner, id, first, signal)).rejects.toMatchObject({ code: 'UNVERIFIED' });
 });
 
+it('rechecks a failed ranked query without revoking an earlier discovery grant on encoder overload', async () => {
+  const { owner, id, service, deps, selection } = await fixture();
+  const first = await selection();
+  const encoder = await deps.embedding.open(signal);
+  vi.spyOn(encoder, 'query').mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  expect(await service.search(owner, id, { text: 'guide' }, signal)).toMatchObject({
+    reason: 'MODEL_UNAVAILABLE', hits: [], snapshot: null,
+  });
+  await expect(service.resolve(owner, id, first, signal)).resolves.toMatchObject({ text: 'guide' });
+});
+
 it.each(['author', 'generation', 'pin'])('retires a previous grant on %s drift even if the next reader probe fails', async field => {
   const { owner, id, service, access, deps, search, selection } = await fixture();
   const first = await selection();

@@ -38,8 +38,17 @@ import type { WorkItemDrafter, WorkItemFieldDrafter } from '../../slices/issues/
 import { planOf } from '../../slices/runs/fake-ports.test-helper.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
+const ranking = vi.hoisted(() => ({ calls: 0 }));
+vi.mock('../../slices/repository-information/ranking.js', async original => {
+  const actual = await original<typeof import('../../slices/repository-information/ranking.js')>();
+  return { ...actual, rank(...args: Parameters<typeof actual.rank>) {
+    ranking.calls++;
+    return actual.rank(...args);
+  } };
+});
 vi.mock('../../slices/repositories/documentation/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
 
+const startupRankCalls = ranking.calls;
 const origin = 'https://factory.example';
 
 it('signs in, connects and syncs through the app', async () => {
@@ -374,6 +383,8 @@ it('withholds a standalone PR review when repository access expires during the f
 });
 
 it('sends selected ADR context to the offline turn and falls back when documentation is missing or unavailable', async () => {
+  expect(startupRankCalls).toBe(0);
+  const before = ranking.calls;
   const open = vi.fn();
   process.on('worker', open);
   onTestFinished(() => { process.off('worker', open); });
@@ -393,6 +404,7 @@ it('sends selected ADR context to the offline turn and falls back when documenta
   const world = await teamRunPortal(() => ({ mode: 'off' }), draft);
   const information = world.auth.portal.slices.repositoryInformation!;
   using candidates = vi.spyOn(information, 'candidates');
+  using search = vi.spyOn(information, 'search');
   using resolve = vi.spyOn(information, 'resolve');
   try {
     const text = '# Webhook\n\nUse the outbox for webhook delivery.';
@@ -456,6 +468,8 @@ it('sends selected ADR context to the offline turn and falls back when documenta
       expect(sendAndWait.mock.calls[2]![0].prompt).toBe(ideaOnlyPrompt);
       expect(open).not.toHaveBeenCalled();
       expect(candidates).not.toHaveBeenCalled();
+      expect(search.mock.calls.length).toBe(0);
+      expect(ranking.calls).toBe(before);
       expect(resolve).not.toHaveBeenCalled();
       const docLogs = docLogExporter.getFinishedLogRecords().filter((r) => r.body === 'REPOSITORY_DOCUMENTATION_RETRIEVED');
       expect(docLogs.at(-1)).toMatchObject({

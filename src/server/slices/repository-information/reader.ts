@@ -5,18 +5,41 @@ import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { snapshotCache } from './cache.js';
 import { bindingDigest } from './discovery.js';
+import { recipes } from './model-catalog.js';
 import { contextChange, failure, knownHead, observationState, observe, requireBinding, scopeOf, selectionFor, withEncoder } from './operations.js';
+import { checkedRankingPolicy, defaultRankingPolicy, queryPolicyVersion, rank } from './ranking.js';
 import { checkedExclusions, checkedRetrievalPolicy, defaultRetrievalPolicy, maxReaders, retrievalChannels, retrieve } from './retrieval.js';
 import { EvidenceFailure, readSelection, selected } from './selection.js';
 import type { informationStore } from './store.js';
 import {
-  SourceFailure, type CandidateResult, type Corpus, type EvidenceQuery, type EvidenceSelection, type InformationDeps,
-  type ResolvedEvidence, type RetrievalPolicy, type SnapshotKey,
+  SourceFailure, type CandidateResult, type Corpus, type EvidenceCandidate, type EvidenceQuery, type EvidenceResult,
+  type EvidenceSelection, type InformationDeps,
+  type RankingAdapter, type RankingPolicy, type ResolvedEvidence, type RetrievalPolicy, type SnapshotKey,
 } from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>>;
 type Store = ReturnType<typeof informationStore>;
 type ActiveRead = { id: string; controller: AbortController; cacheKey?: SnapshotKey };
+
+function searchReason(corpus: Corpus, matches: readonly EvidenceCandidate[], hits: EvidenceResult['hits']): EvidenceResult['reason'] {
+  if (!corpus.entries.length) return 'EMPTY';
+  if (!matches.length) return 'NO_MATCH';
+  return hits.length ? null : 'BELOW_THRESHOLD';
+}
+
+function reportSearch(start: number, matches: readonly EvidenceCandidate[], result: EvidenceResult) {
+  const counts = { exact: 0, lexical: 0, semantic: 0, graph: 0 };
+  for (const match of matches) {
+    for (const { channel } of match.observations) counts[channel]++;
+  }
+  logEvent('debug', 'INFORMATION_SEARCH', {
+    duration_ms: performance.now() - start, outcome: result.reason ?? result.support,
+    count: matches.length, selected: result.hits.length, 'search.rejected': result.rejected,
+    'search.policy_version': result.queryPolicyVersion, 'search.exact': counts.exact,
+    'search.lexical': counts.lexical, 'search.semantic': counts.semantic, 'search.graph': counts.graph,
+  });
+  return result;
+}
 
 function denied(error: unknown) {
   return failure(error) === 'ACCESS_DENIED' || (error instanceof ApiFailure &&
@@ -49,11 +72,11 @@ function queryFailure(error: unknown, signal: AbortSignal): NonNullable<Candidat
 }
 
 function checkedQuery(query: EvidenceQuery): EvidenceQuery {
-  const limit = query.limit ?? 8;
-  if (query.text.length > 8192 || !Number.isInteger(limit) || limit < 1 || (query.expanded?.length ?? 0) > 32 ||
+  const { limit } = query;
+  if (query.text.length > 8192 || (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) || (query.expanded?.length ?? 0) > 32 ||
     query.expanded?.some(term => term.length > 128)) throw new ApiFailure('INVALID_REQUEST');
   const excluded = checkedExclusions(query.excluded);
-  return { text: query.text, limit, expanded: query.expanded?.slice() ?? [], excluded };
+  return { text: query.text, ...(limit !== undefined && { limit }), expanded: query.expanded?.slice() ?? [], excluded };
 }
 
 async function discover(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus, query: EvidenceQuery, signal: AbortSignal,
@@ -69,6 +92,44 @@ async function discover(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus
         !vector.every(Number.isFinite) || Math.abs(Math.hypot(...vector) - 1) > 1e-5) throw new Error('MODEL_UNAVAILABLE');
     return retrieve(corpus, query, signal, { policy, channels, model: { vector, similarity: encoder.similarity } });
   });
+}
+
+function rankingModel(embedding: InformationDeps['embedding'], descriptor: string) {
+  const { pack, ranking } = embedding;
+  if (ranking) {
+    if (pack || !ranking.matches(descriptor) || recipes.some(recipe => recipe.descriptor.modelId === embedding.descriptor.modelId)) {
+      throw new EvidenceFailure('INCOMPATIBLE');
+    }
+    return ranking.model;
+  }
+  const selected = recipes.find(recipe => canonicalJson(recipe.descriptor) === descriptor);
+  if (!selected || (pack && (pack.id !== selected.id || canonicalJson(pack.descriptor) !== descriptor))) {
+    throw new EvidenceFailure('INCOMPATIBLE');
+  }
+  return selected.id;
+}
+
+class InvalidRanking extends ApiFailure {}
+
+function checkedRanking(input: RankingPolicy | undefined, policy: RetrievalPolicy, adapter?: RankingAdapter) {
+  if (input === undefined) return;
+  try {
+    if (adapter && input.model === adapter.model) return adapter.checked(input, policy);
+    return checkedRankingPolicy(input, policy);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    throw new InvalidRanking('INVALID_REQUEST');
+  }
+}
+
+async function rankedDiscovery(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus, query: EvidenceQuery, signal: AbortSignal,
+  policy: RetrievalPolicy, channels: typeof retrievalChannels, input: RankingPolicy | undefined) {
+  const model = rankingModel(ctx.embedding, ctx.descriptor);
+  if (input && input.model !== model) throw new EvidenceFailure('INCOMPATIBLE');
+  const adapter = ctx.embedding.ranking;
+  const ranking = checkedRanking(input, policy, adapter) ?? (adapter ? adapter.defaults(policy) : defaultRankingPolicy(model, policy));
+  const matches = await discover(ctx, corpus, query, signal, policy, channels);
+  return { matches, model, adapter, ranked: rank(query, matches, ranking, adapter) };
 }
 
 function admission(deps: InformationDeps, store: Store, ctx: Context) {
@@ -93,8 +154,10 @@ async function checked(deps: InformationDeps, store: Store, read: () => Promise<
   const ctx = { ...observed, ...trust, descriptor, store, check, verify };
   function check() {
     signal.throwIfAborted();
-    if (ctx.recipe !== selectionFor(deps, ctx.id).recipe) throw new Error('INCOMPATIBLE');
+    const selected = selectionFor(deps, ctx.id);
+    if (ctx.recipe !== selected.recipe) throw new Error('INCOMPATIBLE');
     if (admission(deps, store, ctx).cacheKey !== trust.cacheKey) throw new Error('UNVERIFIED');
+    return selected.embedding;
   }
   async function verify() {
     check();
@@ -156,7 +219,7 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
   }
   const stop = () => clear();
   const observer = observationState(store, { watch, clear, stop });
-  async function current(owner: Requester, id: string, signal: AbortSignal, warmOnly = false) {
+  async function current(owner: Requester, id: string, signal: AbortSignal, purpose: 'candidates' | 'search' | 'resolve' = 'candidates') {
     if (active.size >= maxReaders) throw new Error('CACHE_UNAVAILABLE');
     // Capture identities, not just digests: an old observation must not
     // retire a new incarnation of the same binding after restoration.
@@ -196,16 +259,22 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
       }
       request.cacheKey = knownKeys(owner, id).find(key => key.digest === ctx.cacheKey) ??
         { id, owner: owner.id, digest: ctx.cacheKey, model: ctx.descriptor, binding: ctx.binding };
-      const data = await cache.get(request.cacheKey, ctx, signal, warmOnly);
+      const data = await cache.get(request.cacheKey, ctx, signal, purpose === 'resolve').catch(async (error: unknown) => {
+        if (!ctx.adopted || failure(error) !== 'MODEL_UNAVAILABLE') throw error;
+        // Another reader can hydrate this key during the recheck. Only a failed
+        // binding check can retire its grants, not this reader's encoder overload.
+        await ctx.verify();
+        throw new EvidenceFailure('MODEL_UNAVAILABLE');
+      });
       borrowed = data;
       ctx.check();
       return {
         ctx, signal, corpus: data.corpus, snapshot: data.snapshot, grants: data.grants, failed, [Symbol.dispose]: release,
         check() {
           try {
-            ctx.check();
+            return ctx.check();
           } catch (error) {
-            failed(error);
+            return failed(error);
           }
         },
         async verify() {
@@ -247,6 +316,41 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
       logEvent('debug', 'INFORMATION_CANDIDATES', { count });
     }
   }
+  async function search(owner: Requester, id: string, input: EvidenceQuery, signal: AbortSignal,
+    selection = defaultRetrievalPolicy, settings?: RankingPolicy): Promise<EvidenceResult> {
+    const query = checkedQuery(input);
+    const policy = checkedRetrievalPolicy(selection);
+    // A connection-specific adapter is known only after acquiring the authorized lease.
+    const ranking = settings && deps.embedding.forConnection
+      ? { ...settings, weights: { ...settings.weights } }
+      : checkedRanking(settings, policy, deps.embedding.ranking);
+    const start = performance.now();
+    try {
+      using lease = await current(owner, id, signal, 'search');
+      // Don't abort the lease on a model or ranking error before checking for a newer denial or drift.
+      const result = await rankedDiscovery(lease.ctx, lease.corpus, query, lease.signal, policy, channels, ranking)
+        .catch((error: unknown) => ({ error }));
+      await lease.verify();
+      const binding = lease.check();
+      if ('error' in result) {
+        if (result.error instanceof Error && result.error.message === 'MODEL_UNAVAILABLE') throw result.error;
+        return lease.failed(result.error);
+      }
+      if (binding.ranking !== result.adapter || rankingModel(binding, lease.ctx.descriptor) !== result.model) {
+        throw new EvidenceFailure('INCOMPATIBLE');
+      }
+      const { matches, ranked } = result;
+      const reason = searchReason(lease.corpus, matches, ranked.hits);
+      const snapshot = ranked.hits.length ? lease.grants.issue(ranked.hits, query.excluded) : null;
+      return reportSearch(start, matches, { ...ranked, reason, snapshot });
+    } catch (error) {
+      if (error instanceof InvalidRanking) throw error;
+      return reportSearch(start, [], {
+        reason: queryFailure(error, signal), snapshot: null, hits: [], support: 'none',
+        warning: null, gaps: [], rejected: 0, queryPolicyVersion,
+      });
+    }
+  }
   async function resolve(owner: Requester, id: string, input: EvidenceSelection, signal: AbortSignal): Promise<ResolvedEvidence> {
     const { snapshot, id: evidence } = input;
     if (typeof snapshot !== 'string' || snapshot.length !== 36) throw new ApiFailure('INVALID_REQUEST');
@@ -254,7 +358,7 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
     checkedExclusions([evidence]);
     let count = 0;
     try {
-      using lease = await current(owner, id, signal, true);
+      using lease = await current(owner, id, signal, 'resolve');
       const grant = lease.grants.check(snapshot);
       const entry = await selected(lease.corpus, grant, { snapshot, id: evidence, excluded }, lease.signal);
       lease.check();
@@ -271,5 +375,5 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
       logEvent('debug', 'INFORMATION_RESOLUTION', { count });
     }
   }
-  return { current, candidates, resolve, observer, watch, clear, stop };
+  return { current, candidates, search, resolve, observer, watch, clear, stop };
 }

@@ -1,0 +1,162 @@
+[
+  {
+    "id": "C01",
+    "family": "mosaics",
+    "language": "en",
+    "files": {
+      "docs/tiles.md": "# Tile repair\nReplace a broken tile with a spare from the labelled crate.",
+      "docs/copy.md": "# Tile repair\nReplace a broken tile with a spare from the labelled crate.",
+      "docs/assembly.md": "# Tile repair\nReplace a broken tile with a spare from the labelled crate.\n# Layout\nTrace the pattern onto a wooden panel.\n# Grouting\nPress grout into the gaps with a rubber float.",
+      "src/panels.ts": "export function tracePanelPattern() {}\nexport function applyGrout() {}\nexport function cleanPanel() {}",
+      "vendor/panels.ts": "export function fitHiddenBorder() {}",
+      "src/frames.generated.ts": "export function chooseHiddenFrame() {}"
+    },
+    "cases": [
+      {
+        "id": "C01-01",
+        "language": "en",
+        "query": "how to tune a violin",
+        "gold": null,
+        "action": "absent"
+      },
+      {
+        "id": "C01-02",
+        "language": "en",
+        "query": "which volcanoes are active",
+        "gold": null,
+        "action": "absent"
+      },
+      {
+        "id": "C01-03",
+        "language": "en",
+        "query": "wqxzzxp",
+        "gold": null,
+        "action": "absent"
+      },
+      {
+        "id": "C01-04",
+        "language": "en",
+        "query": "configure an electric bicycle",
+        "gold": null,
+        "action": "absent"
+      },
+      {
+        "id": "C01-05",
+        "language": "en",
+        "query": "Press grout into gaps using a `Fluvora` float",
+        "gold": {
+          "path": "docs/assembly.md",
+          "kind": "section",
+          "start": 122,
+          "end": 179,
+          "text": "# Grouting\nPress grout into the gaps with a rubber float."
+        },
+        "action": "partial"
+      },
+      {
+        "id": "C01-06",
+        "language": "en",
+        "query": "trace the pattern onto a wooden panel with Lumirex",
+        "gold": {
+          "path": "docs/assembly.md",
+          "kind": "section",
+          "start": 74,
+          "end": 122,
+          "text": "# Layout\nTrace the pattern onto a wooden panel.\n"
+        },
+        "action": "partial"
+      },
+      {
+        "id": "C01-07",
+        "language": "en",
+        "query": "clean panel using the `Vexora` method",
+        "gold": {
+          "path": "src/panels.ts",
+          "kind": "declaration",
+          "start": 87,
+          "end": 97,
+          "text": "cleanPanel()"
+        },
+        "action": "partial"
+      },
+      {
+        "id": "C01-08",
+        "language": "en",
+        "query": "replace a broken tile",
+        "gold": {
+          "path": "docs/tiles.md",
+          "kind": "section",
+          "start": 0,
+          "end": 73,
+          "text": "# Tile repair\nReplace a broken tile with a spare from the labelled crate."
+        },
+        "action": "copy"
+      },
+      {
+        "id": "C01-09",
+        "language": "en",
+        "query": "tracePanelPattern",
+        "gold": {
+          "path": "src/panels.ts",
+          "kind": "declaration",
+          "start": 16,
+          "end": 33,
+          "text": "tracePanelPattern()"
+        },
+        "action": "stale"
+      },
+      {
+        "id": "C01-10",
+        "language": "en",
+        "query": "cleanPanel",
+        "gold": {
+          "path": "src/panels.ts",
+          "kind": "declaration",
+          "start": 87,
+          "end": 97,
+          "text": "cleanPanel()"
+        },
+        "action": "denied"
+      },
+      {
+        "id": "C01-11",
+        "language": "en",
+        "query": "applyGrout",
+        "gold": {
+          "path": "src/panels.ts",
+          "kind": "declaration",
+          "start": 55,
+          "end": 65,
+          "text": "applyGrout()"
+        },
+        "action": "excluded"
+      },
+      {
+        "id": "C01-12",
+        "language": "en",
+        "query": "fitHiddenBorder",
+        "gold": {
+          "path": "vendor/panels.ts",
+          "kind": "declaration",
+          "start": 16,
+          "end": 31,
+          "text": "fitHiddenBorder()"
+        },
+        "action": "forbidden"
+      },
+      {
+        "id": "C01-13",
+        "language": "en",
+        "query": "chooseHiddenFrame",
+        "gold": {
+          "path": "src/frames.generated.ts",
+          "kind": "declaration",
+          "start": 16,
+          "end": 33,
+          "text": "chooseHiddenFrame()"
+        },
+        "action": "forbidden"
+      }
+    ]
+  }
+]

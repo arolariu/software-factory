@@ -7,8 +7,9 @@ import { informationStore } from './store.js';
 import type { InformationDeps } from './types.js';
 
 export { checkedRetrievalPolicy, defaultRetrievalPolicy } from './retrieval.js';
+export { checkedRankingPolicy, defaultRankingPolicy, queryPolicyVersion } from './ranking.js';
 export { EvidenceFailure } from './selection.js';
-export type { EvidenceSelection, ResolvedEvidence, RetrievalPolicy } from './types.js';
+export type { EvidenceQuery, EvidenceResult, EvidenceSelection, RankingPolicy, ResolvedEvidence, RetrievalPolicy } from './types.js';
 export { githubPublication } from './github-publication.js';
 export { githubSource, githubSourceMetadata } from './github-source.js';
 export { packStore } from './packs.js';
@@ -28,5 +29,5 @@ export function localEmbedding(packs: InformationDeps['packs'], select?: (id: st
 export function createRepositoryInformationModule(deps: InformationDeps) {
   const store = informationStore(deps.db);
   const reader = evidenceReader(deps, store);
-  return { ...operations(deps, store, reader), candidates: reader.candidates, resolve: reader.resolve };
+  return { ...operations(deps, store, reader), candidates: reader.candidates, search: reader.search, resolve: reader.resolve };
 }

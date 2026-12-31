@@ -1,8 +1,9 @@
 import { locks } from 'node:worker_threads';
 import { onTestFinished } from 'vitest';
-import { sha256Hex } from '../../core/security/digest.js';
+import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { createEmbeddingRuntime } from './embeddings.js';
 import { fixtureBytes, fixtureModel } from './fixture-model.test-helper.js';
+import { fixtureRanking, syntheticDescriptor } from './ranking.test-helper.js';
 import type { EmbeddingBatch, EmbeddingLease } from './types.js';
 
 // The weight-free Concat graph requires the same token and mask lengths.
@@ -30,7 +31,8 @@ export async function cpuFixture() {
       return { bytes, release() {} };
     },
   });
-  return { descriptor: pack.descriptor, open: (signal: AbortSignal) => runtime.open(pack, signal), close: runtime.close };
+  return { descriptor: pack.descriptor, ranking: fixtureRanking(pack.descriptor),
+    open: (signal: AbortSignal) => runtime.open(pack, signal), close: runtime.close };
 }
 
 export function syntheticEncoder(dimensions = 384): EmbeddingLease {
@@ -41,10 +43,7 @@ export function syntheticEncoder(dimensions = 384): EmbeddingLease {
   }
   return {
     async release() {},
-    descriptor: {
-      modelId: 'fixture', modelRevision: 'a'.repeat(40), tokenizerVersion: 'fixture@1', dimensions,
-      inputRecipe: 'fixture:batch16', pooling: 'fixture', normalization: 'l2', quantization: 'fixture', assetDigest: 'b'.repeat(64),
-    },
+    descriptor: syntheticDescriptor(dimensions),
     budget: { maxTokens: 512, countTokens: text => Math.ceil(text.length / 16) + 2 },
     async encode(inputs, signal) {
       signal.throwIfAborted();
@@ -63,5 +62,7 @@ export function syntheticEncoder(dimensions = 384): EmbeddingLease {
 }
 
 export function syntheticEmbedding(encoder = syntheticEncoder()) {
-  return { descriptor: encoder.descriptor, open: async () => encoder };
+  const ranking = fixtureRanking(syntheticDescriptor(encoder.descriptor.dimensions));
+  return { descriptor: encoder.descriptor, open: async () => encoder,
+    ...(ranking.matches(canonicalJson(encoder.descriptor)) && { ranking }) };
 }

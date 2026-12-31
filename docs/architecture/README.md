@@ -452,8 +452,8 @@ Neither the issue composer nor its drafting sessions depend on this index.
 #### Candidate discovery and resolution
 
 The server-only [reader](../../src/server/slices/repository-information/reader.ts)
-offers `candidates` and `resolve`, not a raw corpus, HTTP endpoint or final
-ranking. Neither operation publishes or refreshes an index. They check the
+offers `candidates`, `search` and `resolve`, not a raw corpus or HTTP endpoint.
+None publishes or refreshes an index. They check the
 owner, connection generation, repository, live source and information refs,
 private approval revision, publication receipt, pending work and processing
 versions. They recheck before returning, including after inference or a blob
@@ -497,7 +497,8 @@ its vectors. Indexing, verification and search share one bounded encoder
 runtime. A failed channel fails the query rather than returning partial
 observations. If the query encoder is unavailable, the reader still checks
 the live binding. A full encoder queue alone does not retire the snapshot,
-other readers or existing grants.
+other readers or existing grants. This includes grants issued while a cold
+read of an adopted snapshot rechecks the binding after an encoder failure.
 
 Query exclusions remove evidence IDs, entire source IDs and equivalent
 copies before channel limits and traversal. Approved corpus statistics stay
@@ -509,9 +510,63 @@ evidence IDs and scores. A group supplies at most one graph seed, and a seed
 with no eligible targets does not count against the limit. Equal sanitized
 signatures alone do not group distinct overloads.
 
-A query handle identifies only its returned candidates and their admitted
-origins. Only the latest eight grants per snapshot are valid, for at most five
-minutes. Resolution must repeat the original exclusions and may add more
+`candidates` returns the independent observations without a final order.
+`search` runs discovery once, with one query encoding for a nonblank query
+on a nonempty index. It [ranks](../../src/server/slices/repository-information/ranking.ts)
+under the same read lease and rechecks access, scope and both tips before
+release, even for an empty result or a model or ranking failure. An empty
+index (`EMPTY`), no candidates (`NO_MATCH`, including a blank query or all
+records excluded) and candidates with no admitted hits (`BELOW_THRESHOLD`)
+are not read failures. None of these results or a failure grants resolution.
+
+`search` accepts the same optional `RetrievalPolicy` as `candidates`, followed
+by an optional `RankingPolicy`. The reader copies and checks explicit settings
+before the first read. It matches the ranking model to the verified encoder
+recipe, or chooses that recipe's defaults if no ranking policy was supplied.
+Production accepts only complete release catalog descriptors. A supplied
+pack must agree with the descriptor and catalog ID, including at the final
+recheck. Test and offline evaluation encoders bind separate profiles to
+their full descriptors in server code; query settings cannot register one
+or override a release binding. An unknown or mismatched recipe fails the
+search. Neither policy changes the index or authorizes additional reads.
+
+Query policy 4 [admits](../../src/server/slices/repository-information/admission.ts)
+**direct** support only for a literal declaration lookup. A related name,
+strong semantic similarity or sufficient lexical evidence can supply
+**related** context, not proof of behavior. A link alone never qualifies.
+Original name matches take priority over expansions. Each enabled direct
+channel contributes `weight / (constant + best rank)` once per evidence ID.
+Fusion compares the exact sums of these fractions. Lexical admission uses
+the indexer's original ICU words, not generated aliases. A quoted folded
+name or qualified suffix can supply related evidence only.
+Weights range from 0.01 to 100 (default 1); disabled channels require 0.
+The integer constant ranges from 1 to 1,000 (default 60). Best verified
+link rank and stable ID break ties. The reader skips duplicate keys and
+same-file overlapping spans after admission. The ranking limit is 1–20
+(default 8); a query may request fewer. `rejected` counts failed admissions,
+not suppressed copies, overlaps or hits beyond the limit.
+
+The two similarity floors are for semantic evidence alone and for
+corroboration of specific original lexical matches, respectively:
+Granite 97M 0.79/0.74, Granite 311M 0.84/0.79, Bekko A8M 0.38/0.25 and
+Bekko A25M 0.39/0.27. Settings may raise either floor up to 1, with the
+corroboration floor no higher than the standalone one. Both channels must
+rank a corroborated match in the top two by default (configurable from
+1 to 8). A strong full lexical match can qualify without semantic retrieval.
+There is no minimum number of results.
+
+With related hits alone, `PARTIAL_EVIDENCE` warns that the results may not
+answer the question. Gaps mark offsets of simple quoted names missing from
+the returned declaration signatures, not from the repository. A passage
+suppresses this check because discovery has no passage text. An empty gap
+list does not imply completeness. Channel limits, tokenization, similarity thresholds
+and ambiguous names can all cause misses or irrelevant matches. Issue
+drafting still uses the separate [documentation reader](#draft-and-publish).
+
+A query handle identifies only its returned candidates or, for `search`,
+the selected hits and their admitted origins. A search never grants its
+rejected or truncated candidates. Only the latest eight grants per snapshot
+are valid, for at most five minutes. Resolution must repeat the original exclusions and may add more
 (256 IDs total). The server verifies required ID digests, then reconstructs
 the union of blocked copies from that same immutable snapshot. A graph-only
 hit needs at least one still-permitted original seed; an independent direct
@@ -520,6 +575,11 @@ the authorized source reader and checks eligibility and object identity.
 It rechecks the digest of a selected Markdown span and returns its exact
 UTF-8 byte range. For a declaration it returns just the sanitized signature.
 Neither the handle nor an evidence ID grants access by itself.
+
+The offline ranking evaluation (`evals/README.md`, Ranking v1) separates
+discovery, pre-admission order and exact resolved evidence. It compares
+each model against frozen original readers, independently of fixed
+candidate replays. Historical regressions are not calibration inputs.
 
 #### Offline embedding
 
