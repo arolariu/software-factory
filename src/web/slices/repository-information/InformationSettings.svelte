@@ -10,7 +10,7 @@
   import { connectionBinding } from '../../shell/routing/access.js';
   import { previewDefaults, readConfiguration, readDefaults, readStorage, saveConfiguration, saveDefaults } from './api.js';
   import InformationFields from './InformationFields.svelte';
-  import PackStorage from './PackStorage.svelte';
+  import PackStorage, { type PackActivity } from './PackStorage.svelte';
   import RepositoryIndex from './RepositoryIndex.svelte';
   import { packProblems, resolved, sameSettings, size, validation } from './settings.js';
 
@@ -32,7 +32,7 @@
   let storage = $state.raw<PackStorageDto>();
   let storageMessage = $state('');
   let inspecting = $state(false);
-  let packActive = $state(false);
+  let packActive = $state<PackActivity>(null);
   let inspection = 0;
   let pending = $state<'settings' | 'preview' | null>('settings');
   let conflict = $state(false);
@@ -45,7 +45,7 @@
   const dirty = $derived(!!original && !sameSettings(original, draft));
   const value = $derived(saved && resolved(local?.defaults ?? saved.catalog.release, draft));
   const invalid = $derived(saved && value && validation(value, saved.catalog));
-  const locked = $derived(busy || !!pending || packActive);
+  const locked = $derived(busy || !!pending || !!packActive);
   const cannotSave = $derived(!dirty || !!invalid || locked || conflict);
   const rebuild = $derived(local && value && (value.model !== local.effective.model ||
     JSON.stringify(value.formats) !== JSON.stringify(local.effective.formats)));
@@ -63,6 +63,7 @@
   const estimate = $derived(size(estimates.reduce((total, pack) => total + pack.missing, 0)));
 
   export function unsaved() { return dirty; }
+  export function downloading() { return packActive === 'download'; }
   function update(next: InformationOverrideDto) {
     draft = next;
     impact = undefined;

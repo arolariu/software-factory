@@ -254,6 +254,67 @@ it.each(['visible', 'pending'])('retires a %s pack review and reinspects affecte
   await expect.element(page.getByText(/Affected repositories: Replacement/)).toBeVisible();
 });
 
+it.each(['cancel', 'sign out', 'completion'])('protects access to a running download across navigation until %s', async action => {
+  await page.viewport(1080, 720);
+  const operation = Promise.withResolvers<Response>();
+  const access = Promise.withResolvers<Response>();
+  let signal: AbortSignal | null | undefined;
+  let signedOut = false;
+  const writes = show((url, _, init) => {
+    if (url === '/api/access-checks') return access.promise;
+    if (url.endsWith('/plan')) return Response.json({ version: 1, digest: plan.digest, action: 'download',
+      packId: 'granite', plan, affected: ['two'], sharedWith: [], expiresAt: Date.now() + 60_000 });
+    if (url.endsWith('/operations')) { signal = init?.signal; return operation.promise; }
+    if (url.endsWith('/cancel')) { operation.resolve(Response.json({ reason: 'CANCELLED' })); return Response.json({}); }
+    if (url === '/api/auth/logout') { signedOut = true; return new Response(null, { status: 204 }); }
+    if (signedOut && url === '/api/me') return new Response(null, { status: 401 });
+    return undefined;
+  }, '/repositories?connection=two#defaults');
+  await page.getByText('Pack storage', { exact: true }).click();
+  await button('Review download for Granite 97M Multilingual R2').click();
+  await button('Download missing files').click();
+  await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+  const cancel = button('Cancel download');
+  const settings = page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Settings', exact: true });
+  access.resolve(Response.json({ items: [repositories[0], rebound] }));
+  await expect.element(cancel).toBeEnabled();
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+  for (const leave of [button('Back to repositories'), settings]) {
+    await leave.click();
+    await expect.element(page.getByRole('dialog')).toMatchTextContent(/progress.*cancel/i);
+    await button('Stay here').click();
+    await expect.element(cancel).toBeEnabled();
+    expect(signal?.aborted).toBe(false);
+  }
+  const { requestId } = writes[1]!.body as { requestId: string };
+  if (action === 'completion') {
+    await settings.click();
+    await expect.element(button('Stay here')).toBeVisible();
+    operation.resolve(Response.json({ version: 1, requestId, state: 'confirmed', done: 1, total: 1 }));
+    await expect.element(page.getByText(/Download complete/)).toBeVisible();
+    expect(page.getByRole('dialog').query()).toBeNull();
+    await settings.click();
+    await expect.poll(() => location.pathname).toBe('/settings');
+  } else if (action === 'cancel') {
+    await cancel.click();
+    await expect.element(page.getByText(/Download cancelled/)).toBeVisible();
+    expect(writes.at(-1)?.url).toBe(`/api/repository-information/packs/operations/${requestId}/cancel`);
+    await button('Back to repositories').click();
+    await expect.element(picker).toHaveValue('two');
+  } else {
+    await page.getByRole('button', { name: 'Account: Owner' }).click();
+    await button('Sign out').click();
+    await button('Leave anyway').click();
+    await expect.poll(() => location.pathname).toBe('/settings');
+    expect(signedOut).toBe(true);
+    expect(signal?.aborted).toBe(true);
+    operation.resolve(Response.json({ reason: 'CANCELLED' }));
+    await new Promise(requestAnimationFrame);
+    expect(cancel.query()).toBeNull();
+    expect(writes).toHaveLength(2);
+  }
+});
+
 it('preserves a conflicting Classic Git draft until a confirmed reload and clears sparse groups on reset', async () => {
   let conflict = true;
   const writes = show((url, _, init) => {

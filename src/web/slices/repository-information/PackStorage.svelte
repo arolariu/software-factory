@@ -1,12 +1,18 @@
+<script module lang="ts">
+  import type { PackSelectionDto } from '../../../shared/slices/repository-information/schemas.js';
+
+  export type PackActivity = 'review' | PackSelectionDto['action'] | null;
+</script>
+
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
   import type { InformationDefaultsDto } from '../../../shared/slices/repository-information/configuration.js';
-  import type { PackProgressDto, PackReviewDto, PackSelectionDto, PackStorageDto } from '../../../shared/slices/repository-information/schemas.js';
+  import type { PackProgressDto, PackReviewDto, PackStorageDto } from '../../../shared/slices/repository-information/schemas.js';
   import { cancelDownload, readProgress, reviewPack, startPack } from './api.js';
   import PackSummary from './PackSummary.svelte';
   import { packProblems, size } from './settings.js';
 
-  let { storage, catalog, names, disabled, inspect, inspecting, storageMessage, reviewSignal, active = $bindable(false) }: {
+  let { storage, catalog, names, disabled, inspect, inspecting, storageMessage, reviewSignal, active = $bindable(null) }: {
     storage: PackStorageDto | undefined;
     catalog: InformationDefaultsDto['catalog'];
     names: ReadonlyMap<string, string>;
@@ -15,7 +21,7 @@
     inspecting: boolean;
     storageMessage: string;
     reviewSignal: AbortSignal;
-    active: boolean;
+    active: PackActivity;
   } = $props();
   const controller = new AbortController();
   const { signal } = controller;
@@ -32,7 +38,7 @@
   let trigger: HTMLButtonElement;
   let heading = $state<HTMLElement>();
   const removing = $derived(selection?.action === 'remove');
-  const blocked = $derived(disabled || active || inspecting);
+  const blocked = $derived(disabled || !!active || inspecting);
   const previous = $derived(storage?.packs.find(pack => pack.id === selection?.packId));
   const canRetry = $derived(retry && previous && !previous.busy &&
     (removing ? previous.state !== 'missing' : canDownload(previous)));
@@ -56,15 +62,15 @@
     message = detail;
     review = undefined;
     retry = true;
-    active = false;
+    active = null;
   }
   $effect.pre(() => {
     void reviewSignal;
     untrack(() => {
-      if (!active || progress) return;
+      if (active !== 'review') return;
       clearTimeout(expiry);
       review = undefined;
-      active = false;
+      active = null;
       message = 'Repository connections changed. Review the affected repositories again.';
     });
   });
@@ -72,7 +78,7 @@
     const request = reviewSignal;
     trigger = button;
     selection = input;
-    active = true;
+    active = 'review';
     retry = false;
     message = 'Checking local files…';
     try {
@@ -93,7 +99,7 @@
   async function dismiss() {
     clearTimeout(expiry);
     review = undefined;
-    active = false;
+    active = null;
     await tick();
     trigger.focus();
   }
@@ -118,6 +124,7 @@
     clearTimeout(expiry);
     if (current.expiresAt <= Date.now()) { failed(packProblems.PACK_REVIEW_CHANGED); return; }
     review = undefined;
+    active = current.action;
     const requestId = crypto.randomUUID();
     const total = current.plan.files.filter(file => file.installed === removing).length;
     progress = { version: current.version, state: removing ? 'removing' : 'downloading', requestId, done: 0, total };
@@ -135,7 +142,7 @@
       progress = undefined;
       cancelling = false;
       if (!signal.aborted) {
-        active = false;
+        active = null;
         await inspect();
       }
     }

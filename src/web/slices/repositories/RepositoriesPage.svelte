@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { getAbortSignal, onMount, tick, untrack } from 'svelte';
   import { repositoryLabel } from '../../../shared/core/repository-label.js';
   import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
   import { useShell } from '../../shell/context.js';
@@ -40,6 +40,12 @@
   let reconnect = $state<HTMLButtonElement>();
   let defaultsButton = $state<HTMLButtonElement>();
   let information = $state<ReturnType<typeof InformationSettings>>();
+  const transfer = $derived(information?.downloading() ? {
+    title: 'Leave during a download?',
+    message: 'The pack download may continue on the factory. Leaving hides progress and removes your ability to cancel it.',
+    confirmLabel: 'Leave anyway', cancelLabel: 'Stay here', signal: getAbortSignal(),
+  } : undefined);
+  const guarded = $derived(!!transfer || information?.unsaved());
   let returnTo = 'connection';
   let address = $state.raw(shell.url);
   const requested = $derived(address.searchParams.get('connection'));
@@ -107,6 +113,10 @@
   }
 
   $effect(() => { address = shell.url; });
+  $effect(() => {
+    const request = transfer;
+    if (request) return shell.guardLeave?.(() => request.message, undefined, mayLeave);
+  });
   onMount(() => {
     // Kit handles native hash links and their shallow history without beforeNavigate.
     window.addEventListener('click', followFragment, { capture: true, signal: lifetime.signal });
@@ -137,15 +147,15 @@
   async function mayLeave() {
     const editor = information;
     const current = address;
-    const accepted = await shell.confirm?.({ title: 'Discard changes?', message: 'You have unsaved Information settings.',
+    const accepted = await shell.confirm?.(transfer ?? { title: 'Discard changes?', message: 'You have unsaved Information settings.',
       confirmLabel: 'Discard changes', cancelLabel: 'Keep editing' });
-    return accepted && editor === information && current === address && !lifetime.signal.aborted;
+    return !!accepted && editor === information && current === address && !lifetime.signal.aborted;
   }
 
   async function changeTab(id: string, tab: string) {
     if (tab === active && id === selected?.id) return;
     const switching = selected?.id !== id;
-    if (information?.unsaved()) {
+    if (guarded) {
       if (switching && picker) picker.value = selected!.id;
       if (!await mayLeave()) {
         if (switching) picker?.focus();
@@ -157,7 +167,7 @@
   }
 
   async function toggleDefaults() {
-    if (information?.unsaved() && !await mayLeave()) return;
+    if (guarded && !await mayLeave()) return;
     if (!defaults) returnTo = connecting ? 'connect' : active;
     choose(requested, defaults ? returnTo : 'defaults');
     await tick();
@@ -180,7 +190,7 @@
   }
 
   async function toggleConnect(open: boolean) {
-    if (information?.unsaved() && !await mayLeave()) return;
+    if (guarded && !await mayLeave()) return;
     repo = '';
     choose(requested, open ? 'connect' : 'connection');
     await tick();

@@ -815,6 +815,9 @@ include connections with automatic format detection, even before indexing.
 **Review download** shows the versions, licenses, exact missing and reusable
 files, sources and disk needs. **Download missing files** confirms only this
 installation. While it runs, check file progress or choose **Cancel download**.
+Stay on this page to keep those controls. Leaving or signing out can leave a
+download running without a way to cancel it. If you leave, check the inventory
+again before starting another download.
 Verified files stay available. No model selection, approval or indexing changes.
 
 Use **Review removal** for an idle pack. Check affected repositories and
