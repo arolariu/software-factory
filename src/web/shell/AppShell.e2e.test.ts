@@ -166,7 +166,8 @@ test('maps direct, legacy and invalid portal URLs without issuing invalid run re
     ['Overview', ['/', '/overview']], ['Runs', ['/runs']], ['Issues', ['/issues']],
     ['Pull requests', ['/pull-requests']], ['Insights', ['/insights']], ['Information', ['/information', '/information/']],
     ['Jobs', ['/jobs', '/settings/jobs']], ['Plugins', ['/plugins', '/settings/plugins']],
-    ['Settings', ['/setup#crew', '/settings', '/settings/', '/settings/factory', '/settings/copilot', '/settings/repository']],
+    ['Repositories', ['/repositories', '/settings/repository']],
+    ['Settings', ['/setup#crew', '/settings', '/settings/', '/settings/factory', '/settings/copilot']],
     ['Agents', ['/settings/agents']], ['Skills', ['/settings/skills']], ['MCP servers', ['/settings/mcp-servers']],
     ['Page not found', ['/nowhere', '/statistics', '/connections', '/runs/a/b', '/runs/run%2Fbad']],
   ];
@@ -229,7 +230,7 @@ test('opens the page the desktop app asked for before the portal had started', a
   await expect(page.getByRole('heading', { level: 1, name: 'Overview', exact: true })).toBeVisible();
 });
 
-test('Settings sends drift review to Jobs and refreshes the warning on return', async ({ page }) => {
+test('Repositories sends drift review to Jobs and refreshes the warning on return', async ({ page }) => {
   const connection = await connectedSettings(page);
   let drifted = true;
   let writes = 0;
@@ -243,15 +244,17 @@ test('Settings sends drift review to Jobs and refreshes the warning on return', 
     writes++;
     return route.fulfill({ status: 204 });
   });
-  await page.goto('/settings');
+  await page.goto('/repositories#artifact-branch');
   const review = page.getByRole('link', { name: `Review drift for ${connection.name} in Jobs` });
   await review.click();
   await expect(page).toHaveURL(/\/jobs$/);
   // A separate review has cleared the warning. Navigation alone must never acknowledge it.
   drifted = false;
   const rail = page.getByRole('navigation', { name: 'Factory' });
-  await rail.getByRole('link', { name: 'Settings', exact: true }).click();
+  await rail.getByRole('link', { name: 'Repositories', exact: true }).click();
   await expect(page.getByRole('button', { name: `Disconnect ${connection.name}` })).toBeVisible();
+  await page.getByRole('tab', { name: 'Artifact branch' }).click();
+  await expect(page.getByRole('tabpanel')).toContainText('Ready');
   await expect(review).toHaveCount(0);
   expect(writes).toBe(0);
 });

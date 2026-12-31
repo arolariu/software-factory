@@ -8,7 +8,7 @@ import { bindingDigest } from './discovery.js';
 import { recipes } from './model-catalog.js';
 import { contextChange, failure, knownHead, observationState, observe, requireBinding, scopeOf, selectionFor, withEncoder } from './operations.js';
 import { checkedRankingPolicy, defaultRankingPolicy, queryPolicyVersion, rank } from './ranking.js';
-import { checkedExclusions, checkedRetrievalPolicy, defaultRetrievalPolicy, maxReaders, retrievalChannels, retrieve } from './retrieval.js';
+import { checkedExclusions, checkedRetrievalPolicy, maxReaders, retrievalChannels, retrieve } from './retrieval.js';
 import { EvidenceFailure, readSelection, selected } from './selection.js';
 import type { informationStore } from './store.js';
 import {
@@ -111,7 +111,7 @@ function rankingModel(embedding: InformationDeps['embedding'], descriptor: strin
 
 class InvalidRanking extends ApiFailure {}
 
-function checkedRanking(input: RankingPolicy | undefined, policy: RetrievalPolicy, adapter?: RankingAdapter) {
+function checkedRanking(input: RankingPolicy | undefined, policy: RetrievalPolicy | undefined, adapter?: RankingAdapter) {
   if (input === undefined) return;
   try {
     if (adapter && input.model === adapter.model) return adapter.checked(input, policy);
@@ -123,11 +123,15 @@ function checkedRanking(input: RankingPolicy | undefined, policy: RetrievalPolic
 }
 
 async function rankedDiscovery(ctx: Awaited<ReturnType<typeof checked>>, corpus: Corpus, query: EvidenceQuery, signal: AbortSignal,
-  policy: RetrievalPolicy, channels: typeof retrievalChannels, input: RankingPolicy | undefined) {
+  policy: RetrievalPolicy, channels: typeof retrievalChannels, input: RankingPolicy | undefined, configured: boolean) {
   const model = rankingModel(ctx.embedding, ctx.descriptor);
   if (input && input.model !== model) throw new EvidenceFailure('INCOMPATIBLE');
   const adapter = ctx.embedding.ranking;
-  const ranking = checkedRanking(input, policy, adapter) ?? (adapter ? adapter.defaults(policy) : defaultRankingPolicy(model, policy));
+  const defaults = adapter ? adapter.defaults(policy) : defaultRankingPolicy(model, policy);
+  // A trusted evaluation adapter supplies its own calibration, not the owner's release model's floors.
+  const saved: RankingPolicy | undefined = configured ? { ...ctx.settings.ranking, version: queryPolicyVersion, model,
+    ...(model !== ctx.settings.model && { threshold: defaults.threshold, corroboration: defaults.corroboration }) } : undefined;
+  const ranking = checkedRanking(input ?? saved, policy, adapter) ?? defaults;
   const matches = await discover(ctx, corpus, query, signal, policy, channels);
   return { matches, model, adapter, ranked: rank(query, matches, ranking, adapter) };
 }
@@ -138,11 +142,14 @@ function admission(deps: InformationDeps, store: Store, ctx: Context) {
   if (pending) throw new Error(pending.state === 'sent' ? 'UNVERIFIED' : 'BUILDING');
   if (!ctx.head && !store.published(ctx.key)) throw new Error('NOT_INDEXED');
   const receipt = knownHead(store, ctx);
-  if (!ctx.head || !receipt?.digest || !receipt.scopeDigest) throw new Error('UNVERIFIED');
+  if (!ctx.head || !receipt?.digest || !receipt.scopeDigest || receipt.processingRevision !== ctx.processingRevision) {
+    throw new Error('UNVERIFIED');
+  }
   const scope = scopeOf(store, ctx);
   if (!scope.groups.length || receipt.scopeDigest !== scope.digest) throw new Error('UNVERIFIED');
   if (receipt.source !== ctx.pin.commit) throw new Error('STALE');
-  const cacheKey = sha256Hex(canonicalJson([bindingDigest({ ...ctx, writable: undefined }), ctx.author, scope.digest, receipt.sequence,
+  const cacheKey = sha256Hex(canonicalJson([bindingDigest({ ...ctx, writable: undefined, settingsDigest: ctx.processingRevision ?? '' }),
+    ctx.author, scope.digest, receipt.sequence,
     receipt.digest, receipt.adopted, ctx.embedding.descriptor]));
   return { cacheKey, groups: scope.groups, head: ctx.head, adopted: !!receipt.adopted };
 }
@@ -154,8 +161,9 @@ async function checked(deps: InformationDeps, store: Store, read: () => Promise<
   const ctx = { ...observed, ...trust, descriptor, store, check, verify };
   function check() {
     signal.throwIfAborted();
-    const selected = selectionFor(deps, ctx.id);
+    const selected = selectionFor(deps, store, ctx);
     if (ctx.recipe !== selected.recipe) throw new Error('INCOMPATIBLE');
+    if (ctx.settingsDigest !== selected.settingsDigest) throw new Error('UNVERIFIED');
     if (admission(deps, store, ctx).cacheKey !== trust.cacheKey) throw new Error('UNVERIFIED');
     return selected.embedding;
   }
@@ -181,6 +189,11 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
   }
   function clear(id?: string) {
     invalidate(id, undefined, id ? new ApiFailure('ACCESS_DENIED') : undefined);
+  }
+  function settingsChanged(id: string, rebuild: boolean) {
+    if (rebuild) return invalidate(id, undefined, new Error('UNVERIFIED'));
+    cache.revoke(id);
+    for (const request of active) if (request.id === id) request.controller.abort(new Error('UNVERIFIED'));
   }
   function knownKeys(owner: Requester, id: string): SnapshotKey[] {
     const keys = new Set(cache.keys());
@@ -292,13 +305,13 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
     }
   }
   async function candidates(owner: Requester, id: string, input: EvidenceQuery, signal: AbortSignal,
-    selection = defaultRetrievalPolicy): Promise<CandidateResult> {
+    selection?: RetrievalPolicy): Promise<CandidateResult> {
     const query = checkedQuery(input);
-    const policy = checkedRetrievalPolicy(selection);
+    const policy = selection === undefined ? undefined : checkedRetrievalPolicy(selection);
     let count = 0;
     try {
       using lease = await current(owner, id, signal);
-      const matches = await discover(lease.ctx, lease.corpus, query, lease.signal, policy, channels).catch((error: unknown) => {
+      const matches = await discover(lease.ctx, lease.corpus, query, lease.signal, policy ?? lease.ctx.settings.retrieval, channels).catch((error: unknown) => {
         // A busy query encoder says nothing about the snapshot. Recheck its binding before reporting the failure.
         if (error instanceof Error && error.message === 'MODEL_UNAVAILABLE') return error;
         return lease.failed(error);
@@ -317,9 +330,9 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
     }
   }
   async function search(owner: Requester, id: string, input: EvidenceQuery, signal: AbortSignal,
-    selection = defaultRetrievalPolicy, settings?: RankingPolicy): Promise<EvidenceResult> {
+    selection?: RetrievalPolicy, settings?: RankingPolicy): Promise<EvidenceResult> {
     const query = checkedQuery(input);
-    const policy = checkedRetrievalPolicy(selection);
+    const policy = selection === undefined ? undefined : checkedRetrievalPolicy(selection);
     // A connection-specific adapter is known only after acquiring the authorized lease.
     const ranking = settings && deps.embedding.forConnection
       ? { ...settings, weights: { ...settings.weights } }
@@ -328,7 +341,8 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
     try {
       using lease = await current(owner, id, signal, 'search');
       // Don't abort the lease on a model or ranking error before checking for a newer denial or drift.
-      const result = await rankedDiscovery(lease.ctx, lease.corpus, query, lease.signal, policy, channels, ranking)
+      const result = await rankedDiscovery(lease.ctx, lease.corpus, query, lease.signal,
+        policy ?? lease.ctx.settings.retrieval, channels, ranking, !selection && !settings)
         .catch((error: unknown) => ({ error }));
       await lease.verify();
       const binding = lease.check();
@@ -375,5 +389,5 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
       logEvent('debug', 'INFORMATION_RESOLUTION', { count });
     }
   }
-  return { current, candidates, search, resolve, observer, watch, clear, stop };
+  return { current, candidates, search, resolve, observer, watch, clear, settingsChanged, stop };
 }

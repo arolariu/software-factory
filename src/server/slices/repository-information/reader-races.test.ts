@@ -3,8 +3,29 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
 import { githubSource } from './github-source.js';
+import { createRepositoryInformationModule } from './module.js';
 
 const signal = new AbortController().signal;
+
+it('rejects in-flight retrieval across a saved query policy A-B-A', async () => {
+  const { owner, id, deps, service, state, search } = await fixture();
+  deps.bindings = () => [{ id, generation: state.generation, repositoryId: '42', host: 'local' }];
+  deps.localGeneration = () => state.generation;
+  const other = createRepositoryInformationModule(deps);
+  onTestFinished(other.stop);
+  const encoder = await deps.embedding.open(signal);
+  const query = encoder.query!;
+  vi.spyOn(encoder, 'query').mockImplementationOnce(async (...args) => {
+    for (const limit of [1, 8]) {
+      const { binding, revision, defaultsRevision } = service.configuration(owner, id);
+      other.saveConfiguration(owner, id, { version: 1, expectedRevision: revision, defaultsRevision, binding,
+        requestId: `race-${limit}`, override: { ranking: { limit } } });
+    }
+    return query(...args);
+  });
+  expect(await search()).toMatchObject({ reason: 'UNVERIFIED', snapshot: null });
+  expect((await search()).reason).toBeNull();
+});
 
 async function fixture() {
   const base = await evaluationFixture(new Map([['guide.md', 'guide']]));

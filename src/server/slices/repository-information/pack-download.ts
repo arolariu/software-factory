@@ -104,6 +104,7 @@ export async function prepareStorage(root: string) {
 
 export async function inventory(root: string, pins: ReadonlyMap<string, PackFile>) {
   const paths = new Map<string, string>();
+  const sizes = new Map<string, number>();
   let bytes = 0, language = 0;
   for (const name of await entries(root)) {
     if (name.startsWith(staging) && batch.test(name.slice(staging.length))) continue;
@@ -116,9 +117,10 @@ export async function inventory(root: string, pins: ReadonlyMap<string, PackFile
       bytes += size;
       if (!pins.get(key)!.kind) language += size;
       paths.set(key, path);
+      sizes.set(key, size);
     }
   }
-  return { paths, bytes, language };
+  return { paths, sizes, bytes, language };
 }
 
 function checkResponse(response: Response, file: PackFile, url: string) {
@@ -233,7 +235,8 @@ async function seedInventory(source: string, files: readonly PackFile[], extras:
 }
 
 /** Only a complete verified batch becomes visible, via a single same-volume rename. */
-export async function publishBatch(root: string, input: { acquire(file: PackFile): Promise<string>; staged(file: PackFile): boolean } |
+export async function publishBatch(root: string, input:
+  { acquire(file: PackFile): Promise<string>; staged(file: PackFile): boolean; check(): void } |
   { source: string; extras: readonly string[] },
   files: readonly PackFile[], current: Awaited<ReturnType<typeof inventory>>, signal: AbortSignal) {
   const missing = files.filter(file => !current.paths.has(file.sha256));
@@ -277,6 +280,7 @@ export async function publishBatch(root: string, input: { acquire(file: PackFile
     }
     await space(root, current.bytes + extra, 0);
     await directory(root);
+    if ('check' in input) input.check();
     signal.throwIfAborted();
     await rename(stage, join(root, id));
   } catch (error) {

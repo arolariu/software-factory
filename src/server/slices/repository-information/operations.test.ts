@@ -1565,7 +1565,7 @@ it('reports staging failures, refuses a second writer and retires interrupted st
   const { sequence } = store.reserve({ connectionId: id, generation: state.generation, repositoryKey: key,
     fingerprint: 'interrupted', requestId: 'lost', source: commit, marker: 'lost', parent: null, adopted: 0,
     authorHash: sha256Hex(access.author), head: null, state: 'staging', digest: '' },
-  { expected: scope.digest, groups: scope.groups, ref, policy: currentPolicy });
+  { expected: scope.digest, groups: (await service.discover(owner, id, new AbortController().signal)).groups, ref, policy: currentPolicy });
   expect((await service.status(owner, id)).reason).toBe('UNVERIFIED');
   await expect(service.start(owner, id, { ...command, ...await reviewAll(service, owner, id), requestId: 'another' })).rejects.toThrow();
   state.generation++;

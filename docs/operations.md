@@ -477,12 +477,31 @@ first real run. It can't publish.
 
 ## Repository Sync
 
-**Settings** manages repository authorization and connections. For GitHub.com,
+Open **Factory → Repositories** (`/repositories`, or **G** then **E**) to manage
+connections. Choose **Connect repository** to add a project. The form opens
+automatically for the first repository. For GitHub.com,
 install the GitHub App on each selected repository and accept permission changes on the installation.
 Issue and pull request reads need read access; issue publication and editing need
 Issues write. Contents read allows documentation-assisted drafting in private
 repositories. [Starting a run](architecture/runtime-capability-matrix.md#admission-and-defaults)
 requires additional permissions. Disconnecting locally does not revoke the app on GitHub.
+
+The **Repository** picker selects one connection without changing the work
+scope in the top bar. Open **Connection** to check unverified access,
+reconnect or disconnect. Confirm the repository before disconnecting: this
+retires its local drafts. **Settings → Connections** still manages the owner,
+GitHub App repository authorization and Copilot accounts. If GitHub access is
+disabled, enable it there. Classic Git does not need GitHub authorization.
+
+Only one GitHub device approval can be pending in a browser session. Follow
+the pending approval link to resume or cancel it. Check the repository or
+Copilot account named above the code before approving. Copilot approval
+stays in **Settings → Connections**. Connecting an existing GitHub repository
+by URL resumes in **Connect repository** and selects that connection again.
+If another session reconnects or disconnects it, cancel the old approval and
+start again. A run's reconnect request links to the affected connection, or
+offers both when either account could need attention. Classic Git runs can
+still need Copilot authorization.
 
 **Sync** queues a read. The server publishes a source snapshot only after a
 complete fetch, with a 20-page provider limit. Each source has its own 15-minute
@@ -497,14 +516,15 @@ reads share the pending Sync for that connection generation.
 Connecting a writable GitHub repository **also** creates its
 [artifact branch](architecture/data-model.md#artifact-branch). So does **Sync** while
 the connection has no record of that branch. Automatic recovery never creates it.
-Inspect unexpected branch changes before acknowledging drift.
+Use **Artifact branch** for status, pending metadata updates, initialization
+and rechecks. Review unexpected changes in **Jobs** before acknowledging drift.
 
 ### Local GitHub copy
 
 Connecting or reconnecting a GitHub.com repository starts a background
 download of the default branch with its **full history**, plus
 `software-factory-information` if present. Existing connections fetch on
-first use. In **Settings → Connections → Repository index** check the local
+first use. In **Repositories → Local copy** check the local
 copy, refresh it or retry a failed download. A missing information branch
 is normal before the first index. Downloading one does not adopt or publish
 it. A download failure does not disable issue sync or ordinary drafting.
@@ -526,10 +546,60 @@ Disconnect to retire the local copy. Classic Git uses its existing repository.
 
 ## Index a repository
 
-In **Settings → Connections**, expand **Repository index** for the connection.
+In **Repositories**, pick the connection and open **Information** for its
+**Repository index**. The separate Factory **Information** page describes runtimes.
+You can use Fast drafting without an index, downloads or a local model.
+
+### Choose Information settings
+
+**Factory defaults** at the top of Repositories applies even before you connect
+a repository. Edit the defaults, then choose **Review impact**. Check which
+repositories need a new index and which will use the changes on their next
+search. **Save Factory defaults** applies only that preview. Editing a value
+requires another preview. If an inherited change conflicts with an override,
+adjust the override first. **Reset to release defaults** prepares a change
+for review; it does not save.
+
+On a repository's **Information** tab, change a value to override it, or
+select **Override** beside **Factory default** to pin the current value. **Use default**
+removes just that override. **Reset all to Factory defaults** restores
+inheritance for this connection. Choose **Save settings** to apply the edits.
+If a save conflicts with another settings change, your edits stay visible.
+Check them before **Reload settings** replaces them. Adding another repository,
+verifying access or retrying an unavailable lookup keeps the draft. Losing access
+or replacing the connection closes its old editor. The picker, section tabs and
+browser history ask before discarding unsaved edits. Changing repositories does
+not change the work scope.
+
+- **Languages and documents** controls eligibility, never permission. Automatic
+  detection considers every supported format. You can explicitly choose
+  automatic detection even when the factory uses a narrower list. Disabling
+  a format clears its folder approvals. Enabling it again does not restore them.
+- **Embedding model** shows model sizes, not installation status. Disabled
+  models failed tests for unsupported queries and are held back from selection
+  and download. Only Granite 97M Multilingual R2 passed in this release.
+  Check **Pack storage** for installed files. Changing the effective model or formats requires
+  reviewing folders and rebuilding before using the new index.
+- **Retrieval** and **Ranking** affect subsequent searches without re-indexing.
+  Saving only these settings discards obsolete reviews without checking Git history.
+  Keep at least one direct channel on. Its weight must be positive; disabled
+  channels need zero weight. Switching a channel sets its weight too. Each
+  weight can inherit separately. Model-specific minimum scores still apply;
+  the corroboration score cannot exceed the semantic threshold. **Fixed limits**
+  shows the recipe and safety bounds you cannot change.
+
+The estimate assumes all enabled formats and excludes already installed
+bytes where known. It can overestimate when files are shared. Opening the
+tab, changing settings and saving never fetch packs, approve folders or
+publish a Git ref. Review folders for the exact costs.
+
+### Review folders and publish
+
 Choose **Review folders and formats**. GitHub uses the committed default
 branch. Classic Git uses the connected target branch, not uncommitted files.
 Review lists the tree and reads committed ignore rules, not document contents.
+Detected counts are shown before the format filter. Only enabled formats
+appear in the folder choices.
 It shows file counts and sizes for each folder and format, 100 groups per page.
 **Repository root** means files at the top level. Folder names start with
 `./`, even if the folder is named `Repository root`.
@@ -546,7 +616,7 @@ changes. If either revision, the saved selection or the connection changes,
 or the review expires, recheck and review again.
 
 With nothing selected, there is no publication. For GitHub and Classic Git,
-review checks the required language and model files locally. Opening Settings, selecting
+review checks the required language and model files locally. Opening Repositories, selecting
 groups and retrying a review never download them. Check the pack versions,
 delivery hosts, license status, bytes to reuse and download, and extra disk
 space. Allow another 64 MiB free. A first install can take a few minutes.
@@ -587,7 +657,7 @@ After a restart,
 the first changed index re-encodes all approved files so a restored database
 cannot mix vectors from different CPUs. Later refreshes can reuse unchanged
 files from the locally verified head. A moved tip
-makes the index stale immediately. There is no timer. Opening Settings, Sync
+makes the index stale immediately. There is no timer. Opening Repositories, Sync
 and ordinary issue drafting never publish an index. To stop using it,
 stop indexing; no branch deletion or schema downgrade is needed. This release
 does not change Create New Issue.
@@ -648,9 +718,10 @@ pack store and repair or reinstall the application and CPU libraries.
 Then review the folders and formats again and confirm a fresh operation.
 Rechecking status alone does not retry a write. Ordinary issue drafting
 does not open this encoder.
-If you reopen Settings, the factory can show a cancellation, a pack or model
-failure, or an indexing limit with its measured values for five minutes for the same
-connection, revisions and approval. A new attempt clears the notice.
+If you reopen Repositories → Information, the factory can show a cancellation,
+a pack or model failure, or an indexing limit with its measured values for
+five minutes for the same connection, revisions and approval. A new attempt
+clears the notice.
 The factory keeps up to eight such notices in memory; restarting clears them.
 If the source or index head moves before a failed command finishes checking
 the repository, the command reports the change instead of showing details
@@ -689,7 +760,7 @@ The index can hold 4,096 shards, each with up to 4,096 records, 4,096
 references and at most 4 MiB. A record holds up to 512 distinct lexical terms.
 The complete version 5 index, including its schema, manifest and vectors, must
 fit in 64 MiB of UTF-8 JSON. The factory checks the sizes of an existing
-index before reading its blobs. If these limits are exceeded, Settings shows
+index before reading its blobs. If these limits are exceeded, Repositories shows
 the measured count, byte size or declaration token count and the limit,
 without naming a source file. Signatures over 512 tokens are not truncated.
 Nothing is published. Reduce eligible content before retrying.
@@ -749,6 +820,29 @@ object store and an isolated index, never the checkout or an upstream.
   first. For a newer format, update the factory instead of downgrading the branch.
 - If the verified branch disappears, restore the verified head and recheck.
   Removing content from the latest index does not erase prior commits.
+
+### Manage pack storage
+
+Open **Repositories → Factory defaults → Pack storage**. **Refresh storage**
+checks files on the factory host without contacting a distribution server.
+The total counts shared files once. The inventory shows installed, partial,
+damaged and missing packs, including packs in use. Affected repositories can
+include connections with automatic format detection, even before indexing.
+
+**Review download** shows the versions, licenses, exact missing and reusable
+files, sources and disk needs. **Download missing files** confirms only this
+installation. While it runs, check file progress or choose **Cancel download**.
+Stay on this page to keep those controls. Leaving or signing out can leave a
+download running without a way to cancel it. If you leave, check the inventory
+again before starting another download.
+Verified files stay available. No model selection, approval or indexing changes.
+
+Use **Review removal** for an idle pack. Check affected repositories and
+shared files before **Remove installed files**. Other packs can become
+incomplete. There is no automatic eviction. After interruption, some files may
+already have been removed. Check the refreshed inventory before trying again.
+Each review expires after five minutes. **Retry pack review** obtains a new
+plan, not another transfer or deletion. Confirm again only after checking it.
 
 ### Provision language packs offline
 
@@ -981,7 +1075,7 @@ linked worktree, shallow or partial clone, network share or factory data directo
   `podman exec -it -w /project software-factory node /app/dist/server/main.js register-local-repo --container`.
 
 Registration makes a selection available to the owner for ten minutes. It
-doesn't connect the repository. In **Settings → Connections → Classic Git**,
+doesn't connect the repository. In **Repositories → Connect repository → Classic Git**,
 choose **Refresh list** after registration. Select the project, check the
 target branch and confirm creation or adoption
 of the separate `software-factory-artifacts-<owner-alias>` branch. Anyone
@@ -1212,7 +1306,7 @@ and start a new one to replan.
 
 **An installation on an older version** reports branch drift once another one
 has upgraded the branch, and stops writing to it. Upgrade that installation,
-then choose **Recheck** in **Settings → Connections**. Do not acknowledge the
+then choose **Recheck** in **Repositories → Artifact branch**. Do not acknowledge the
 drift from the older version: its next write could put the old format back.
 
 **`DATABASE_TOO_NEW`** means that a newer version has used the database. Nothing was changed.

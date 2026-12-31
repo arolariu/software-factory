@@ -180,10 +180,13 @@ export function createConfiguredPortal(
   const embedding = setup.embedding ?? localEmbedding(packs, setup.modelForConnection);
   const repositoryInformation = createRepositoryInformationModule({
     db, embedding,
+    bindings: owner => [...identity.githubRepositoryMetadata(owner), ...(localGit?.repositoryMetadata(owner) ?? [])],
     sessionOwner: session => identity.resolveRequester(session),
     ...(packs && { packs }),
     localGeneration(owner, id) {
-      return repositoryAccess(id, owner) === 'valid' ? resolveRepository(id, owner)?.generation : undefined;
+      const local = localGit?.resolve(id, owner);
+      if (local) return artifactBranches.getForUser(id, owner.id)?.state === 'ready' ? local.generation : undefined;
+      return identity.readGrant(id, owner) === 'valid' ? identity.repositoryContext(id, owner)?.generation : undefined;
     },
     async access(owner, id, observed) {
       if (localGit?.resolve(id, owner)) {

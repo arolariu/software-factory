@@ -159,7 +159,6 @@ async function createPair(files: ReadonlyMap<string, string>, embedding: Paramet
   git('switch', '-q', 'main');
   writeFileSync(join(root, 'README.md'), '# Uncommitted\n');
   const localSelections = createLocalSelections(db, data);
-  const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture' }]);
   const { paths, request, changeDefault, respondOnce } = scriptedGitHub(git, () => commit);
   const repositoriesRoot = join(data, 'repositories');
   const packsRoot = join(data, 'packs');
@@ -167,18 +166,23 @@ async function createPair(files: ReadonlyMap<string, string>, embedding: Paramet
   const syntax = languagePacks.filter(pack => pack.files.length && formats.has(pack.id));
   if (syntax.length) await seedFixture(packsRoot, syntax);
   const vaultKey = randomBytes(32);
-  const open = () => createConfiguredPortal(db, { origin: 'https://factory.example', registry, localSelections, repositoriesRoot, packsRoot,
+  const open = (deviceClientId = 'fixture') => createConfiguredPortal(db, { origin: 'https://factory.example',
+    registry: createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId }]), localSelections, repositoriesRoot, packsRoot,
     embedding: embedding ?? syntheticEmbedding() },
     openCredentialVault(join(data, 'vault.sqlite'), vaultKey), randomBytes(32), request);
   let portal = open();
   const cleanup = () => portal.close();
   onTestFinished(cleanup);
   const { identity } = portal;
-  const pre = identity.csrf(undefined).sessionId!;
   const person = { subject: '42', label: 'fixture', avatarUrl: null,
     tokens: { accessToken: 'ghu_fixture', refreshToken: null, expiresAt: null } };
-  const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
-  const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person).sessionId!;
+  function signIn() {
+    const { identity } = portal;
+    const pre = identity.csrf(undefined).sessionId!;
+    const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+    return identity.persistAuthorization(pre, signIn.pending, signIn.registration, person).sessionId!;
+  }
+  const signed = signIn();
   const owner = identity.resolveRequester(signed)!;
   const connect = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: transport.url }, signed, owner);
   identity.persistAuthorization(signed, connect.pending, connect.registration, {
@@ -253,9 +257,10 @@ async function createPair(files: ReadonlyMap<string, string>, embedding: Paramet
     loseReply() { transport.loseReply = true; },
     forbidWrite() { transport.writable = false; },
     disconnectClassic() { portal.disconnectRepository(connectionId, owner); },
-    async restart() {
+    signIn,
+    async restart(deviceClientId?: string) {
       await portal.close();
-      portal = open();
+      portal = open(deviceClientId);
       return portal.portal.slices.repositoryInformation!;
     },
     informationHead(count: number, size: number, schema = '{}') {

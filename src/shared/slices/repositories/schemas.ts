@@ -49,7 +49,7 @@ const connectionFields = {
 
 /** Local connections link to the portal's repository scope, never a host path. */
 const ConnectionItemSchema = Type.Union([
-  strictObject({ ...connectionFields, provider, host: nonempty, repositoryUrl: urlSchema }),
+  strictObject({ ...connectionFields, provider, host: nonempty, repositoryUrl: urlSchema, disconnected: Type.Optional(Type.Literal(true)) }),
   strictObject({
     ...connectionFields, provider: Type.Literal('local_git'), host: Type.Literal('local'),
     repositoryId: Type.Optional(id),

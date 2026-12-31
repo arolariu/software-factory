@@ -7,6 +7,7 @@ import {
   FlowStart,
   FlowStatus,
   InstanceSettings,
+  RepositoryFlowResult,
   SetupPair,
   SetupStatus,
   UpdateInstanceSettings,
@@ -114,11 +115,12 @@ export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRo
       if (completed.sessionId !== undefined) {
         guards.setSessionCookie(reply, completed.sessionId);
       }
-      if (completed.connectionId && (options.syncConnection || options.initializeArtifactBranch)) {
+      if (completed.connectionId) {
         const requester = await identity.resolveRequester(completed.sessionId ?? sessionId);
         if (requester) {
           options.syncConnection?.(requester, completed.connectionId);
           options.initializeArtifactBranch?.(requester, completed.connectionId);
+          return registrar.sendJson(reply, 200, RepositoryFlowResult, { connectionId: completed.connectionId });
         }
       }
       return reply.code(204).send();

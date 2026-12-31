@@ -365,6 +365,55 @@ before the first layout and route reads. Navigation events use route templates, 
 
 ### Repository information
 
+The [Repositories page](../../src/web/slices/repositories/RepositoriesPage.svelte)
+opens [Information settings](../../src/web/slices/repository-information/InformationSettings.svelte)
+for one verified connection or the factory. The editor keeps unsaved changes
+in memory. Internal picker and tab changes guard them separately from a route
+leave. The portal reads the catalog and local inventory for estimates, not a
+download plan. It rechecks the binding and saved revisions before discovery
+and after confirmation. The server remains authoritative about the scope
+and files at dispatch. See the [owner flow](../operations.md#choose-information-settings)
+and [pack management](../operations.md#manage-pack-storage).
+
+Owner-only `GET /api/repository-information/defaults` and
+`GET /api/connections/:id/repository-information/configuration` expose the
+[versioned settings](../../src/shared/slices/repository-information/configuration.ts)
+and release bounds. Preview a factory replacement with `POST /api/repository-information/defaults/preview`.
+It checks every effective policy and lists affected connection IDs and rebuilds.
+Defaults and pack reviews use stored repository identities, including those awaiting
+reauthorization, so narrowing still retires their disabled folder approvals.
+Reading or saving an override requires current access to that connection only.
+`PUT` requires the preview digest and expected revision; the connection `PUT` instead
+replaces a sparse override with the binding token and both expected revisions. Both
+require CSRF and a request ID. Reload after a conflict. Repeating the same confirmed
+request returns current settings without applying it again.
+
+Automatic detection counts eligible files by format before applying the optional
+format filter. Only enabled groups get review positions. Settings never lower the
+source, passage, tokenizer or safety limits. A direct channel is mandatory, its
+weight must be positive exactly when enabled, and corroboration cannot exceed the
+threshold. The existing retrieval and ranking validators enforce the release bounds
+and model floors. Only Granite 97M Multilingual R2 passed the end-to-end gate;
+the three other recipes remain visible as held, not owner-selectable alternatives.
+Changes retire affected reviews and staged work. See the separate
+[processing and query revisions](data-model.md#repository-information-branch).
+
+Owner-only `GET /api/repository-information/packs` checks the local store. It
+reports actual bytes, limits, missing, partial, invalid or installed packs,
+busy assets and affected connection IDs. Shared files count once in the store
+total. `POST` to `/plan` under that path reviews one release pack for download
+or removal, including shared assets and affected repositories. A held recipe
+can be removed, not downloaded. The review expires after five minutes, belongs
+to one session and is superseded by its next inspection. `POST /operations`
+under the same path requires the review digest, CSRF and a new request ID.
+It waits for completion. While active, poll `GET /operations/:id` or cancel
+a download with `POST /operations/:id/cancel`. A failed or interrupted command
+requires a new review and ID; recheck local storage first. Removal never evicts
+a live lease or races a writer. It checks the session, expiry, settings and store
+revision before each deletion. Interruption can leave a partially installed pack.
+Neither action grants source consent, changes
+the selected recipe or writes a Git ref.
+
 The [repository information slice](../../src/server/slices/repository-information/module.ts)
 owns [manual publication](../operations.md#index-a-repository), status and recovery.
 Its owner-only discovery route groups eligible committed entries by exact
@@ -521,8 +570,10 @@ are not read failures. None of these results or a failure grants resolution.
 
 `search` accepts the same optional `RetrievalPolicy` as `candidates`, followed
 by an optional `RankingPolicy`. The reader copies and checks explicit settings
-before the first read. It matches the ranking model to the verified encoder
-recipe, or chooses that recipe's defaults if no ranking policy was supplied.
+before the first read. With no explicit retrieval policy it checks ranking weights
+against the verified connection's saved channels before retrieval. It matches the
+ranking model to the verified encoder recipe. An explicit retrieval policy alone
+uses that recipe's default ranking for those channels; omitting both uses saved settings.
 Production accepts only complete release catalog descriptors. A supplied
 pack must agree with the descriptor and catalog ID, including at the final
 recheck. Test and offline evaluation encoders bind separate profiles to

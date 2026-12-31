@@ -1,5 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import SQLite from 'better-sqlite3';
+import { informationLimits } from '../../../shared/slices/repository-information/configuration.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { tokens } from './lexical.js';
@@ -13,8 +14,8 @@ export const defaultRetrievalPolicy: RetrievalPolicy = Object.freeze({
   exact: true, lexical: true, semantic: true, graph: true, perChannel: 64, graphSeeds: 8, graphFanOut: 8,
 });
 
-function bounded(value: number, maximum: number) {
-  return Number.isInteger(value) && value >= 1 && value <= maximum;
+function bounded(value: number, { minimum, maximum }: { minimum: number; maximum: number }) {
+  return Number.isInteger(value) && value >= minimum && value <= maximum;
 }
 
 export function checkedRetrievalPolicy(input: RetrievalPolicy): RetrievalPolicy {
@@ -22,7 +23,8 @@ export function checkedRetrievalPolicy(input: RetrievalPolicy): RetrievalPolicy 
     Object.keys(input).some(key => !Object.hasOwn(defaultRetrievalPolicy, key))) throw new ApiFailure('INVALID_REQUEST');
   const { exact, lexical, semantic, graph, perChannel, graphSeeds, graphFanOut } = input;
   if (![exact, lexical, semantic, graph].every(value => typeof value === 'boolean') || !(exact || lexical || semantic) ||
-      !bounded(perChannel, 64) || !bounded(graphSeeds, 8) || !bounded(graphFanOut, 8)) {
+      !bounded(perChannel, informationLimits.perChannel) || !bounded(graphSeeds, informationLimits.graphSeeds) ||
+      !bounded(graphFanOut, informationLimits.graphFanOut)) {
     throw new ApiFailure('INVALID_REQUEST');
   }
   return Object.freeze({ exact, lexical, semantic, graph, perChannel, graphSeeds, graphFanOut });

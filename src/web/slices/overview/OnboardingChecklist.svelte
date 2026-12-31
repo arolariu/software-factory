@@ -6,8 +6,8 @@
   let collapsed = $state(drafts.queues.read(key, (value): value is boolean => typeof value === 'boolean') ?? false);
   const steps = $derived([
     { title: 'Connect a repository', done: reposReady,
-      text: 'In Settings › Connections, enter a GitHub.com URL or choose Classic Git for a trusted repository on the factory host. Classic Git supports Factory-managed only. Runs use a separate clone, but commands run on the host.',
-      href: '/settings/repository', label: reposReady ? 'Connected' : 'Connect' },
+      text: 'In Factory › Repositories, enter a GitHub.com URL or choose Classic Git for a trusted repository on the factory host. Classic Git supports Factory-managed only. Runs use a separate clone, but commands run on the host.',
+      href: reposReady ? '/repositories' : '/repositories#connect', label: reposReady ? 'Connected' : 'Connect' },
     { title: 'Link your Copilot account', done: copilotReady,
       text: 'Authorize Copilot separately. Classic Git needs no GitHub repository grant, but model calls still go to Copilot.',
       href: '/settings/copilot', label: copilotReady ? 'Linked' : 'Link Copilot' },

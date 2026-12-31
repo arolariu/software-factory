@@ -8,6 +8,14 @@ import { sameConnectionBinding } from './scope.js';
 /** Default background repository access check interval in milliseconds (`10` minutes). */
 export const accessCheckInterval = ACCESS_CHECK_INTERVAL_MS;
 
+/** Identity and access shown during a review, excluding transient provisioning status. */
+export function connectionBinding(connection: ConnectionItemDto | undefined) {
+  if (!connection) return;
+  const { id, repoId, name, provider, host, repositoryUrl, accountLabel, state, access } = connection;
+  return JSON.stringify([id, repoId, connection.generation, name, provider, host, repositoryUrl, accountLabel, state, access,
+    'repositoryId' in connection && connection.repositoryId, 'targetBranch' in connection && connection.targetBranch]);
+}
+
 function sameBinding(target: ConnectionItemDto, repo: ConnectionItemDto) {
   return sameConnectionBinding(repo, target) &&
     repo.accountLabel === target.accountLabel && repo.provider === target.provider &&

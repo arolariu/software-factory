@@ -222,7 +222,6 @@ export function runPendingHref(
 ): { href: string; external: boolean } {
   if (item.externalUrl !== null) return { href: item.externalUrl, external: true };
   if (item.type === 'runs_disabled') return { href: teamRunsSettingsHref, external: false };
-  if (item.type === 'reconnect') return { href: '/settings/repository', external: false };
   return {
     href: `/runs/${encodeURIComponent(run.runId)}#pending-${encodeURIComponent(item.id)}`,
     external: false,

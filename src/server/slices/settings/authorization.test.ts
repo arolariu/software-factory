@@ -31,6 +31,7 @@ function fixture(options: {
   repositoryAllowed?: () => boolean;
   omitRepositoryAllowed?: boolean;
   requesterId?: string | null;
+  existing?: { id: string; generation: number };
   open?: (path: string, vault: ReturnType<typeof openCredentialVault>) => ReturnType<typeof openV56TestDb>;
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'factory-authz-'));
@@ -54,7 +55,7 @@ function fixture(options: {
       if (intent.intent === 'connect' || intent.intent === 'reconnect') {
         return {
           registration: repoReg,
-          pending: { purpose: 'repository' as const, intent: 'connect' as const, target: { host: 'github.com', scope: 'org', project: null, name: 'repo' } },
+          pending: { intent, connection: options.existing ?? null, target: { host: 'github.com', scope: 'org', project: null, name: 'repo' } },
         };
       }
       if (intent.intent === 'link_copilot' || intent.intent === 'reconnect_copilot') {
@@ -73,6 +74,8 @@ function fixture(options: {
       return { sessionId: 'rotated-session' };
     }),
     isRequesterSession: vi.fn(() => true),
+    connectionGeneration: vi.fn((id: string, requester: { id: string }) =>
+      id === options.existing?.id && requester.id === 'owner' ? options.existing.generation : undefined),
     recordRepositoryDenial: vi.fn(),
   };
 
@@ -186,7 +189,9 @@ it('finishes a sign-in that was started before the upgrade', async () => {
       return db;
     },
   });
-  expect(f.service.active('s1')).toMatchObject({ flowId: 'old-flow', browserInstructions: { userCode: 'WXYZ-9876' } });
+  expect(f.service.active('s1')).toMatchObject({
+    flowId: 'old-flow', target: { purpose: 'repository', repository: 'org/repo' }, browserInstructions: { userCode: 'WXYZ-9876' },
+  });
   await f.service.pollNext();
   expect(f.device.poll).toHaveBeenCalledWith('client-1', 'old-device-code');
   expect(f.transport.verifyIdentity).toHaveBeenCalledWith(expect.objectContaining({ binding }), expect.anything(), intent.target);
@@ -196,13 +201,43 @@ it('finishes a sign-in that was started before the upgrade', async () => {
   expect(f.service.status('s1', 'old-flow')).toEqual({ state: 'complete' });
 });
 
+it('keeps the original URL approval binding and withholds superseded instructions and completion', async () => {
+  const existing = { id: 'existing', generation: 3 };
+  const f = fixture({ existing });
+  f.pair('s1');
+  const flow = await f.service.start('s1', { intent: 'connect', repositoryUrl: 'https://github.com/org/repo' });
+  const target = { purpose: 'repository', repository: 'org/repo', existing };
+  expect(flow.target).toEqual(target);
+  expect(f.service.active('s1')).toEqual(flow);
+  f.setClock(f.clock() + 5_000);
+  await f.service.pollNext();
+  expect(f.service.status('s1', flow.flowId)).toEqual({ state: 'ready' });
+  f.identity.connectionGeneration.mockReturnValue(4);
+  expect(f.service.active('s1')).toMatchObject({ target, browserInstructions: null });
+  expect(f.service.status('s1', flow.flowId)).toEqual({ state: 'failed' });
+  expect(() => f.service.complete('s1', flow.flowId)).toThrow('AUTH_FLOW_NOT_READY');
+  expect(f.identity.persistAuthorization).not.toHaveBeenCalled();
+  f.service.cancel('s1', flow.flowId);
+  expect(f.service.active('s1')).toBeNull();
+});
+
+it('withholds a URL approval code when the connection changes during device start', async () => {
+  const f = fixture({ existing: { id: 'existing', generation: 1 } });
+  f.pair('s1');
+  const starting = f.service.start('s1', { intent: 'connect', repositoryUrl: 'https://github.com/org/repo' });
+  f.identity.connectionGeneration.mockReturnValue(2);
+  expect((await starting).browserInstructions).toBeNull();
+});
+
 it('uses default repositoryAllowed and blocks disabled copilot or non-device registrations', async () => {
   const f = fixture({ omitRepositoryAllowed: true, copilotEnabled: false });
   f.pair('s1');
 
   // Default repositoryAllowed allows repository flow start
   const repoFlow = await f.service.start('s1', { intent: 'connect', repositoryUrl: 'https://github.com/org/repo' });
-  expect(repoFlow.browserInstructions.userCode).toBe('ABCD-1234');
+  expect(repoFlow.browserInstructions?.userCode).toBe('ABCD-1234');
+  f.identity.isRequesterSession.mockReturnValueOnce(false);
+  expect(f.service.active('s1')).toBeNull();
   f.service.cancel('s1', repoFlow.flowId);
 
   // Disabled copilot fails with CAPABILITY_UNAVAILABLE

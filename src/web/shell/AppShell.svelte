@@ -34,7 +34,7 @@
   } from './routing/access.js';
   import { buildCommands, type Command } from './routing/commands.js';
   import { createNavigation, restoreScroll, type PortalRouter } from './routing/navigation.svelte.js';
-  import { railEntries, railHref, settingsSection, type RailId } from './routing/routes.js';
+  import { railEntries, railHref, repositoryHref, settingsSection, type RailId } from './routing/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, sameConnectionBinding } from './routing/scope.js';
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
@@ -753,7 +753,7 @@
         {/each}
         {#each unconfirmed as item (item)}
           {#if item.target?.access !== 'unchecked'}
-            <span role="status">{item.target ? `${item.target.name}: access couldn't be confirmed.` : 'A connection changed.'} Review it in <a href="/settings">Settings</a>.</span>
+            <span role="status">{item.target ? `${item.target.name}: access couldn't be confirmed.` : 'A connection changed.'} Review it in <a href={item.target ? repositoryHref(item.target.id) : '/repositories'}>Repositories</a>.</span>
           {/if}
         {/each}
         {#if completed === accessBatch.length}

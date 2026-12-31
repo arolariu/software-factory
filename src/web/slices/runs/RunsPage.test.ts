@@ -93,7 +93,7 @@ it('orders by oldest pending wait and discloses external and reconnect requests 
   const ext = page.getByRole('link', { name: /Question.*Respond/ });
   await expect.element(ext).toHaveAttribute('href', first.issueUrl);
   await expect.element(ext).toHaveAttribute('target', '_blank');
-  await expect.element(page.getByRole('link', { name: /Access.*Reconnect/ })).toHaveAttribute('href', '/settings/repository');
+  await expect.element(page.getByRole('link', { name: /Access.*Reconnect/ })).toHaveAttribute('href', '/runs/older#pending-auth');
   await userEvent.keyboard('{Escape}');
   await expect.element(more).toHaveFocus();
   await expect.element(page.getByLabelText('Select run #19')).toBeChecked();

@@ -1986,11 +1986,13 @@ it('handles empty repositories, initial server errors and empty catalogs gracefu
   await expect.element(page.getByRole('heading', { name: 'Jobs', level: 1 })).toBeVisible();
   await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
 
-  // Empty repos guidance in New job form & Starter Templates links to Settings
+  // Both job forms point to repository setup.
   await page.getByRole('button', { name: 'Create blank job' }).click();
   await expect.element(page.getByText(/Connect a GitHub repository/i)).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Repositories', exact: true })).toHaveAttribute('href', '/repositories');
   await page.getByRole('tab', { name: /Starter Templates/ }).click();
   await expect.element(page.getByText(/Connect a GitHub repository/i)).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Repositories', exact: true })).toHaveAttribute('href', '/repositories');
   await unmount(app);
   app = undefined;
 

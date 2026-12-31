@@ -158,11 +158,11 @@
     <p role="status">Start wasn't confirmed. Retrying uses the same request. {control.retryHint ?? ''}</p>
     <button class="primary" type="button" onclick={() => control.retry()}>Retry start</button>
   {:else if loadFailed}
-    {@const fix = problem && prerequisiteHref(problem)}
+    {@const fix = problem && prerequisiteHref(problem, connectionId)}
     <p role="alert">{problem
       ? reasonText(problem, 'The selected run options are unavailable. Reload them before starting a run.')
       : 'Could not check run options.'}</p>
-    {#if fix}<a href={fix}>Open settings</a>{/if}
+    {#if fix}<a href={fix}>{problem === 'ACCESS_DENIED' ? 'Open Repositories' : 'Open settings'}</a>{/if}
     {#if problem === 'GENERATION_ADVANCED'}
       <button type="button" onclick={() => void shell.refreshSession?.()}>Refresh connections</button>
     {:else}
@@ -176,7 +176,7 @@
     {@const defaultLaunch = requiresChoice ? undefined : defaultRunLaunch(options)}
     {@const mode = options.defaults && isWorkMode(options.defaults.workMode) && options.workModes[options.defaults.workMode]}
     {@const blocked = !options.start.available ? options.start.reasonCode : mode && !mode.available ? mode.reasonCode : null}
-    {@const fix = blocked && prerequisiteHref(blocked)}
+    {@const fix = blocked && prerequisiteHref(blocked, connectionId)}
     {@const startNote = blocked ? reasonText(blocked) : defaultLaunch ? ''
       : requiresChoice ? 'Choose a runtime in Configure run.' : 'Choose models in Configure run.'}
     {#if !configuring}
@@ -193,7 +193,7 @@
     </button>
     <button type="button" class="quiet-action" onclick={() => void loadOptions(true)}>Reload options</button>
     {#if startNote && !configuring}<span class="note" id={`${fieldId}-start`}>{startNote}</span>{/if}
-    {#if fix}<a href={fix}>Open settings</a>{/if}
+    {#if fix}<a href={fix}>{blocked === 'ACCESS_DENIED' ? 'Open Repositories' : 'Open settings'}</a>{/if}
     <p class="note metadata-notice">Run metadata (including custom instructions and feedback) is synced to the repository's artifact branch and is visible to repository readers on public or shared repositories.</p>
     {#if configuring}
       <div class="configure" role="group" aria-labelledby={`${fieldId}-title`}>

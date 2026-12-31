@@ -367,8 +367,8 @@
   {:else if loader.data.connections.length === 0}
     <div class="sheet state-panel">
       <p class="state-heading">No repositories connected</p>
-      <p class="muted">Connect a repository in Settings to inspect its pull requests and runs.</p>
-      <a class="primary" href="/settings/repository">Connect a repository</a>
+      <p class="muted">Connect a repository to inspect its pull requests and runs.</p>
+      <a class="primary" href="/repositories#connect">Connect a repository</a>
     </div>
   {:else}
     {@const notSyncedRepos = loader.data.unsynced}

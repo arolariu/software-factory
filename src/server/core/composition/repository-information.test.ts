@@ -16,6 +16,65 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('isolates an unbound GitHub grant without reviving narrowed approvals after app replacement', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Keel'], ['helm.js', 'export class Rudder {}']]));
+  const { owner, id, index, costs } = pair.github;
+  const signal = new AbortController().signal;
+  await index();
+  const original = pair.github.module.configuration(owner, id);
+  const review = await pair.github.module.discover(owner, id, signal);
+  expect(review.groups.find(group => group.format === 'javascript')?.approved).toBe(true);
+  const service = await pair.restart('replacement');
+  const session = pair.signIn();
+  const before = costs();
+  expect(() => service.configuration(owner, id)).toThrow('ACCESS_DENIED');
+  expect(() => service.saveConfiguration(owner, id, { version: 1, requestId: 'denied', binding: original.binding,
+    expectedRevision: 0, defaultsRevision: 0, override: {} })).toThrow('ACCESS_DENIED');
+  const classic = service.configuration(owner, pair.classic.id);
+  expect(service.saveConfiguration(owner, classic.connectionId, { version: 1, requestId: 'classic', binding: classic.binding,
+    expectedRevision: 0, defaultsRevision: 0, override: { formats: ['markdown'] } }).effective.formats).toEqual(['markdown']);
+  const pack = { version: 1, packId: 'javascript', action: 'remove' } as const;
+  await expect(service.packs.storage(owner, session)).resolves.toMatchObject({
+    packs: expect.arrayContaining([expect.objectContaining({ id: 'javascript', affected: [id] })]),
+  });
+  await expect(service.packs.plan(owner, session, pack)).resolves.toMatchObject({ affected: [id] });
+  for (const formats of [['markdown'], null]) {
+    const { revision, settings } = service.defaults();
+    const proposal = { version: 1 as const, expectedRevision: revision, settings: { ...settings, formats } };
+    const preview = service.previewDefaults(owner, proposal);
+    expect(preview.affected).toEqual([{ connectionId: id, rebuild: true }]);
+    service.saveDefaults(owner, { ...proposal, requestId: `change-${revision}`, previewDigest: preview.digest });
+  }
+  expect(costs()).toEqual(before);
+  const restored = await pair.restart();
+  expect(restored.configuration(owner, id).binding).toBe(original.binding);
+  const groups = (await restored.discover(owner, id, signal)).groups;
+  expect(groups.find(group => group.format === 'javascript')?.approved).toBe(false);
+  expect(groups.find(group => group.format === 'markdown')?.approved).toBe(true);
+  expect((await restored.status(owner, id)).state).toBe('stale');
+});
+
+it('applies saved format settings only to the verified GitHub or Classic connection', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Keel'], ['helm.js', 'export class Rudder {}']]));
+  const { module, owner } = pair.github;
+  const signal = new AbortController().signal;
+  const before = pair.github.costs();
+  const formats = new Map([[pair.github.id, 'javascript'], [pair.classic.id, 'markdown']]);
+  for (const [id, format] of formats) {
+    const { binding, revision, defaultsRevision } = module.configuration(owner, id);
+    module.saveConfiguration(owner, id, { version: 1, binding, requestId: `only-${format}`, expectedRevision: revision,
+      defaultsRevision, override: { formats: [format] } });
+  }
+  expect(pair.github.costs()).toEqual(before);
+  for (const [id, format] of formats) {
+    const review = await module.discover(owner, id, signal);
+    expect(review.groups).toMatchObject([{ format, approved: false }]);
+  }
+  pair.deny();
+  expect(() => module.configuration(owner, pair.github.id)).toThrow('ACCESS_DENIED');
+  expect(module.configuration(owner, pair.classic.id).effective.formats).toEqual(['markdown']);
+});
+
 it('returns equivalent authorized evidence through GitHub and Classic Git', async () => {
   const guide = '# Tide\nEstimer la marée.';
   const encoder = syntheticEncoder(2);
@@ -795,5 +854,16 @@ it('indexes, detects drift and refreshes committed sections through the configur
     expect((await index('unchanged')).head).toBe(after.head);
     expect(git('rev-list', '--count', 'software-factory-information')).toBe('2');
     expect(existsSync(repositoriesRoot)).toBe(false);
+    const saved = service.configuration(owner, id);
+    git('update-ref', '-d', `refs/heads/${binding.artifactBranch}`, binding.head);
+    await expect(service.status(owner, id)).rejects.toThrow('LOCAL_GIT_DRIFT');
+    expect(connector.list(owner).find(item => item.id === id)?.access).toBe('unchecked');
+    const changes = db.prepare('SELECT total_changes() AS count');
+    const before = changes.get();
+    expect.soft(() => service.configuration(owner, id)).toThrow('ACCESS_DENIED');
+    expect.soft(() => service.saveConfiguration(owner, id, { version: 1, binding: saved.binding, requestId: 'unchecked',
+      expectedRevision: saved.revision, defaultsRevision: saved.defaultsRevision, override: { formats: ['javascript'] } }))
+      .toThrow('ACCESS_DENIED');
+    expect(changes.get()).toEqual(before);
   } finally { await portal.close(); }
 });

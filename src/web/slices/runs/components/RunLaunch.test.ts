@@ -383,10 +383,10 @@ it('withdraws a valid offer while refreshing and rejects an incomplete response'
 
 it.each([
   [401, 'AUTH_REQUIRED', '/settings'],
-  [403, 'ACCESS_DENIED', '/settings/repository'],
+  [403, 'ACCESS_DENIED', '/repositories?connection=r.1'],
 ] as const)('offers recovery rather than Start if a %s access error is not handled by the page', async (status, code, href) => {
   launch(Response.json({ code }, { status }));
-  await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', href);
+  await expect.element(page.getByRole('link', { name: status === 403 ? 'Open Repositories' : 'Open settings' })).toHaveAttribute('href', href);
   await expect.element(startButton()).not.toBeInTheDocument();
 });
 

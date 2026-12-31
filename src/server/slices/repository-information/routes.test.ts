@@ -16,6 +16,8 @@ vi.setConfig({ testTimeout: 300_000 });
 
 async function authenticatedRoutes(texts?: Map<string, string>) {
   const { service, owner, connectionId, state, deps } = await evaluationFixture(texts);
+  deps.bindings = () => [{ id: connectionId, generation: state.generation, host: 'local', repositoryId: '42' }];
+  deps.localGeneration = () => state.generation;
   const app = Fastify({ ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } } });
   app.setErrorHandler(problemHandler);
   const origin = 'https://factory.example';
@@ -26,6 +28,60 @@ async function authenticatedRoutes(texts?: Map<string, string>) {
   const discover = (payload: object = {}) => app.inject({ url: `${url}/discover`, method: 'POST', headers, payload });
   return { app, headers, url, owner, connectionId, service, state, deps, discover, reader: (await deps.access(owner, connectionId)).reader };
 }
+
+it('rejects stale defaults, binding replacement and invalid combinations', async () => {
+  const { app, headers, url, deps, state, connectionId } = await authenticatedRoutes();
+  onTestFinished(async () => { await app.close(); });
+  const defaults = '/api/repository-information/defaults';
+  const config = `${url}/configuration`;
+  const put = (payload: object, path = config) => app.inject({ method: 'PUT', url: path, headers, payload });
+  const get = (path: string) => app.inject({ url: path, headers });
+  const initial = await get(config);
+  expect(initial.statusCode).toBe(200);
+  const { binding, revision, defaultsRevision, effective, catalog } = initial.json();
+  expect(catalog.models.filter((model: { ready: boolean }) => model.ready)).toMatchObject([{ id: 'granite', maxTokens: 512 }]);
+  expect(catalog.limits).toMatchObject({ passageBytes: 4096, perChannel: { maximum: 64 }, limit: { maximum: 20 } });
+  expect(JSON.stringify(catalog)).not.toContain('https://');
+  const command = { version: 1, requestId: 'save', binding, expectedRevision: revision, defaultsRevision };
+  expect((await app.inject({ url: config })).statusCode).toBe(401);
+  expect((await app.inject({ url: defaults })).statusCode).toBe(401);
+  expect((await app.inject({ url: config, method: 'PUT', headers: { cookie: headers.cookie, origin: headers.origin },
+    payload: { ...command, override: {} } })).statusCode).toBe(403);
+  for (const override of [{ model: 'granite311' }, { model: 'bekko8' }, { model: 'bekko25' }, { model: 'unknown' },
+    { maxTokens: 40 }, { formats: ['unknown'] }, { formats: [] }, { formats: ['tsx', 'tsx'] },
+    { retrieval: { semantic: false } }, { retrieval: { graphSeeds: 9 } }, { ranking: { threshold: 0.7 } },
+    { ranking: { weights: { extra: 1 } } }, { ranking: { limit: 0 } }]) {
+    expect((await put({ ...command, override })).statusCode).toBe(400);
+  }
+  const preview = (payload: object) => app.inject({ url: `${defaults}/preview`, method: 'POST', headers, payload });
+  const proposal = { version: 1, expectedRevision: defaultsRevision, settings: { ...effective, formats: ['markdown'] } };
+  const impact = (await preview(proposal)).json();
+  expect(impact.affected).toEqual([{ connectionId, rebuild: true }]);
+  expect((await get(defaults)).json().settings.formats).toBeNull();
+  const save = { ...proposal, requestId: 'defaults', previewDigest: impact.digest };
+  expect((await put({ ...save, previewDigest: '0'.repeat(64) }, defaults)).statusCode).toBe(409);
+  const saved = await put(save, defaults);
+  expect(saved.statusCode).toBe(200);
+  expect((await put(save, defaults)).json()).toEqual(saved.json());
+  expect((await put({ ...save, requestId: 'stale' }, defaults)).statusCode).toBe(409);
+  expect((await put({ ...command, override: {} })).statusCode).toBe(409);
+  const current = (await get(config)).json();
+  const valid = { ...command, expectedRevision: current.revision, defaultsRevision: current.defaultsRevision,
+    override: { formats: null, ranking: { limit: 4 } } };
+  const response = await put(valid);
+  expect(response.json()).toMatchObject({ effective: { formats: null, ranking: { limit: 4 } } });
+  expect((await put(valid)).json()).toEqual(response.json());
+  expect((await put({ ...valid, override: {} })).json().code).toBe('REQUEST_ID_REUSED');
+  expect((await put({ ...valid, requestId: 'stale' })).statusCode).toBe(409);
+  deps.bindings = () => [{ id: connectionId, generation: state.generation, host: 'local', repositoryId: '43' }];
+  expect((await get(config)).json()).toMatchObject({ override: {}, effective: { formats: ['markdown'] } });
+  expect((await put(valid)).statusCode).toBe(409);
+  deps.localGeneration = () => undefined;
+  expect((await get(config)).statusCode).toBe(403);
+  deps.bindings = () => [];
+  expect((await get(config)).statusCode).toBe(404);
+  expect(state).toMatchObject({ reads: 0, lists: 0, writes: 0 });
+});
 
 it('returns the exact source ref through authenticated status without trimming Unicode whitespace', async () => {
   const { app, headers, url, reader, state } = await authenticatedRoutes();

@@ -173,7 +173,7 @@ export function boardProblem(code?: string, source?: 'github-publication' | 'rep
     case 'ISSUE_NOT_CREATED': return 'The local issue was not created. Review the work item and approve again, or archive the discussion.';
     case 'ISSUE_UPDATE_UNCERTAIN': return 'Creation is unconfirmed. Recheck the original issue instead of submitting again.';
     case 'ACCESS_UNVERIFIED': case 'ACCESS_DENIED': case 'NOT_FOUND': case 'AUTH_REQUIRED':
-      return 'Check your sign-in and access to the original repository in Settings.';
+      return 'Open Settings to check your sign-in. Check access to the original repository in Repositories.';
     default: return 'The request could not be completed. Review the latest board and try again.';
   }
 }

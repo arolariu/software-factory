@@ -34,6 +34,7 @@ describe the Svelte portal. The
 ## Factory areas
 
 - [Information: Runtime switchyard](src-web-slices-information-informationpage-svelte.md)
+- [Repositories: Setup sheet](src-web-slices-repositories-repositoriespage-svelte.md)
 - [Jobs: Pinned output with Run ledger](src-web-slices-jobs-jobspage-svelte.md)
 - [Agents: Definition editor with Open files](src-web-slices-agents-agentspage-svelte.md)
 - [Plugins: Package workspace](src-web-slices-plugins-pluginspage-svelte.md)

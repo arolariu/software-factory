@@ -2,7 +2,7 @@
 version: 1
 slug: "src-web-slices-settings-settingspage-svelte"
 primary_target: "src/web/slices/settings/SettingsPage.svelte"
-related_targets: ["src/web/slices/settings/components/AgenticSettingsTab.svelte","src/web/slices/settings/components/RuntimesSettingsTab.svelte","src/web/slices/settings/components/ConnectionsSettingsTab.svelte","src/web/slices/settings/components/SetupClaimPanel.svelte","src/web/slices/repo-connectors/LocalGitConnect.svelte","src/web/slices/settings/components/DesktopSettingsTab.svelte"]
+related_targets: ["src/web/slices/settings/components/AgenticSettingsTab.svelte","src/web/slices/settings/components/RuntimesSettingsTab.svelte","src/web/slices/settings/components/ConnectionsSettingsTab.svelte","src/web/slices/settings/components/SetupClaimPanel.svelte","src/web/slices/settings/components/DesktopSettingsTab.svelte"]
 ---
 
 # Software Factory Settings page
@@ -30,9 +30,9 @@ Reflow the controls without colliding labels or status badges.
 
 ## Surface specifics
 
-- Connections keeps identity, GitHub App access, Classic Git repositories,
-  repository and artifact branch status, Copilot accounts, catalog, quota and
-  recovery controls. **Use for all phases** in the catalog stages one model for
+- Connections keeps identity, GitHub App authorization, Copilot accounts,
+  catalog and quota. Link to [Repositories](src-web-slices-repositories-repositoriespage-svelte.md)
+  to manage connections. **Use for all phases** in the catalog stages one model for
   every role until the owner saves.
 - Agentic Runs has Planner, Implementer, Reviewer and Merger sub-tabs, each
   with its own model. Keep the work mode and model save together. Link to Agents, Skills, Plugins and MCP

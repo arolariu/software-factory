@@ -103,7 +103,8 @@ function included(path: string, rules: Rules[]) {
   }
 }
 
-export async function collectInventory(reader: SourceReader, pin: SourcePin, signal: AbortSignal, catalog = languagePacks) {
+export async function collectInventory(reader: SourceReader, pin: SourcePin, signal: AbortSignal, catalog = languagePacks,
+  formats?: readonly string[] | null) {
   signal.throwIfAborted();
   if (!pin.ref.startsWith('refs/heads/') || pin.ref === `refs/heads/${INFORMATION_BRANCH}` ||
     pin.ref.startsWith('refs/heads/software-factory-artifacts-')) throw new SourceFailure('STALE', 'Invalid source ref');
@@ -124,17 +125,28 @@ export async function collectInventory(reader: SourceReader, pin: SourcePin, sig
     rules.push({ prefix: file.path.slice(0, -'.gitignore'.length), matcher: ignore({ ignorecase: false }).add(text) });
   }
   rules.sort((a, b) => a.prefix.length - b.prefix.length);
+  return eligibleInventory(tree, ignores.length, rules, catalog, formats, policy.digest('hex'));
+}
+
+function eligibleInventory(tree: readonly SourceFile[], ignoreCount: number, rules: Rules[], catalog: typeof languagePacks,
+  formats: readonly string[] | null | undefined, policy: string) {
   const files: SourceFile[] = [];
+  const counts = new Map<string, number>();
   const oversized: NonNullable<InformationDiscoveryDto['oversized']> = { count: 0, largestBytes: 0, maximumBytes: maxSourceBytes };
   for (const { path, blob, size } of tree) {
     if (!eligiblePath(path, catalog) || !included(path, rules)) continue;
     if (size > maxSourceBytes) {
       oversized.count++;
       oversized.largestBytes = Math.max(oversized.largestBytes, size);
-    } else files.push({ path, blob, size });
+    } else {
+      const format = formatFor(path, catalog)!;
+      counts.set(format, (counts.get(format) ?? 0) + 1);
+      if (!formats || formats.includes(format)) files.push({ path, blob, size });
+    }
   }
   files.sort((a, b) => compare(a.path, b.path));
-  return { files, ...groupFiles(files, policy.digest('hex'), catalog), skipped: tree.length - ignores.length - files.length,
+  const detected = catalog.flatMap(({ id }) => counts.has(id) ? [{ format: id, files: counts.get(id)! }] : []);
+  return { files, detected, ...groupFiles(files, policy, catalog), skipped: tree.length - ignoreCount - files.length,
     oversized, catalog };
 }
 

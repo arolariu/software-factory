@@ -147,6 +147,9 @@ export interface IdentityModule extends Omit<IdentityPort, 'copilotCatalog'> {
   hasSession(requester: Requester): boolean;
   recordRepositoryDenial(requester: Requester, intent: Intent, subject: string, pending?: () => boolean): void;
   disconnectRepository(connectionId: string, requester: Requester): void;
+  connectionGeneration(connectionId: string, requester: Requester): number | undefined;
+  /** Stored GitHub identities for local impact checks only, never proof of access. */
+  githubRepositoryMetadata(requester: Requester): { id: string; generation: number; host: string; repositoryId: string }[];
   repositoryContext(connectionId: string, requester: Requester): IdentityRepositoryContext | undefined;
   markConnectionVerified(connectionId: string, requester: Requester, generation: number): void;
   accessCheckedAt(connectionId: string, requester: Requester): number | null;
@@ -678,6 +681,12 @@ export function createIdentity({
     hasSession: (requester: Requester) => store.hasSession(requester.id),
     recordRepositoryDenial,
     disconnectRepository: store.disconnectRepository,
+    connectionGeneration: (id, requester) => getConnection(id, requester.id)?.generation,
+    githubRepositoryMetadata(requester) {
+      return store.listConnections(requester.id).filter(row => row.provider === 'github').map(row => ({
+        id: row.id, generation: row.generation, host: row.canonical_host, repositoryId: row.provider_repo_id,
+      }));
+    },
     repositoryContext(connectionId: string, requester: Requester): IdentityRepositoryContext | undefined {
       const row = getConnection(connectionId, requester.id);
       if (!row?.grant_id) return undefined;
@@ -707,6 +716,8 @@ export function createIdentity({
       return {
         items: store.listConnections(requester.id).map((row) => {
           const grant = store.readGrant(row.id, requester);
+          // Disconnect advances the binding past the denied access row. Provider denial stays in its generation.
+          const disconnected = row.denied_at !== null && row.verified_generation !== null && row.verified_generation < row.generation;
           return {
             id: row.id,
             repoId: row.repo_id,
@@ -718,6 +729,7 @@ export function createIdentity({
             accountLabel: row.display_name || row.identity_id,
             state: grant === 'denied' ? ('needs_auth' as const) : ('connected' as const),
             access: CONNECTION_ACCESS_BY_GRANT[grant],
+            ...(disconnected && { disconnected: true as const }),
           };
         }),
       };

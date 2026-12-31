@@ -21,7 +21,7 @@ const maxWaiters = 8;
 
 async function verifyAdoption(ctx: Context, prior: NonNullable<ReturnType<typeof inspectSnapshot>['prior']>, signal: AbortSignal) {
   const { pin, reader, author, check } = ctx;
-  const inventory = await collectInventory(reader, pin, signal);
+  const inventory = await collectInventory(reader, pin, signal, undefined, ctx.formats);
   check();
   const approved = new Set(ctx.groups);
   const positions = inventory.groups.filter(group => approved.has(groupId(group))).map(group => group.position);
@@ -59,6 +59,7 @@ interface Entry {
   snapshot: string;
   corpus: Corpus;
   grants: ReturnType<typeof queryGrants>;
+  queryRevision: string | null;
   borrowers: number;
   retired: boolean;
 }
@@ -115,8 +116,15 @@ function pool() {
         if ((!id || key.id === id) && (!cacheKey || key === cacheKey)) retire(key, entry);
       }
     },
-    get(key: SnapshotKey) {
+    revoke(id: string) {
+      for (const [key, entry] of available) if (key.id === id) entry.grants.clear();
+    },
+    get(key: SnapshotKey, queryRevision: string | null) {
       const entry = available.get(key);
+      if (entry && entry.queryRevision !== queryRevision) {
+        entry.grants.clear();
+        entry.queryRevision = queryRevision;
+      }
       return entry && borrow(key, entry);
     },
     victims,
@@ -127,7 +135,7 @@ function pool() {
       const snapshot = randomUUID();
       count++;
       used += corpus.bytes + grantBytes;
-      return borrow(key, { corpus, snapshot, grants: queryGrants(), borrowers: 0, retired: false });
+      return borrow(key, { corpus, snapshot, grants: queryGrants(), queryRevision: ctx.queryRevision, borrowers: 0, retired: false });
     },
   };
 }
@@ -153,7 +161,7 @@ export function snapshotCache() {
   }
   async function get(key: SnapshotKey, ctx: Context, signal: AbortSignal, warmOnly = false) {
     signal.throwIfAborted();
-    const ready = cache.get(key);
+    const ready = cache.get(key, ctx.queryRevision);
     if (ready) return ready;
     if (warmOnly) throw new EvidenceFailure('UNVERIFIED');
     const queued = busy;
@@ -162,7 +170,7 @@ export function snapshotCache() {
     try {
       signal.throwIfAborted();
       if (queued) await ctx.verify();
-      const existing = cache.get(key);
+      const existing = cache.get(key, ctx.queryRevision);
       if (existing) return existing;
       // Do not revoke idle grants until the new corpus has passed verification.
       cache.victims(0);
@@ -183,5 +191,5 @@ export function snapshotCache() {
       } else busy = false;
     }
   }
-  return { get, clear: cache.clear, keys: cache.keys };
+  return { get, clear: cache.clear, revoke: cache.revoke, keys: cache.keys };
 }

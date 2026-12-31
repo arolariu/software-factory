@@ -231,6 +231,20 @@ transaction. A verified takeover cancels the previous owner's update.
 
 ## Repository information branch
 
+Information settings are local, never branch inputs. The factory default document starts
+at the release settings. A missing override field inherits the current default, including
+individual channel weights. An explicit null format list means automatic detection.
+Overrides bind the connection ID and generation to a digest of host and immutable
+provider repository ID, not a URL, author or display name. Disconnect retires them.
+
+A change in effective formats or recipe assigns a new processing revision in the same
+transaction as the settings save. Each new index receipt pins that revision **separately**
+from the approved folder/format scope. A previous head is still known for guarded
+rebuild, but changing back cannot readmit it. Query changes get a separate revision:
+new searches use the new policy, previous grants expire immediately, and the warm
+corpus and index stay usable. Neither kind of edit approves a folder. No edit fetches
+assets, reads source blobs or writes Git.
+
 `software-factory-information` has an independent root. The
 [manifest](../../src/shared/slices/repository-information/manifest.ts) binds
 the repository, ref and source commit to build time, Git author, parser,
@@ -296,6 +310,9 @@ directory and format for this connection generation, repository, source ref and
 policy. It covers future eligible files directly in the directory. A changed
 selection gets a new revision, even if it restores an earlier set. The private scope
 digest covers the binding, revision and ordered group digests, not the source tip.
+Disabling a format through defaults or overrides removes its approvals across refs in
+the save transaction. Re-enabling it never restores consent. A pre-v65 approval has
+no format ID until reconfirmed, so narrowing also removes any such unclassified approvals.
 Disconnecting clears the approvals. Neither a migrated v62 receipt nor a new
 connection starts with any approved groups.
 
@@ -304,7 +321,9 @@ transaction before staging. Failure or cancellation does not undo that choice.
 A receipt deduplicates a request; a staging or sent receipt excludes another
 writer but does not verify a head. Only the latest confirmed head on this binding
 can be a known parent. Reusing its records also requires a matching scope digest,
-the verified tree digest and a compatible snapshot. After failed narrowing, the previous head remains known
+the verified tree digest and a compatible snapshot. A query-only edit still invalidates
+an undispatched review, but does not prevent confirmation of an already dispatched
+write against its pinned processing revision. After failed narrowing, the previous head remains known
 for an explicit clean rebuild but is out of date even if the source did not move.
 A compatible version 4 or 5 head without current consent can be verified again
 on a read-only connection. Locally verified version 1–3 heads allow only

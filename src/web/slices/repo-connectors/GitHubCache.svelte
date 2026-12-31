@@ -18,7 +18,7 @@
         : await readPortal<GitHubCacheStatusDto>(url, signal);
       if (signal.aborted) return;
       if (!next || next.generation !== generation) {
-        error = 'The connection changed. Reload Settings.';
+        error = 'The connection changed. Reload Repositories.';
         return;
       }
       status = next;

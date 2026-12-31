@@ -1,12 +1,13 @@
 import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
+import { repositoryHref } from '../../shell/routing/routes.js';
 import { isWorkMode, WORK_MODE_LABELS } from './constants.js';
 
 export const teamRunsSettingsHref = '/settings#runtimes';
 
-export function prerequisiteHref(code: string): string | null {
+export function prerequisiteHref(code: string, connectionId: string): string | null {
   switch (code) {
     case 'AUTH_REQUIRED': return '/settings';
-    case 'ACCESS_DENIED': return '/settings/repository';
+    case 'ACCESS_DENIED': return repositoryHref(connectionId);
     case 'COPILOT_ACCOUNT_REQUIRED': case 'COPILOT_REAUTH_REQUIRED': case 'GRANT_REAUTH_REQUIRED': case 'REAUTH_REQUIRED':
     case 'MODELS_UNAVAILABLE': case 'MODEL_UNAVAILABLE': return '/settings/copilot';
     case 'RUNS_DISABLED': case 'MODE_DISABLED': return teamRunsSettingsHref;
@@ -33,7 +34,7 @@ const REASONS = new Map(
     ACCOUNT_CHANGED: 'Connect a Copilot account that matches the repository connection.',
     ACCESS_LOST: 'Check your access and reconnect this repository.',
     TARGET_GONE: 'The connected repository is unavailable. Check its location and reconnect it.',
-    CONNECTION_REMOVED: 'The repository was disconnected. Reconnect it in Settings.',
+    CONNECTION_REMOVED: 'The repository was disconnected. Reconnect it in Repositories.',
     GENERATION_ADVANCED: 'The repository was reconnected. Refresh and check your access.',
     CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
     MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",

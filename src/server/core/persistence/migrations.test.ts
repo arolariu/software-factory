@@ -31,6 +31,32 @@ describe('schema', () => {
     db.close();
   });
 
+  it('retires unclassified approvals only for bindings with v64 processing changes', () => {
+    const db = openV56TestDb();
+    migrate(db, migrations.filter(step => step.version <= 63));
+    const key = 'a'.repeat(64);
+    const other = 'b'.repeat(64);
+    const approve = db.prepare(`INSERT INTO repository_information_scope
+      (connection_id,generation,repository_key,source_ref,policy,group_digest,revision)
+      VALUES (?,?,?,?,1,lower(hex(zeroblob(32))),'approved')`);
+    approve.run('connection-old', 2, key, 'legacy');
+    migrate(db, migrations.filter(step => step.version <= 64));
+    approve.run('connection-1', 2, key, 'main');
+    approve.run('connection-1', 2, key, 'release');
+    approve.run('connection-1', 1, key, 'other-generation');
+    approve.run('connection-1', 2, other, 'other-repository');
+    approve.run('connection-2', 1, other, 'query-only');
+    db.prepare(`INSERT INTO repository_information_configuration
+      (connection_id,generation,repository_key,revision,override_json,processing_revision,query_revision)
+      VALUES ('connection-1',2,?,1,'{"formats":["markdown"]}','narrowed',NULL),
+             ('connection-2',1,?,1,'{"ranking":{"limit":1}}',NULL,'query')`).run(key, other);
+
+    migrate(db);
+    expect(db.prepare('SELECT source_ref FROM repository_information_scope ORDER BY source_ref').pluck().all())
+      .toEqual(['legacy', 'other-generation', 'other-repository', 'query-only']);
+    db.close();
+  });
+
   it('gives a new and an upgraded database the same schema', () => {
     const created = new SQLiteDatabase(':memory:');
     migrate(created);

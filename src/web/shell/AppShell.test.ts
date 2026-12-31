@@ -74,9 +74,9 @@ it("lists the rail's entries in order", async () => {
   show('/settings');
   await expect.element(rail()).toBeVisible();
   expect(rail().getByRole('link').elements().map((link) => link.textContent?.trim()))
-    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Agents', 'Plugins', 'Skills', 'MCP servers', 'Settings']);
+    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Repositories', 'Jobs', 'Agents', 'Plugins', 'Skills', 'MCP servers', 'Settings']);
   expect(rail().element().textContent?.replace(/\s+/g, ' ').trim())
-    .toBe('Overview Runs Issues Pull requests Insights Factory Information Jobs Agents Plugins Skills MCP servers Settings');
+    .toBe('Overview Runs Issues Pull requests Insights Factory Information Repositories Jobs Agents Plugins Skills MCP servers Settings');
 });
 
 it.each([
@@ -89,6 +89,8 @@ it.each([
   ['/pull-requests', 'Pull requests', 'Pull requests'],
   ['/insights', 'Insights', 'Insights'],
   ['/information', 'Information', 'Information'],
+  ['/repositories', 'Repositories', 'Repositories'],
+  ['/settings/repository', 'Repositories', 'Repositories'],
   ['/jobs', 'Jobs', 'Jobs'],
   ['/settings/plugins', 'Plugins', 'Plugins'],
   ['/setup', 'Settings', 'Settings'],
@@ -884,9 +886,9 @@ it('check remaining survives a queue remount', async () => {
   await expect.element(page.getByText(/catalog-api: access checked/i)).toBeVisible();
   const unresolved = page.getByRole('listitem').filter({ hasText: /access couldn't be confirmed/ });
   await expect.element(unresolved.getByRole('button', { name: 'Check access to web-portal' })).toBeEnabled();
-  await expect.element(unresolved.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
+  await expect.element(unresolved.getByRole('link', { name: 'Repositories' })).toHaveAttribute('href', `/repositories?connection=${encodeURIComponent(portal.id)}`);
   await expect.element(unresolved.getByRole('status')).toHaveTextContent(
-    "web-portal: access couldn't be confirmed. Try again, or reconnect it in Settings.",
+    "web-portal: access couldn't be confirmed. Try again, or reconnect it in Repositories.",
   );
   expect(unresolved.elements()).toHaveLength(1);
   expect(peakConcurrent).toBe(1);
@@ -1104,7 +1106,7 @@ it('revalidates the original access targets and does not mistake a resolved requ
   expect(checks).toEqual([catalog.id]);
   await expect.element(page.getByText(/catalog-api: access couldn't be confirmed/)).toBeVisible();
   await expect.element(page.getByText(/web-portal: access checked/)).toBeVisible();
-  await expect.element(page.getByText(/docs: access couldn't be confirmed.*Settings/)).toBeVisible();
+  await expect.element(page.getByText(/docs: access couldn't be confirmed.*Repositories/)).toBeVisible();
   await expect.element(page.getByText('replacement: access needs a check')).toBeVisible();
   await expect.element(page.getByText('new: access needs a check')).toBeVisible();
   await page.getByRole('button', { name: 'Dismiss access results' }).click();
@@ -2227,7 +2229,8 @@ it('refreshes the top bar avatar and repository scope immediately when signing i
     if (url === '/api/setup/status') return Response.json({ state: 'claimed', pairingAvailable: false, paired: false, signInAvailable: true });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url === '/api/authorization/flows' && init?.method === 'POST') {
-      return Response.json({ flowId: 'f1', expiresAt: Date.now() + 60_000, browserInstructions: { url: 'https://github.com/login/device', userCode: 'ABCD-1234' } });
+      return Response.json({ flowId: 'f1', target: { purpose: 'portal' }, expiresAt: Date.now() + 60_000,
+        browserInstructions: { url: 'https://github.com/login/device', userCode: 'ABCD-1234' } });
     }
     if (url === '/api/authorization/flows') return Response.json({ flow: null });
     if (url === '/api/authorization/flows/f1') return Response.json({ state: 'ready' });

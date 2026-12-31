@@ -1,71 +1,27 @@
-<script module lang="ts">
-  import type { ConnectionItemDto, ConnectionsDto } from '../../../../shared/slices/repositories/schemas.js';
-  import type { ConfirmRequest } from '../../../shell/feedback/confirm.svelte.js';
-
-  export function disconnectBinding(connection: ConnectionItemDto | undefined) {
-    if (!connection) return;
-    const { id, repoId, name, provider, host, repositoryUrl, accountLabel, state, access } = connection;
-    return JSON.stringify([id, repoId, connection.generation, name, provider, host, repositoryUrl, accountLabel, state, access,
-      'repositoryId' in connection && connection.repositoryId, 'targetBranch' in connection && connection.targetBranch]);
-  }
-
-  export function disconnectRequest(connection: ConnectionItemDto): ConfirmRequest {
-    const detail = connection.provider === 'local_git'
-      ? ['Classic Git', 'targetBranch' in connection && connection.targetBranch, 'repositoryId' in connection && connection.repositoryId]
-        .filter(Boolean).join(' · ')
-      : `${connection.accountLabel} · ${connection.repositoryUrl}`;
-    return {
-      title: 'Disconnect repository?',
-      message: `The factory will lose access to ${connection.name}. You may lose unsaved drafts for this repository.`,
-      detail, cancelLabel: 'Keep connected', confirmLabel: 'Disconnect', tone: 'danger',
-    };
-  }
-</script>
-
 <script lang="ts">
-  import type { ArtifactBranchStatus } from '../../../../shared/slices/artifacts/schemas.js';
   import type {
     AuthorizationIntent,
     CatalogModelDto,
     CopilotAccountsDto,
     MeDto,
   } from '../../../../shared/slices/identity/schemas.js';
-  import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../../shared/slices/artifacts/manifest.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import When from '../../../shell/ui/When.svelte';
-  import LocalGitConnect from '../../repo-connectors/LocalGitConnect.svelte';
-  import GitHubCache from '../../repo-connectors/GitHubCache.svelte';
-  import RepositoryIndex from '../../repository-information/RepositoryIndex.svelte';
-  import {
-    ARTIFACT_BRANCH_FAMILIES,
-    ARTIFACT_BRANCH_REASON_TEXT,
-    ARTIFACT_BRANCH_STATE_LABELS,
-    QUOTA_LABELS,
-  } from '../constants.js';
-  import type {
-    ArtifactBranchAction,
-    CopilotCatalogInspection,
-    StatusFamily,
-  } from '../types.js';
+  import { QUOTA_LABELS } from '../constants.js';
+  import type { CopilotCatalogInspection } from '../types.js';
 
   let {
     active,
     me,
     settings,
-    connections,
     copilotAccounts,
     defaultCopilotAccount,
     catalog,
     runDefaultsReady,
     busy,
-    repo = $bindable(),
     onToggleRepositoryAuth,
     onSignOut,
     onStartFlow,
-    onDisconnectConnection,
-    confirm,
-    onLocalConnected,
-    onRunArtifactBranchAction,
     onCheckCatalog,
     onSetDefaultCopilotAccount,
     onAssignCatalogModelToPhases,
@@ -73,72 +29,24 @@
     active: boolean;
     me: MeDto;
     settings: InstanceSettings;
-    connections: ConnectionsDto['items'] | undefined;
     copilotAccounts: CopilotAccountsDto['items'] | undefined;
     defaultCopilotAccount: string | null;
     catalog: CopilotCatalogInspection | undefined;
     runDefaultsReady: boolean;
     busy: boolean;
-    repo: string;
     onToggleRepositoryAuth: () => void;
     onSignOut: () => void;
-    onStartFlow: (intent: AuthorizationIntent) => void;
-    onDisconnectConnection: (connectionId: string) => void;
-    confirm: ((request: ConfirmRequest) => Promise<boolean>) | undefined;
-    onLocalConnected: () => Promise<void>;
-    onRunArtifactBranchAction: (connectionId: string, action: ArtifactBranchAction) => void;
+    onStartFlow: ((intent: AuthorizationIntent) => void) | undefined;
     onCheckCatalog: (accountId: string) => void;
     onSetDefaultCopilotAccount: (accountId: string | null) => void;
     onAssignCatalogModelToPhases: (model: CatalogModelDto) => void;
   } = $props();
-  let localGit: ReturnType<typeof LocalGitConnect>;
-  let repositoryHeading: HTMLHeadingElement;
-  let selectedIndex = $state<string>();
-
-  export function returnDisconnectFocus(trigger: Element | null) {
-    if (!active || document.activeElement !== document.body) return;
-    if (trigger instanceof HTMLButtonElement && trigger.isConnected && !trigger.disabled) trigger.focus();
-    else repositoryHeading.focus();
-  }
 
   function ownerInitials(name: string): string {
     const parts = name.trim().split(/[\s-]+/).filter(Boolean);
     return parts.length > 1
       ? `${parts[0]![0]}${parts[parts.length - 1]![0]}`.toUpperCase()
       : name.trim().slice(0, 2).toUpperCase();
-  }
-
-  function artifactBranchFamily(branch: ArtifactBranchStatus | null | undefined): StatusFamily {
-    return branch ? ARTIFACT_BRANCH_FAMILIES[branch.state as ArtifactBranchState] : 'waiting';
-  }
-
-  function artifactBranchStateLabel(branch: ArtifactBranchStatus | null | undefined): string {
-    return branch ? ARTIFACT_BRANCH_STATE_LABELS[branch.state as ArtifactBranchState] : 'Not initialized';
-  }
-
-  function artifactBranchReason(branch: ArtifactBranchStatus | null | undefined): string | null {
-    if (!branch) return 'Artifact branch has not been initialized yet.';
-    return branch.reasonCode ? ARTIFACT_BRANCH_REASON_TEXT[branch.reasonCode as ArtifactBranchReasonCode] : null;
-  }
-
-  function canInitializeArtifactBranch(branch: ArtifactBranchStatus | null | undefined): boolean {
-    return !branch
-      || branch.state === 'unavailable'
-      || branch.state === 'pending'
-      || (branch.state === 'drifted' && branch.reasonCode === 'BRANCH_DELETED');
-  }
-
-  function canRecheckArtifactBranch(branch: ArtifactBranchStatus | null | undefined): boolean {
-    return !!branch && (
-      branch.state === 'ready'
-      || branch.state === 'provisioning'
-      || branch.state === 'needs_recovery'
-      || branch.state === 'drifted'
-    );
-  }
-
-  function canReviewArtifactBranchDrift(branch: ArtifactBranchStatus | null | undefined): boolean {
-    return branch?.state === 'drifted' && branch.reasonCode === 'EXTERNAL_COMMITS_DETECTED';
   }
 
   function quotaPercent(used: number, limit: number | null, unlimited: boolean): number {
@@ -158,6 +66,7 @@
     <div class="band-head">
       <h2>Account</h2>
       <div class="controls">
+        <a class="control-link" href="/repositories">Manage repositories</a>
         <button class="policy" type="button" disabled={busy}
           onclick={onToggleRepositoryAuth}>{settings.repositoryEnabled ? 'Disable repository authorization' : 'Enable repository authorization'}</button>
         <button type="button" disabled={busy} onclick={onSignOut}>Sign out</button>
@@ -175,106 +84,13 @@
   <div class="band">
     <div class="band-head">
       <div>
-        <h2 tabindex="-1" bind:this={repositoryHeading}>Repository connections</h2>
-        <p class="muted desc">Install the GitHub App first. Connecting saves the default branch’s full history and any index locally.</p>
-      </div>
-    </div>
-    <form class="connect-form" onsubmit={(event) => { event.preventDefault(); onStartFlow({ intent: 'connect', repositoryUrl: repo }); }}>
-      <label class="connect-field">GitHub repository URL
-        <input type="url" bind:value={repo} placeholder="https://github.com/org/repo" required />
-      </label>
-      <button class="primary" type="submit" disabled={busy || !settings.repositoryEnabled || !repo}>Connect repository</button>
-    </form>
-    <LocalGitConnect bind:this={localGit} disabled={busy} onConnected={onLocalConnected} />
-    {#if !connections}
-      <p class="muted empty-note">Repository connections unavailable.</p>
-    {:else if connections.length > 0}
-      <ul class="wire-list">
-        {#each connections as connection (connection.id)}
-          {@const binding = disconnectBinding(connection)}
-          {@const indexAvailable = (connection.provider === 'github' || connection.provider === 'local_git') &&
-            connection.state === 'connected' && connection.access !== 'denied'}
-          <li class="wire-row">
-            <div class="wire-top">
-              <div class="connection-name">
-                <strong>{connection.name}</strong>
-                <span class="status" data-family={connection.state === 'connected' ? 'ready' : 'action'}>{connection.state}</span>
-              </div>
-              <div class="controls">
-                {#if indexAvailable}
-                  <button type="button" aria-expanded={selectedIndex === binding}
-                    aria-label={`Repository index for ${connection.name}`}
-                    onclick={() => selectedIndex = selectedIndex === binding ? undefined : binding}>Repository index</button>
-                {/if}
-                <button type="button" disabled={busy || (connection.provider !== 'local_git' && !settings.repositoryEnabled)}
-                  onclick={() => connection.provider === 'local_git' ? void localGit.show(connection)
-                    : onStartFlow({ intent: 'reconnect', connectionId: connection.id })}>{`Reconnect ${connection.name}`}</button>
-                <button class="danger-action" type="button" aria-haspopup="dialog"
-                  disabled={busy || connection.state !== 'connected' || connection.access === 'denied'}
-                  onclick={() => onDisconnectConnection(connection.id)}>{`Disconnect ${connection.name}`}</button>
-              </div>
-            </div>
-            {#if connection.provider === 'github' || connection.provider === 'local_git'}
-              {@const local = connection.provider === 'local_git'}
-              {@const branch = connection.artifactBranch}
-              {@const reason = artifactBranchReason(branch)}
-              <div class="artifact-branch">
-                <div class="wire-rail">
-                  <span class="rail-origin">{local ? ('targetBranch' in connection ? `Classic Git · ${connection.targetBranch}` : 'Classic Git') : connection.name}</span>
-                  <span class="wire-track" class:ready={branch?.state === 'ready'} aria-hidden="true"></span>
-                  <span class="rail-label muted">Artifact branch</span>
-                  {#if branch?.branchName}<code>{branch.branchName}</code>{/if}
-                  <span class="status" data-family={artifactBranchFamily(branch)}>{artifactBranchStateLabel(branch)}</span>
-                  {#if (branch?.pendingMetadataCount ?? 0) > 0}
-                    <span class="status" data-family="waiting" data-numeric>
-                      {`${branch!.pendingMetadataCount} metadata ${branch!.pendingMetadataCount === 1 ? 'update' : 'updates'} pending`}
-                    </span>
-                  {/if}
-                  {#if !local && (canInitializeArtifactBranch(branch) || canRecheckArtifactBranch(branch))}
-                    <div class="rail-actions">
-                      {#if canInitializeArtifactBranch(branch)}
-                        <button type="button" disabled={busy} aria-label={`Initialize artifact branch for ${connection.name}`}
-                          onclick={() => onRunArtifactBranchAction(connection.id, 'initialize')}>Initialize</button>
-                      {/if}
-                      {#if canReviewArtifactBranchDrift(branch)}
-                        <a class="control-link" href="/jobs" aria-label={`Review drift for ${connection.name} in Jobs`}>Review drift</a>
-                      {/if}
-                      {#if canRecheckArtifactBranch(branch)}
-                        <button type="button" disabled={busy} aria-label={`Recheck artifact branch for ${connection.name}`}
-                          onclick={() => onRunArtifactBranchAction(connection.id, 'recheck')}>Recheck</button>
-                      {/if}
-                    </div>
-                  {/if}
-                </div>
-                {#if reason}<p class="muted artifact-branch-reason">{reason}</p>{/if}
-              </div>
-              {#if active && indexAvailable && selectedIndex === binding}
-                {#key binding}
-                  {#if !local && connection.host === 'github.com' && connection.generation}
-                    <GitHubCache id={connection.id} generation={connection.generation} {busy} />
-                  {/if}
-                  <RepositoryIndex {connection} {confirm} {busy} />
-                {/key}
-              {/if}
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    {:else}
-      <p class="muted empty-note">No repositories connected yet.</p>
-    {/if}
-  </div>
-
-  <div class="band">
-    <div class="band-head">
-      <div>
         <h2>Copilot access</h2>
         {#if settings.copilotEnabled}
           <p class="muted desc">Link your GitHub Copilot account separately to check models and account quota. This check does not start a run.</p>
         {/if}
       </div>
       {#if settings.copilotEnabled}
-        <button type="button" disabled={busy} onclick={() => onStartFlow({ intent: 'link_copilot', hostId: 'github.com' })}>Link GitHub Copilot</button>
+        <button type="button" disabled={busy || !onStartFlow} onclick={() => onStartFlow?.({ intent: 'link_copilot', hostId: 'github.com' })}>Link GitHub Copilot</button>
       {/if}
     </div>
     {#if settings.copilotEnabled}
@@ -296,8 +112,8 @@
                 </span>
                 <div class="controls">
                   {#if account.state === 'needs_auth'}
-                    <button type="button" disabled={busy}
-                      onclick={() => onStartFlow({ intent: 'reconnect_copilot', copilotAccountId: account.id })}>{`Reconnect Copilot for ${account.accountLabel}`}</button>
+                    <button type="button" disabled={busy || !onStartFlow}
+                      onclick={() => onStartFlow?.({ intent: 'reconnect_copilot', copilotAccountId: account.id })}>{`Reconnect Copilot for ${account.accountLabel}`}</button>
                   {:else}
                     <button type="button" disabled={busy}
                       onclick={() => onCheckCatalog(account.id)}>{`Check Copilot catalog for ${account.accountLabel}`}</button>
@@ -399,7 +215,6 @@
   .band:first-child { border-top: 0; }
   .band-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
   h2, h3 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.35; }
-  h2:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
   .desc { margin: 2px 0 0; font-size: var(--text-label); max-inline-size: 72ch; }
   .empty-note { margin: 0; font-size: var(--text-label); }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
@@ -413,25 +228,6 @@
   .owner-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
   .owner-name { margin: 0; font-weight: 600; }
   .owner-meta .provenance { margin: 0; }
-  .connect-form { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-2); }
-  .connect-field { flex: 1 1 18rem; display: grid; gap: 3px; color: var(--muted); font-size: var(--text-label); font-weight: 600; }
-  .connect-field input { inline-size: 100%; }
-  .wire-list { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
-  .wire-row { display: grid; gap: 8px; padding: 10px 2px; border-top: 1px solid var(--line); }
-  .wire-row:first-child { border-top: 0; }
-  .wire-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-  .connection-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .artifact-branch { display: grid; gap: 4px; padding: 7px 10px; border-radius: var(--radius); background: var(--canvas); }
-  .wire-rail { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: var(--text-label); }
-  .rail-origin { font-family: var(--mono); color: var(--muted); }
-  .wire-track {
-    flex: 1 1 2rem; min-inline-size: 18px; block-size: 2px;
-    background: repeating-linear-gradient(90deg, var(--stroke) 0 5px, transparent 5px 9px);
-  }
-  .wire-track.ready { background: repeating-linear-gradient(90deg, var(--action) 0 5px, transparent 5px 9px); }
-  .wire-rail code { font-family: var(--mono); color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
-  .rail-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
-  .artifact-branch-reason { margin: 0; font-size: var(--text-label); }
   .copilot-list { display: grid; border-top: 1px solid var(--line); }
   .copilot-account { display: grid; gap: var(--space-3); padding: 10px 0 2px; border-top: 1px solid var(--line); }
   .copilot-account:first-child { border-top: 0; }
@@ -473,7 +269,6 @@
   }
   @media (max-width: 560px) {
     .band { padding: 10px 11px; }
-    .rail-actions { margin-inline-start: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
     .quota-fill { transition: none; }

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { AuthorizationIntent } from '../../../shared/slices/identity/schemas.js';
 import { GITHUB_DEVICE_VERIFICATION_URL } from '../../../shared/slices/settings/constants.js';
-import type { FlowStatus } from '../../../shared/slices/settings/schemas.js';
+import type { FlowStart, FlowStatus } from '../../../shared/slices/settings/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import {
@@ -83,8 +83,15 @@ export function createAuthorizationService({
     'SELECT * FROM management_flows WHERE id=? AND session_hash=?',
   );
   const active = (state: Row['state']) => state === 'pending' || state === 'ready';
-  const stateOf = (row: Row) =>
-    active(row.state) && row.expires_at <= clock() ? ('expired' as const) : row.state;
+  function changed(owner: string | null, connection: Intent['connection']) {
+    return !!connection && (!owner || identity.connectionGeneration(connection.id, { id: owner }) !== connection.generation);
+  }
+  function stateOf(row: Row) {
+    if (!active(row.state)) return row.state;
+    if (row.expires_at <= clock()) return 'expired';
+    if (row.purpose === 'repository' && changed(row.requester_id, intentOf(row).connection)) return 'failed';
+    return row.state;
+  }
   function read(sessionId: string, id: string): Row {
     const flow = find.get(id, sessionHash(sessionId));
     if (!flow) throw new ApiFailure('NOT_FOUND');
@@ -138,12 +145,31 @@ export function createAuthorizationService({
       clock() - DEVICE_FLOW_TTL_MS,
     );
   }
-  function instructions(row: { id: string; expires_at: number }, userCode: string) {
-    return {
-      flowId: row.id,
-      expiresAt: row.expires_at,
-      browserInstructions: { url: GITHUB_DEVICE_VERIFICATION_URL, userCode },
-    };
+  function startPurpose(intent: AuthorizationIntent) {
+    const purpose = purposeOf(intent);
+    if (purpose === 'copilot' && !copilotEnabled) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    if (purpose === 'repository' && !repositoryAllowed()) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return purpose;
+  }
+  function approvalTarget(purpose: Row['purpose'], pending: Intent): FlowStart['target'] {
+    const { intent, target, connection } = pending;
+    if (purpose === 'repository') {
+      if (!target) throw new ApiFailure('AUTH_FLOW_NOT_READY');
+      const repository = `${target.scope}/${target.name}`;
+      if (!connection) return { purpose, repository };
+      return intent.intent === 'reconnect' ? { purpose, repository, reconnect: connection } : { purpose, repository, existing: connection };
+    }
+    if (purpose === 'copilot' && intent.intent === 'reconnect_copilot') return { purpose, accountId: intent.copilotAccountId };
+    return { purpose };
+  }
+  function instructions(row: Pick<Row, 'id' | 'expires_at' | 'purpose' | 'requester_id'>, pending: Intent, userCode: string): FlowStart {
+    const flow = { flowId: row.id, expiresAt: row.expires_at };
+    const target = approvalTarget(row.purpose, pending);
+    const browserInstructions = { url: GITHUB_DEVICE_VERIFICATION_URL, userCode } as const;
+    if ('existing' in target || 'reconnect' in target) {
+      return { ...flow, target, browserInstructions: changed(row.requester_id, pending.connection) ? null : browserInstructions };
+    }
+    return { ...flow, target, browserInstructions };
   }
 
   return {
@@ -151,11 +177,7 @@ export function createAuthorizationService({
       const owner = setup.owner();
       const requester = identity.resolveRequester(sessionId);
       if (!owner && !setup.hasClaim(sessionId)) throw new ApiFailure('SETUP_CODE_INVALID');
-      const purpose = purposeOf(intent);
-      if (purpose === 'copilot' && !copilotEnabled) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      if (purpose === 'repository' && !repositoryAllowed()) {
-        throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      }
+      const purpose = startPurpose(intent);
       const { registration, pending } = identity.selectAuthorization(
         'github',
         intent,
@@ -224,7 +246,7 @@ export function createAuthorizationService({
           vault.delete(ref);
           throw new ApiFailure('AUTH_FLOW_NOT_READY');
         }
-        return instructions({ id, expires_at: grant.expiresAt }, grant.userCode);
+        return instructions({ id, expires_at: grant.expiresAt, purpose, requester_id: requester?.id ?? null }, pending, grant.userCode);
       } catch (error) {
         const row = find.get(id, sessionHash(sessionId));
         if (row) finish(row, 'failed');
@@ -234,8 +256,9 @@ export function createAuthorizationService({
     active(sessionId: string) {
       const row = currentFlow.get(sessionHash(sessionId), clock());
       if (!row?.credential_ref) return null;
+      if (row.requester_id && !identity.isRequesterSession(row.session_hash, { id: row.requester_id })) return null;
       const secret = vault.get<PendingSecret | ReadySecret>(row.credential_ref, binding(row.id));
-      return secret ? instructions(row, secret.userCode) : null;
+      return secret ? instructions(row, intentOf(row), secret.userCode) : null;
     },
     status(sessionId: string, id: string): FlowStatus {
       return { state: stateOf(read(sessionId, id)) };

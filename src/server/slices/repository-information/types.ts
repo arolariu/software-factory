@@ -41,12 +41,13 @@ export interface InformationDeps {
     descriptor: PassageEncoder['descriptor'];
     pack?: EmbeddingRecipe;
     readonly ranking?: RankingAdapter;
-    forConnection?(id: string): InformationDeps['embedding'];
+    forConnection?(id: string, model?: string): InformationDeps['embedding'];
     // An indexing-only adapter can supply passages, never semantic observations.
     open(signal: AbortSignal): Promise<PassageEncoder & Partial<EmbeddingLease>>;
     close?(): Promise<void>;
   };
   packs?: ReturnType<typeof packStore>;
+  bindings?(owner: Requester): readonly { id: string; generation: number; host: string; repositoryId: string }[];
   sessionOwner?(session: string): Requester | null;
   localGeneration?(owner: Requester, id: string): number | undefined;
   access(owner: Requester, id: string, observed?: (fields: SourceObservation) => void): Promise<{
