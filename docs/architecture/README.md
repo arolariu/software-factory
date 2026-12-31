@@ -487,7 +487,8 @@ observations (default 64, at most 256 total), not a final result count.
 Only eligible direct hits seed one hop, with 1–8 distinct seeds and 1–8
 targets per seed (both default 8). Only an explicit link between verified
 records qualifies. The entire link must fit in the origin passage; a file
-link never identifies a declaration.
+link never identifies a declaration. Until an approved graph 6 refresh,
+graph 5 can prove a Markdown link's definition only in a whole-file passage.
 
 Changing the policy reuses the same verified corpus. Disabling semantic
 search skips query inference and opens no model on a warm read. A cold
