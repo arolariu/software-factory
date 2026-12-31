@@ -43,6 +43,15 @@ async function hydrate(ctx: Context, head: string, adopted: boolean, signal: Abo
   if (source.ref !== ctx.pin.ref || source.commit !== ctx.pin.commit) throw new Error('STALE');
   if (adopted) await verifyAdoption(ctx, prior, signal);
   ctx.check();
+  // Graph 5 stored only label offsets, so only a whole-file passage proves the definition is present.
+  if (indexMetadata.graphVersion === 5) {
+    for (const shard of prior.files) {
+      const [first] = shard.records;
+      if (first?.kind === 'section' && (first.start !== 0 || first.end !== shard.file.size)) {
+        shard.edges = shard.edges.filter(edge => edge.kind !== 'link');
+      }
+    }
+  }
   return prepareCorpus(prior.files, indexMetadata.embedding.dimensions);
 }
 

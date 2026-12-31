@@ -487,7 +487,8 @@ observations (default 64, at most 256 total), not a final result count.
 Only eligible direct hits seed one hop, with 1–8 distinct seeds and 1–8
 targets per seed (both default 8). Only an explicit link between verified
 records qualifies. The entire link must fit in the origin passage; a file
-link never identifies a declaration.
+link never identifies a declaration. Until an approved graph 6 refresh,
+graph 5 can prove a Markdown link's definition only in a whole-file passage.
 
 Changing the policy reuses the same verified corpus. Disabling semantic
 search skips query inference and opens no model on a warm read. A cold
@@ -585,7 +586,9 @@ sanitized declaration signatures. No code bodies or graph facts go into
 the encoder. Changing one file invalidates its entire batch, not the vectors
 for other unchanged files in the same approved selection. Version 5 adoption
 recomputes all vectors from approved source and requires identical bytes.
-A verified version 5 refresh at the same pin and
+Version 5 uses graph 6 to keep Markdown reference definitions within the
+link's own passage. Graph 5 is reproduced exactly for adoption, but is not
+reused when rebuilding graph facts. A verified graph 6 refresh at the same pin and
 scope rechecks access and both revisions without opening the encoder or
 writing to Git. No search or ranking API is exposed to the portal.
 
