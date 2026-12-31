@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { sha256Hex } from '../../core/security/digest.js';
+import { sectionDigest } from './documents.js';
 import { readEligible } from './inventory.js';
 import { exclusions } from './retrieval.js';
 import type {
@@ -78,5 +79,6 @@ export async function readSelection({ reader, pin }: { reader: SourceReader; pin
   }
   const { id, start, end, kind } = record;
   const text = kind === 'section' ? Buffer.from(source).subarray(start, end).toString() : record.signature;
+  if (kind === 'section' && sectionDigest(text) !== record.digest) throw new Error('UNVERIFIED');
   return { snapshot, id, path, commit: pin.commit, blob, start, end, kind, text };
 }

@@ -150,19 +150,12 @@ function searchIndex(db: SQLite.Database, entries: readonly Entry[]) {
   };
 }
 
-function equivalence(file: IndexedFile['file'], record: EvidenceRecord, data: string) {
-  if (record.kind === 'declaration') {
-    // Equal sanitized signatures alone do not identify the same overload.
-    const duplicateKey = sha256Hex(JSON.stringify([record.kind, record.language, record.declarationKind, record.signature,
-      file.blob, record.start, record.end]));
-    return { duplicateKey, exclusionKey: duplicateKey };
-  }
-  // Fail closed on indistinguishable projections:
-  // even a slugged heading can have a path fallback, and vectors vary by batch.
-  const exclusionKey = sha256Hex(JSON.stringify([record.kind, record.end - record.start, record.terms, record.frequencies]));
-  // Candidate grouping needs stronger evidence than an exclusion does.
-  const title = record.title === file.path ? null : record.title;
-  return { exclusionKey, duplicateKey: sha256Hex(JSON.stringify([exclusionKey, title, data])) };
+function equivalence(file: IndexedFile['file'], record: EvidenceRecord) {
+  // Keep the verified section digest inside the index, not on candidates.
+  if (record.kind === 'section') return sha256Hex(JSON.stringify([record.kind, record.digest]));
+  // Equal sanitized signatures alone do not identify the same overload.
+  return sha256Hex(JSON.stringify([record.kind, record.language, record.declarationKind, record.signature,
+    file.blob, record.start, record.end]));
 }
 
 export function prepareCorpus(files: readonly IndexedFile[], dimensions: number): Corpus {
@@ -179,11 +172,10 @@ export function prepareCorpus(files: readonly IndexedFile[], dimensions: number)
       Object.freeze(record.frequencies);
       Object.freeze(record);
       const { data } = encoded[i]!;
-      const { duplicateKey, exclusionKey } = equivalence(file, record, data);
+      const duplicateKey = equivalence(file, record);
       const vector = decode(data, dimensions);
-      bytes += vector.byteLength + textBytes(duplicateKey) + recordBytes(record);
-      bytes += 16 + (record.kind === 'section' ? textBytes(exclusionKey) : 0); // extra slot; declarations share the digest
-      entries.push(Object.freeze({ file, record, duplicateKey, exclusionKey }));
+      bytes += vector.byteLength + textBytes(duplicateKey) + recordBytes(record) + 16; // shared key, two slots
+      entries.push(Object.freeze({ file, record, duplicateKey, exclusionKey: duplicateKey }));
       vectors.push(vector);
     }
   }

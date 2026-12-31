@@ -156,8 +156,9 @@ it('requires an admitted unblocked graph origin after a batch-shifted bridge cop
   const bridge = first.candidates.find(hit => hit.path === 'guide.md')!;
   const copy = first.candidates.find(hit => hit.path === 'copy.md')!;
   const extra = first.candidates.find(hit => hit.path === 'extra.md')!;
-  expect(hub.observations.map(item => item.channel)).toEqual(['graph', 'graph', 'graph']);
-  expect(copy.duplicateKey).not.toBe(bridge.duplicateKey);
+  expect(hub.observations.map(item => item.channel)).toEqual(['graph', 'graph']);
+  expect(hub.observations.map(item => item.originId)).toContain(extra.id);
+  expect(copy.duplicateKey).toBe(bridge.duplicateKey);
   hub.observations = [{ channel: 'semantic', rank: 1, score: 1 }];
   const read = vi.spyOn((await deps.access(owner, id)).reader, 'read');
   const selection = { id: hub.id, snapshot: first.snapshot!, excluded: [copy.sourceId, extra.id] };
@@ -304,6 +305,27 @@ it('rejects substituted blobs, consent drift, revoked reads and deadlines withou
   expect(events.mock.calls).toContainEqual(['debug', 'INFORMATION_RESOLUTION', { count: 1 }]);
   expect(events.mock.calls.every(call => call.length === 3 && Object.keys(call[2]!).join() === 'count' &&
     [0, 1].includes(Number(call[2]!['count'])))).toBe(true);
+});
+
+it('retires the grant if the selected section digest disagrees with a verified blob', async () => {
+  const { service, owner, id, index, access } = await fixture(new Map([['note.md', '# First\n# Second']]));
+  onTestFinished(service.stop);
+  await index();
+  const prepare = retrieval.prepareCorpus;
+  using corrupt = vi.spyOn(retrieval, 'prepareCorpus').mockImplementationOnce((files, dimensions) => {
+    const [first, second] = files[0]!.records;
+    if (first?.kind !== 'section' || second?.kind !== 'section') throw new Error('Expected two sections');
+    first.digest = second.digest;
+    return prepare(files, dimensions);
+  });
+  const { snapshot, candidates } = await service.candidates(owner, id, { text: 'First' }, signal);
+  const read = vi.spyOn(access.reader, 'read');
+  const resolve = (title: string) =>
+    service.resolve(owner, id, { snapshot: snapshot!, id: candidates.find(hit => hit.title === title)!.id }, signal);
+  await expect(resolve('First')).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  await expect(resolve('Second')).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  expect(read).toHaveBeenCalledOnce();
+  expect(corrupt).toHaveBeenCalledOnce();
 });
 
 it('distinguishes missing, building, unverified and incompatible snapshots before loading evidence', async () => {

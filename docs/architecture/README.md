@@ -497,10 +497,13 @@ other readers or existing grants.
 
 Query exclusions remove evidence IDs, entire source IDs and equivalent
 copies before channel limits and traversal. Approved corpus statistics stay
-fixed. Markdown passages with identical byte width, first-occurrence terms
-and frequencies are blocked together,
-even when a path-derived title or batch-dependent vector differs. This can
-exclude distinct text with indistinguishable lexical projections.
+fixed. Markdown copies share a grouping key derived from the verified
+[section digest](data-model.md#repository-information). Trailing whitespace,
+file names and encoding batches do not separate copies. Different word order,
+headings or internal line endings do. Direct observations keep their own
+evidence IDs and scores. A group supplies at most one graph seed, and a seed
+with no eligible targets does not count against the limit. Equal sanitized
+signatures alone do not group distinct overloads.
 
 A query handle identifies only its returned candidates and their admitted
 origins. Only the latest eight grants per snapshot are valid, for at most five
@@ -509,10 +512,10 @@ minutes. Resolution must repeat the original exclusions and may add more
 the union of blocked copies from that same immutable snapshot. A graph-only
 hit needs at least one still-permitted original seed; an independent direct
 observation survives loss of a link. Resolution reads one pinned blob through
-the authorized source reader, checks eligibility and object identity, and
-returns the exact UTF-8 byte range for a Markdown passage or just the
-sanitized signature for a declaration. Neither the handle nor an evidence ID
-grants access by itself.
+the authorized source reader and checks eligibility and object identity.
+It rechecks the digest of a selected Markdown span and returns its exact
+UTF-8 byte range. For a declaration it returns just the sanitized signature.
+Neither the handle nor an evidence ID grants access by itself.
 
 #### Offline embedding
 

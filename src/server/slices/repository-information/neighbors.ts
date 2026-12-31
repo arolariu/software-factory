@@ -65,17 +65,15 @@ export function neighbors(corpus: Corpus, seeds: readonly EvidenceCandidate[], b
   for (const { id } of origins(seeds)) {
     const source = corpus.lookup(id);
     if (!source || blocked.has(source.exclusionKey) || selected.has(source.duplicateKey)) continue;
-    const targets = corpus.targets(source);
-    if (!targets.length) continue;
-    selected.add(source.duplicateKey);
     let count = 0;
-    for (const target of targets) {
+    for (const target of corpus.targets(source)) {
       signal.throwIfAborted();
       if (blocked.has(target.exclusionKey)) continue;
       results.push(candidate(corpus, target, [{ channel: 'graph', rank: results.length + 1, score: 1, originId: id }]));
       if (results.length === policy.perChannel) return results;
       if (++count === policy.graphFanOut) break;
     }
+    if (count) selected.add(source.duplicateKey);
     if (selected.size === policy.graphSeeds) break;
   }
   return results;
