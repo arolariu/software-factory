@@ -101,6 +101,22 @@ it('copies both policies before access and never opens a disabled semantic chann
   await expect(resolve(0)).resolves.toMatchObject({ text: 'WindUp()' });
 });
 
+it('validates explicit ranking against the connection adapter before using its scores', async () => {
+  const encoder = syntheticEncoder();
+  const adapter = ranking.rankingAdapter(encoder.descriptor, { model: 'local', threshold: 0.85, corroboration: 0.7 });
+  const selected = { ...syntheticEmbedding(encoder), ranking: adapter };
+  const binding = { ...syntheticEmbedding(), forConnection: () => selected };
+  const { service, owner, connectionId: id, index } = await evaluationFixture(texts, binding);
+  onTestFinished(service.stop);
+  await index();
+  const policy = { ...adapter.defaults() };
+  const pending = service.search(owner, id, { text: '海温' }, signal, retrieval.defaultRetrievalPolicy, policy);
+  policy.threshold = 0.5;
+  expect(await pending).toMatchObject({ reason: null, support: 'direct' });
+  await expect(service.search(owner, id, { text: '海温' }, signal, retrieval.defaultRetrievalPolicy, policy))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+});
+
 it('binds the selected admission profile to the checked recipe, not the process default or caller', async () => {
   const files = new Map([['music.md', '# Orchestra\nStrings and woodwinds']]);
   const encoder = syntheticEncoder();

@@ -103,13 +103,16 @@ function rankingModel(embedding: InformationDeps['embedding'], descriptor: strin
   return selected.id;
 }
 
+class InvalidRanking extends ApiFailure {}
+
 function checkedRanking(input: RankingPolicy | undefined, policy: RetrievalPolicy, adapter?: RankingAdapter) {
   if (input === undefined) return;
   try {
     if (adapter && input.model === adapter.model) return adapter.checked(input, policy);
     return checkedRankingPolicy(input, policy);
-  } catch {
-    throw new ApiFailure('INVALID_REQUEST');
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    throw new InvalidRanking('INVALID_REQUEST');
   }
 }
 
@@ -118,7 +121,7 @@ async function rankedDiscovery(ctx: Awaited<ReturnType<typeof checked>>, corpus:
   const model = rankingModel(ctx.embedding, ctx.descriptor);
   if (input && input.model !== model) throw new EvidenceFailure('INCOMPATIBLE');
   const adapter = ctx.embedding.ranking;
-  const ranking = input ?? (adapter ? adapter.defaults(policy) : defaultRankingPolicy(model, policy));
+  const ranking = checkedRanking(input, policy, adapter) ?? (adapter ? adapter.defaults(policy) : defaultRankingPolicy(model, policy));
   const matches = await discover(ctx, corpus, query, signal, policy, channels);
   return { matches, model, adapter, ranked: rank(query, matches, ranking, adapter) };
 }
@@ -311,7 +314,10 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
     selection = defaultRetrievalPolicy, settings?: RankingPolicy): Promise<EvidenceResult> {
     const query = checkedQuery(input);
     const policy = checkedRetrievalPolicy(selection);
-    const ranking = checkedRanking(settings, policy, deps.embedding.ranking);
+    // A connection-specific adapter is known only after acquiring the authorized lease.
+    const ranking = settings && deps.embedding.forConnection
+      ? { ...settings, weights: { ...settings.weights } }
+      : checkedRanking(settings, policy, deps.embedding.ranking);
     const start = performance.now();
     try {
       using lease = await current(owner, id, signal, 'search');
@@ -333,6 +339,7 @@ export function evidenceReader(deps: InformationDeps, store: Store, channels = r
       const snapshot = ranked.hits.length ? lease.grants.issue(ranked.hits, query.excluded) : null;
       return reportSearch(start, matches, { ...ranked, reason, snapshot });
     } catch (error) {
+      if (error instanceof InvalidRanking) throw error;
       return reportSearch(start, [], {
         reason: queryFailure(error, signal), snapshot: null, hits: [], support: 'none',
         warning: null, gaps: [], rejected: 0, queryPolicyVersion,
