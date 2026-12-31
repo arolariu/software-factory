@@ -431,6 +431,29 @@ it('titles the page Settings, and says what it holds', async () => {
   await expect.element(page.getByRole('link', { name: 'Manage repositories' })).toHaveAttribute('href', '/repositories');
 });
 
+it('keeps pending Copilot approval inside Connections without replacing the requested runtime editor', async () => {
+  const wire = signedInOwner(() => json({ workMode: null }));
+  const base = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => url === '/api/authorization/flows' ? json({ flow: {
+    flowId: 'pending', target: { purpose: 'copilot' }, browserInstructions: { userCode: 'TEST-CODE' },
+  } }) : base(url, init));
+  history.replaceState(null, '', '/settings#runtimes');
+  const root = mountSetup('/settings#runtimes');
+  const pending = page.getByRole('link', { name: 'Link GitHub Copilot' });
+  await expect.element(page.getByRole('group', { name: 'Team runs' })).toBeVisible();
+  await expect.element(pending).toHaveAttribute('href', '/settings#connections');
+  expect(root.textContent).not.toContain('TEST-CODE');
+  expect(page.getByRole('button', { name: 'Check approval' }).query()).toBeNull();
+  expect(page.getByRole('button', { name: 'Cancel authorization' }).query()).toBeNull();
+  await pending.click();
+  const connections = page.getByRole('tabpanel', { name: 'Connections' });
+  await expect.element(connections.getByText('TEST-CODE')).toBeVisible();
+  await expect.element(connections.getByRole('button', { name: 'Check approval' })).toBeEnabled();
+  await openTab('Agentic Runs');
+  await expect.element(pending).toBeVisible();
+  expect(root.textContent).not.toContain('TEST-CODE');
+});
+
 it('links Copilot separately and shows models and account quota in their reported units', async () => {
   let linked = false;
   let samples = 0;
@@ -2118,7 +2141,6 @@ it('updates flowState to ready before complete rejects and preserves repo URL, p
   await vi.waitFor(() => expect(Number(divider.element().getAttribute('aria-valuenow'))).toBeGreaterThan(initialWidth));
   const resizedWidth = divider.element().getAttribute('aria-valuenow')!;
 
-  // A Copilot authorization temporarily unmounts the Settings tab panels.
   await openTab('Connections');
   await page.getByRole('button', { name: 'Link GitHub Copilot' }).click();
   await expect.element(page.getByText('WXYZ-9876')).toBeVisible();
@@ -2129,7 +2151,7 @@ it('updates flowState to ready before complete rejects and preserves repo URL, p
   await expect.element(page.getByRole('alert')).toHaveTextContent('That action could not be completed. Check your session or try again.');
   await expect.element(page.getByText('Authorization: ready')).toBeVisible();
 
-  // Cancel the flow: Agentic Runs remounts with selected phase and phaseWidth intact.
+  // Cancelling the flow preserves the selected phase and phaseWidth.
   await page.getByRole('button', { name: 'Cancel authorization' }).click();
   await openTab('Agentic Runs');
   await expect.element(page.getByRole('tab', { name: 'Reviewer' })).toHaveAttribute('aria-selected', 'true');

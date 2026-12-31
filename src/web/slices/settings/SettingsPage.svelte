@@ -93,7 +93,6 @@
   const approval = createDeviceFlow(lifetime.signal, perform, async () => { await refreshSettings(); }, async (ctx) => {
     if (!me) { setup = await fetchSetupStatus(lifetime.signal, ctx); paired = setup.paired; }
   });
-  const repositoryApproval = $derived(approval.flow?.target.purpose === 'repository');
 
   const runDefaultsDirty = $derived(savedRunDefaults !== null && (
     (runWorkMode || null) !== (savedRunDefaults.workMode ?? null)
@@ -291,6 +290,13 @@
 
 </script>
 
+{#snippet claimPanel(resumeOnly: boolean)}
+  <SetupClaimPanel flow={approval.flow} flowState={approval.state} {resumeOnly} accounts={copilotAccounts}
+    bind:code {setup} {paired} {busy}
+    onPair={pair} onStartSignIn={() => approval.start({ intent: 'sign_in', hostId: 'github.com' })}
+    onCheckFlow={approval.check} onCancelFlow={approval.cancel} />
+{/snippet}
+
 <div class="settings-wrap">
   <PageHeader title={pageTitles.settings} context="Accounts and run configuration">
     {#snippet actions()}
@@ -308,14 +314,10 @@
         onAction={() => void refreshSettings()} />
     {/if}
 
-    {#if approval.flow || !(me && settings)}
-      <SetupClaimPanel flow={approval.flow} flowState={approval.state} resumeOnly={repositoryApproval} accounts={copilotAccounts}
-        bind:code {setup} {paired} {busy}
-        onPair={pair} onStartSignIn={() => approval.start({ intent: 'sign_in', hostId: 'github.com' })}
-        onCheckFlow={approval.check} onCancelFlow={approval.cancel} />
-    {/if}
-    {#if me && settings && (!approval.flow || repositoryApproval)}
+    {#if me && settings && approval.flow?.target.purpose !== 'portal'}
       {@const currentSettings = settings}
+      {@const copilotApproval = activeTab === 'connections' && approval.flow?.target.purpose === 'copilot'}
+      {#if approval.flow && !copilotApproval}{@render claimPanel(true)}{/if}
       <div class="folder-tabs" bind:clientWidth={width} role="tablist" aria-label="Settings sections" use:tabKeys={(index) => selectTab(tabItems[index]!.id)}>
         {#each tabItems as tab (tab.id)}
           <button type="button" role="tab" id={`settings-tab-${tab.id}`} class="ftab" class:active={activeTab === tab.id}
@@ -331,12 +333,18 @@
       </div>
 
       <div class="ledger">
-        <ConnectionsSettingsTab active={activeTab === 'connections'} {me} settings={currentSettings} {copilotAccounts}
-          {defaultCopilotAccount} {catalog} runDefaultsReady={runDefaultsStatus === 'ready'} {busy}
-          onToggleRepositoryAuth={() => toggle(currentSettings)} onSignOut={() => void perform(onSignOut)}
-          onStartFlow={repositoryApproval ? undefined : approval.start}
-          onCheckCatalog={checkCatalog} onSetDefaultCopilotAccount={setDefaultCopilotAccount}
-          onAssignCatalogModelToPhases={assignCatalogModelToPhases} />
+        {#if copilotApproval}
+          <div id="panel-connections" role="tabpanel" aria-labelledby="settings-tab-connections">
+            {@render claimPanel(false)}
+          </div>
+        {:else}
+          <ConnectionsSettingsTab active={activeTab === 'connections'} {me} settings={currentSettings} {copilotAccounts}
+            {defaultCopilotAccount} {catalog} runDefaultsReady={runDefaultsStatus === 'ready'} {busy}
+            onToggleRepositoryAuth={() => toggle(currentSettings)} onSignOut={() => void perform(onSignOut)}
+            onStartFlow={approval.flow ? undefined : approval.start}
+            onCheckCatalog={checkCatalog} onSetDefaultCopilotAccount={setDefaultCopilotAccount}
+            onAssignCatalogModelToPhases={assignCatalogModelToPhases} />
+        {/if}
         <AgenticSettingsTab active={activeTab === 'agentic'} {width} settings={currentSettings} {busy} {runDefaultsStatus}
           {runDefaultsDirty} {savedRunDefaults} bind:phase bind:phaseWidth bind:runWorkMode bind:plannerModel bind:implementerModel
           bind:reviewerModel bind:mergerModel {stagedModelNote} {runModels} {runModelsState}
@@ -346,6 +354,8 @@
           onSelectConnectionsTab={() => selectTab('connections')} onSaveTeamRuns={() => saveTeamRuns(currentSettings)} />
         {#if platform && activeTab === 'desktop'}<DesktopSettingsTab {platform} />{/if}
       </div>
+    {:else}
+      {@render claimPanel(false)}
     {/if}
   </section>
 </div>
