@@ -785,7 +785,7 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
   }));
 });
 
-it('surfaces actionable Settings guidance when screenshot upload fails due to artifact branch state and preserves draft text', async () => {
+it('directs screenshot failures to the artifact branch in Repositories and preserves draft text', async () => {
   const uuidUrl = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/550e8400-e29b-41d4-a716-446655440000.png`;
   const proxy = '/api/connections/c1/attachments/receipt-uuid/preview';
   const problemCodes = [
@@ -827,9 +827,9 @@ it('surfaces actionable Settings guidance when screenshot upload fails due to ar
   transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
 
   const expectedPatterns = [
-    /drifted.*Settings → Repository connections/i,
-    /recovery.*Settings → Repository connections/i,
-    /unavailable.*Settings → Repository connections/i,
+    /drifted.*Repositories → Artifact branch/i,
+    /recovery.*Repositories → Artifact branch/i,
+    /unavailable.*Repositories → Artifact branch/i,
   ];
 
   for (const pattern of expectedPatterns) {

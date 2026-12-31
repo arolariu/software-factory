@@ -1366,7 +1366,7 @@ it('isolates a paginated archive from a previous repository and drops late respo
   expect(dialog.getByRole('button', { name: /Release notes/ }).elements()).toHaveLength(1);
   await expect.element(page.getByText('Private old title')).not.toBeInTheDocument();
   await dialog.getByRole('button', { name: /Storefront search/ }).click();
-  await expect.element(page.getByText(/access to the original repository/)).toBeVisible();
+  await expect.element(page.getByText(/Settings to check your sign-in.*access to the original repository in Repositories/)).toBeVisible();
   await expect.element(page.getByText('Release notes')).not.toBeInTheDocument();
   expect(writes).toHaveLength(0);
 });

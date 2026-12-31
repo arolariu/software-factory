@@ -125,13 +125,13 @@ export function attachmentUploadErrorMessage(error: unknown): string {
     return 'Choose a valid PNG, JPEG, GIF, or WebP screenshot.';
   }
   if (code === 'ARTIFACT_BRANCH_DRIFTED') {
-    return 'The repository artifact branch has drifted. Open Settings → Repository connections to review, acknowledge drift, or recheck it. Your description has been preserved.';
+    return 'The repository artifact branch has drifted. Open Repositories → Artifact branch to review the drift or recheck the branch. Your description has been preserved.';
   }
   if (code === 'ARTIFACT_BRANCH_NEEDS_RECOVERY') {
-    return 'The repository artifact branch needs recovery before uploading screenshots. Open Settings → Repository connections to recheck it. Your description has been preserved.';
+    return 'The repository artifact branch needs recovery before uploading screenshots. Open Repositories → Artifact branch to recheck it. Your description has been preserved.';
   }
   if (code === 'CAPABILITY_UNAVAILABLE') {
-    return 'Screenshot uploads are unavailable until the repository artifact branch is ready. Open Settings → Repository connections to initialize or check it. Your description has been preserved.';
+    return 'Screenshot uploads are unavailable until the repository artifact branch is ready. Open Repositories → Artifact branch to initialize or check it. Your description has been preserved.';
   }
   return 'Screenshot upload failed. Your description has been preserved.';
 }
