@@ -32,13 +32,13 @@ export function checkCache(dir: string) {
       .some(file => existsSync(join(dir, file)))) throw new Error('UNSAFE_CACHE');
 }
 
-export async function openCache(root: string, dir: string) {
+export async function openCache(root: string, dir: string, verifyContents = false) {
   await mkdir(root, { recursive: true, mode: 0o700 });
   directory(root);
   if (existsSync(dir)) {
     checkCache(dir);
     try {
-      await bareText(dir, ['fsck', '--connectivity-only', '--no-dangling', '--no-progress']);
+      await bareText(dir, ['fsck', verifyContents ? '--full' : '--connectivity-only', '--no-dangling', '--no-progress']);
     } catch (error) {
       if (!(error instanceof LocalGitFailure) || !error.exitCode) throw error;
       logEvent('warn', 'REPOSITORY_CACHE_DAMAGED', {}, error);
