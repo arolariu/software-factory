@@ -7,6 +7,7 @@
   import { bindRouteRead } from '../../shell/http/route-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
+  import { canCheckAccess, currentAccessTarget } from '../../shell/routing/access.js';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { tabKeys } from '../../shell/ui/keys.js';
   import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
@@ -161,6 +162,20 @@
     // A new generation replaces the control that opened the host picker.
     await tick();
     if (selected?.id === id) (adding ? picker : reconnect)?.focus();
+  }
+
+  async function checkAccess(reviewed: ConnectionItemDto) {
+    const user = owner;
+    const current = () => currentAccessTarget(reviewed, shell.connections ?? []);
+    // A fresh management read can report expiry before the layout knows about it.
+    if (!canCheckAccess(current())) await refresh();
+    if (lifetime.signal.aborted) return;
+    const live = current();
+    if (!live || owner !== user || !selected || !currentAccessTarget(reviewed, [selected])) {
+      message = 'The connection changed. Review the repository before choosing Check access again.';
+      return;
+    }
+    if (canCheckAccess(live)) await shell.checkAccess(live.id);
   }
 
   // Access checks run independently of the route read. A revoked or rebound row
@@ -333,7 +348,7 @@
                   {/if}
                   <div class="controls">
                     {#if connection.state === 'connected' && connection.access === 'unchecked'}
-                      <button type="button" disabled={busy} onclick={() => perform(() => shell.checkAccess(connection.id))}>Check access</button>
+                      <button type="button" disabled={busy} onclick={() => perform(() => checkAccess(connection))}>Check access</button>
                     {/if}
                     {#if connection.provider === 'local_git'}
                       <LocalGitConnect disabled={busy} onConnected={localConnected} reconnect={connection} bind:trigger={reconnect} />

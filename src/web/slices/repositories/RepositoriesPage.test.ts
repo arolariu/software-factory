@@ -268,6 +268,35 @@ it('checks unverified access and retries a failed read rather than presenting an
   await expect.element(page.getByText('Repository access verified.')).toBeVisible();
 });
 
+it.each(['same', 'replaced'])('reconciles checked shell access with an unchecked management read on the %s binding', async binding => {
+  await page.viewport(1080, 720);
+  let reads = 0;
+  const checks: string[] = [];
+  show('/settings', (url, init) => {
+    if (url === '/api/connections') {
+      reads++;
+      const generation = binding === 'replaced' && reads > 2 ? 2 : 1;
+      return Response.json({ items: [{ ...hosted, generation, access: reads === 1 || checks.length ? 'checked' : 'unchecked' }] });
+    }
+    if (url === '/api/access-checks') {
+      const { connectionId } = JSON.parse(String(init?.body));
+      if (connectionId) checks.push(connectionId);
+      return Response.json({ items: [hosted] });
+    }
+    return undefined;
+  });
+  await expect.element(page.getByRole('heading', { name: 'Account' })).toBeVisible();
+  await rail('Repositories').click();
+  await page.getByRole('button', { name: 'Check access', exact: true }).click();
+  if (binding === 'same') {
+    await expect.element(page.getByText('Repository access verified.')).toBeVisible();
+    expect(checks).toEqual(['one']);
+  } else {
+    await expect.element(page.getByText(/connection changed.*check access/i)).toBeVisible();
+    expect(checks).toEqual([]);
+  }
+});
+
 it('wraps a long Classic Git name and branch at narrow zoom widths', async () => {
   const name = 'catalog'.repeat(16);
   show('/repositories', (url) => url === '/api/connections' || url === '/api/access-checks'
