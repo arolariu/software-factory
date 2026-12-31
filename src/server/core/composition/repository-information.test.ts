@@ -854,5 +854,16 @@ it('indexes, detects drift and refreshes committed sections through the configur
     expect((await index('unchanged')).head).toBe(after.head);
     expect(git('rev-list', '--count', 'software-factory-information')).toBe('2');
     expect(existsSync(repositoriesRoot)).toBe(false);
+    const saved = service.configuration(owner, id);
+    git('update-ref', '-d', `refs/heads/${binding.artifactBranch}`, binding.head);
+    await expect(service.status(owner, id)).rejects.toThrow('LOCAL_GIT_DRIFT');
+    expect(connector.list(owner).find(item => item.id === id)?.access).toBe('unchecked');
+    const changes = db.prepare('SELECT total_changes() AS count');
+    const before = changes.get();
+    expect.soft(() => service.configuration(owner, id)).toThrow('ACCESS_DENIED');
+    expect.soft(() => service.saveConfiguration(owner, id, { version: 1, binding: saved.binding, requestId: 'unchecked',
+      expectedRevision: saved.revision, defaultsRevision: saved.defaultsRevision, override: { formats: ['javascript'] } }))
+      .toThrow('ACCESS_DENIED');
+    expect(changes.get()).toEqual(before);
   } finally { await portal.close(); }
 });
