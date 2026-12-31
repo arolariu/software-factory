@@ -378,7 +378,8 @@ async function planModel(store: Store, ctx: Context, action: InformationSelectio
   try {
     const { structure } = await previousSnapshot(store, ctx, action);
     return action === 'adopt' && structure ? undefined : ctx.embedding.pack;
-  } catch {
+  } catch (error) {
+    ctx.rejected(error);
     throw new ApiFailure('ACTION_UNAVAILABLE');
   }
 }

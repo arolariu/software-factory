@@ -1,7 +1,9 @@
 import { setImmediate } from 'node:timers/promises';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
-import { evaluationFixture } from './evaluation.test-helper.js';
+import { ProviderFailure } from '../artifacts/module.js';
+import { evaluationFixture, reviewAll } from './evaluation.test-helper.js';
+import { defaultRecipe } from './model-catalog.js';
 import { SourceFailure } from './types.js';
 
 const signal = new AbortController().signal;
@@ -133,6 +135,26 @@ it('keeps warm evidence on transient Git errors before snapshot inspection', asy
     expect(await service.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'FAILED' });
     await expect(resolve()).resolves.toMatchObject({ text: 'guide' });
   }
+});
+
+it.each([403, 503])('retires grants and in-flight reads only for confirmed denial during pack planning (HTTP %i)', async status => {
+  const { owner, id, service, deps, access, resolve } = await fixture();
+  deps.embedding.pack = defaultRecipe;
+  const selection = { ...await reviewAll(service, owner, id), action: 'reindex' as const };
+  const commit = vi.spyOn(access.git, 'commit').mockRejectedValueOnce(new ProviderFailure(status));
+  const original = access.reader.read;
+  vi.spyOn(access.reader, 'read').mockImplementationOnce(async (...args) => {
+    await expect(service.plan(owner, id, selection)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+    return original(...args);
+  });
+  if (status === 403) {
+    await expect(resolve()).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+    await expect(resolve()).rejects.toMatchObject({ code: 'UNVERIFIED' });
+  } else {
+    await expect(resolve()).resolves.toMatchObject({ text: 'guide' });
+    await expect(resolve()).resolves.toMatchObject({ text: 'guide' });
+  }
+  expect(commit).toHaveBeenCalledOnce();
 });
 
 it('does not revoke trusted reads on write refusal, temporary failure or an unrelated owner’s observation', async () => {
