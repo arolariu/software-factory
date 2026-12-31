@@ -190,6 +190,7 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
   const { previous, prior } = await previousSnapshot(store, ctx, adopted, action);
   check();
   const input: Parameters<typeof buildSnapshot>[0] = {
+    checkReview: check,
     reader: ctx.reader, packs: ctx.packs, pin: ctx.pin, author: ctx.author, prior, inventory, now: () => new Date(),
     progress(phase, done, total) {
       advance(job, phase);
@@ -314,7 +315,10 @@ async function execute(deps: InformationDeps, store: Store, observe: Observer, c
   reviewed.check();
   const key = sha256Hex(canonicalJson([reviewed.retryDigest, row.scopeDigest, command.selected, ctx.author]));
   const cached = command.action === 'adopt' ? undefined : retry.take(key);
-  const staged = cached ?? await stage(store, current, job, !!row.adopted, command.action, inventory, check);
+  const staged = cached ?? await stage(store, current, job, !!row.adopted, command.action, inventory, () => {
+    check();
+    reviewed.check();
+  });
   advance(job, 'verifying');
   const fresh = await revalidate();
   if ('verifiedDigest' in staged) {

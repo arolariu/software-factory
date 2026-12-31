@@ -15,6 +15,7 @@ export { validateSnapshot };
 
 interface BuildInput {
   reader: SourceReader;
+  checkReview?: () => void;
   packs?: InformationDeps['packs'];
   inventory: ReturnType<typeof selectInventory>;
   pin: SourcePin;
@@ -194,7 +195,11 @@ async function assemble(input: BuildInput, signal: AbortSignal, adapters: Extrac
   const { old, omitted } = reusePlan;
   const selectedPathIds = new Set(old.size ? inventory.files.map(file => sha256Hex(file.path)) : []);
   const pending = inventory.files.filter(file => !omitted.has(file.path) && old.get(file.path)?.file.blob !== file.blob);
-  if (pending.length) await reader.preload?.(pending, signal);
+  input.checkReview?.();
+  if (pending.length && reader.preload) {
+    await reader.preload(pending, signal);
+    input.checkReview?.();
+  }
   const entries: AnalyzedFile[] = [];
   let malformed = reusePlan.malformed;
   let recordBytes = 0;
@@ -239,6 +244,7 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
   signal.throwIfAborted();
   const adapters = await extractors(input.inventory.packs, input.packs, signal);
   try {
+    input.checkReview?.();
     return await assemble(input, signal, adapters);
   } finally {
     adapters.release();

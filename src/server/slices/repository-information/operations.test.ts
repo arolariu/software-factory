@@ -20,6 +20,24 @@ import { policyVersion as currentPolicy } from './policy.js';
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('does not preload or read sources when approval expires during grammar acquisition', async () => {
+  const { deps, owner, connectionId, index, state } = await evaluationFixture(new Map([['guide.ts', 'class Guide {}']]));
+  const { reader } = await deps.access(owner, connectionId);
+  const read = vi.spyOn(reader, 'read');
+  reader.preload = vi.fn(async () => undefined);
+  const lease = deps.packs!.lease;
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  vi.spyOn(deps.packs!, 'lease').mockImplementationOnce(async (...args) => {
+    const grammar = await lease(...args);
+    clock.mockReturnValue(Date.now() + 300_001);
+    return grammar;
+  });
+  expect((await index()).reason).toBe('PACK_REVIEW_CHANGED');
+  expect(reader.preload).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+  expect(state.writes).toBe(0);
+});
+
 it('narrowing survives restart even on failed publication', async () => {
   const { deps, owner, connectionId: id, index, state } = await evaluationFixture();
   const published = await index();
