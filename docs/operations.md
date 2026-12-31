@@ -499,7 +499,9 @@ to 2 GiB per repository and 8 GiB overall, evicting other copies first.
 These limits include temporary publication packs. The connector checks space
 before and after transfers and samples it every 250 ms during writes. Allow
 extra space for transfers and run workspaces. Refresh checks Git connectivity
-and rebuilds a damaged copy if objects are missing. The factory only removes
+and rebuilds a damaged copy if objects are missing. Indexing verifies the
+contents of each blob against its Git ID. After a cache failure, refresh
+checks object contents too and rebuilds a damaged copy. The factory only removes
 copies it marked as its own. Protect the data directory:
 the clone includes tracked files and history outside the indexing policy.
 After a restart, **Not verified** means the copy has not been checked yet.

@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { createGitHubCache } from './github-cache.js';
 import { decodeBatch, listTree, readBatch, readInformation } from './github-objects.js';
@@ -341,6 +342,25 @@ it('rejects a missing bare HEAD instead of discovering an enclosing checkout', a
   expect(() => checkCache(local())).toThrow('UNSAFE_CACHE');
   await expect(cache.prepare(owner, 'id')).rejects.toThrow('UNSAFE_CACHE');
   expect(git('branch', '--list', 'ignored')).toBe('ignored');
+});
+
+it('rejects a substituted blob of the same size and repairs it on refresh', async () => {
+  const { cache, owner, local, git } = fixture();
+  const signal = new AbortController().signal;
+  const objects = cache.bind(owner, 'id', 1);
+  const pinned = await objects.list(git('rev-parse', 'HEAD'), signal);
+  const blob = git('rev-parse', 'HEAD:README.md');
+  const pack = join(local(), 'objects', 'pack');
+  const bytes = readFileSync(join(pack, readdirSync(pack).find(name => name.endsWith('.pack'))!));
+  for (const name of readdirSync(pack)) rmSync(join(pack, name));
+  execFileSync('git', ['--git-dir', local(), 'unpack-objects'], { input: bytes });
+  const folder = join(local(), 'objects', blob.slice(0, 2));
+  rmSync(join(folder, blob.slice(2)), { force: true });
+  writeFileSync(join(folder, blob.slice(2)), deflateSync('blob 6\0other\n'));
+  expect(() => decodeBatch(Buffer.from(`${blob} blob 6\nother\n\n`), pinned)).toThrow('Invalid Git blob');
+  await expect(objects.batch(pinned, signal)).rejects.toThrow('CACHE_UNAVAILABLE');
+  await cache.prepare(owner, 'id');
+  expect((await objects.batch(pinned, signal))[0]?.toString()).toBe('first\n');
 });
 
 it('rebuilds an owned copy whose advertised tip lost its object pack', async () => {
