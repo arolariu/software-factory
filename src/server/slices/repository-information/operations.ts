@@ -384,7 +384,7 @@ export function operations(deps: InformationDeps, store: Store) {
   const retry = retryBuffer();
   const reviews = discoveryCache(ctx => scopeOf(store, ctx));
   const observe = createObserver(deps, retry, reviews);
-  let reviewing = new AbortController();
+  const reviewing = new Map<AbortController, string>();
   let epoch = 0;
   let inspection = 0;
   function guarded<Args extends unknown[], Result>(operation: (owner: Requester, id: string, ...args: Args) => Promise<Result>) {
@@ -399,7 +399,16 @@ export function operations(deps: InformationDeps, store: Store) {
   }
   async function discover(owner: Requester, id: string, signal: AbortSignal, page?: InformationPageDto,
     session?: string): Promise<InformationDiscoveryDto> {
-    const combined = AbortSignal.any([signal, reviewing.signal, AbortSignal.timeout(30_000)]);
+    const controller = new AbortController();
+    reviewing.set(controller, id);
+    try {
+      const combined = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(30_000)]);
+      return await discoverPage(owner, id, combined, page, session);
+    } finally {
+      reviewing.delete(controller);
+    }
+  }
+  async function discoverPage(owner: Requester, id: string, combined: AbortSignal, page?: InformationPageDto, session?: string) {
     const ctx = await observe(owner, id, combined, session);
     combined.throwIfAborted();
     if (!ctx.writable && (await describe(deps, store, retry, ctx)).reason !== 'ADOPTION_REQUIRED') throw new ApiFailure('ACCESS_DENIED');
@@ -534,11 +543,11 @@ export function operations(deps: InformationDeps, store: Store) {
     }
     return outcome(ctx, failed);
   }
-  function clearRetry() {
-    retry.clear();
-    reviewing.abort();
-    reviewing = new AbortController();
-    reviews.clear();
+  function clearRetry(id?: string) {
+    retry.clear(id);
+    for (const [controller, connection] of reviewing) if (!id || id === connection) controller.abort();
+    if (id) reviews.invalidate(id);
+    else reviews.clear();
   }
   function stop() {
     epoch++;

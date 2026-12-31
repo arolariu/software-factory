@@ -98,6 +98,9 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
 
   return {
     clear: () => reviews.clear(),
+    invalidate(id: string) {
+      for (const review of reviews.values()) if (review.connectionId === id) reviews.delete(review.fingerprint);
+    },
     localFiles(owner: Requester, id: string, session: string | undefined, { discovery, selected }: InformationSelectionDto) {
       const review = reviews.get(discovery);
       if (!review || review.ownerId !== owner.id || review.connectionId !== id || review.session !== sha256Hex(session ?? '') ||

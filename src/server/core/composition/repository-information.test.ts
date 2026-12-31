@@ -152,6 +152,26 @@ it.each([
   expect(costs().pushes).toBe(changed ? 0 : 1);
 });
 
+it('requires a new review after observing a replacement GitHub repository even if the original returns', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# First']]));
+  const { module, owner, id, review, costs } = pair.github;
+  const command = await review('replacement');
+  const plan = await module.plan(owner, id, command);
+  if ('reason' in plan) throw new Error(plan.reason);
+  pair.respondOnce('/repos/fixture/catalog', async () => Response.json({ id: 92, permissions: { push: true } }));
+  await expect(module.status(owner, id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(module.start(owner, id, { ...command, planDigest: plan.digest })).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(costs().pushes).toBe(0);
+});
+
+it('preserves a GitHub review when a different repository disconnects', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# First']]));
+  const { module, owner, id, review } = pair.github;
+  const command = await review('unchanged');
+  pair.disconnectClassic();
+  await expect(module.start(owner, id, command)).resolves.toMatchObject({ state: 'current' });
+});
+
 it('retires pending reviews and staged retries on Classic disconnect', async () => {
   const pair = await pairedRepositories(new Map([['README.md', '# First']]));
   const clear = vi.spyOn(pair.classic.module, 'clearRetry');
