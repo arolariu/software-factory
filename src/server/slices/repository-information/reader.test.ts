@@ -524,6 +524,19 @@ it('refuses out-of-budget observations from a selected adapter instead of issuin
     .toEqual({ reason: 'UNVERIFIED', candidates: [], snapshot: null });
 });
 
+it('never expands a link whose destination falls outside the origin passage', async () => {
+  const { index, reader, owner, id, state } = await fixture(new Map([
+    ['map.md', 'voie '.padEnd(4095) + '[go](target.md#rotor)'], ['target.md', '# Rotor'],
+  ]));
+  await index();
+  const map = validateSnapshot(state.tree).files.find(shard => shard.file.path === 'map.md')!;
+  const [first, continuation] = map.records;
+  expect(first!.end).toBe(4096);
+  const result = await reader.candidates(owner, id, { text: 'voie', excluded: [continuation!.id] }, signal,
+    { ...retrieval.defaultRetrievalPolicy, semantic: false });
+  expect(result.candidates.map(item => item.path)).toEqual(['map.md']);
+});
+
 it('reuses the checked graph and statistics when only the selection changes', async () => {
   const { index, reader, owner, id, access, state } = await fixture(new Map([
     ['map.md', '# Plan\n[voie](route.js#voir)'], ['route.js', 'export function voir() {}'],
