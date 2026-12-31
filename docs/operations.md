@@ -502,6 +502,8 @@ extra space for transfers and run workspaces. Refresh checks Git connectivity
 and rebuilds a damaged copy if objects are missing. The factory only removes
 copies it marked as its own. Protect the data directory:
 the clone includes tracked files and history outside the indexing policy.
+After a restart, **Not verified** means the copy has not been checked yet.
+**Download repository** refreshes a retained copy or creates a missing one.
 Disconnect to retire the local copy. Classic Git uses its existing repository.
 
 ## Index a repository
