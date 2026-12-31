@@ -454,7 +454,9 @@ sanitized declaration signatures. No code bodies or graph facts go into
 the encoder. Changing one file invalidates its entire batch, not the vectors
 for other unchanged files in the same approved selection. Version 5 adoption
 recomputes all vectors from approved source and requires identical bytes.
-A verified version 5 refresh at the same pin and
+Version 5 uses graph 6 to keep Markdown reference definitions within the
+link's own passage. Graph 5 is reproduced exactly for adoption, but is not
+reused when rebuilding graph facts. A verified graph 6 refresh at the same pin and
 scope rechecks access and both revisions without opening the encoder or
 writing to Git. No search or ranking API is exposed.
 

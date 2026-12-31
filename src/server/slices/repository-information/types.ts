@@ -120,7 +120,8 @@ type EvidenceRecord = IndexedFile['records'][number];
 export interface ExtractedFile {
   file: SourceFile;
   records: EvidenceRecord[];
-  links: { kind: 'link' | 'import'; url: string; start: number; end: number }[];
+  links: { kind: 'link' | 'import'; url: string; start: number; end: number;
+    definition?: { start: number; end: number } }[];
   parseFailed?: boolean;
 }
 

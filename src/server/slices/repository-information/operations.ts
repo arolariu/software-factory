@@ -206,7 +206,7 @@ async function previousSnapshot(store: Store, ctx: Context, action: InformationC
 
 function unchanged(ctx: Context, action: InformationSelectionDto['action'],
   prior: Awaited<ReturnType<typeof previousSnapshot>>['prior'], groups: readonly string[]) {
-  return action === 'reindex' && prior?.manifest.source.commit === ctx.pin.commit &&
+  return action === 'reindex' && prior?.manifest.indexMetadata.graphVersion === 6 && prior.manifest.source.commit === ctx.pin.commit &&
     prior.manifest.selectionDigest === selectionDigest(groups);
 }
 
