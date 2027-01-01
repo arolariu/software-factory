@@ -1,0 +1,25 @@
+schemaVersion: 1
+kind: software-factory-job-run
+jobId: daily-groomer
+runKey: sched-20270101T0900Z
+runNumber: 21
+trigger: schedule
+scheduledSlot: 2027-01-01T09:00:00.000Z
+version: 1
+claimedByInstanceId: inst-5eb2a14e
+leaseExpiresAt: 2027-01-01T09:45:29.155Z
+startedAt: 2027-01-01T09:00:29.155Z
+finishedAt: null
+durationSec: 0
+runtime: factory_managed
+model: gpt-6.2-astra
+reasoningEffort: high
+outputPolicy: draft_issues
+credits: null
+outcome: running
+summary: Run started.
+errorDetail: null
+externalRef: null
+inputSnapshot: null
+output: null
+drafts: []
