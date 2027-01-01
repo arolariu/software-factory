@@ -9,17 +9,83 @@ version: 1
 claimedByInstanceId: inst-5eb2a14e
 leaseExpiresAt: 2027-01-01T09:45:29.155Z
 startedAt: 2027-01-01T09:00:29.155Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2027-01-01T09:01:07.102Z
+durationSec: 38
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 11.4886
+outcome: needs_decision
+summary: "The snapshot supports one refactoring investigation: how the release workflow decides whether to resume,
+  withdraw, or publish a version. No code smell was verified because source files were unavailable. The recurring
+  Desktop failures already have a tracking issue."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (6fb35e8): 20 open PRs, 13 open issues, 12 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: dfb2c52e6ef4f91f4db9a96e5d88e28ed55d05fd70053dace9c4131256bd031a
+output:
+  reportMarkdown: >-
+    # Daily groomer — 2027-01-01
+
+
+    I reviewed the repository snapshot at `6fb35e8fbe86`. I could not pull `main` or inspect project files, so the draft
+    below identifies a decision path to examine, not a confirmed defect.
+
+
+    | Area | Evidence | Disposition |
+
+    | --- | --- | --- |
+
+    | Release workflow | Recent commits changed what happens when a version branch has no PR (`1ba5e9cd5d79`), a draft
+    is rejected (`b3cd65572e52`), a release is withdrawn (`851ee6fc825e`), or a higher release exists (`d021965f235e`).
+    | Draft one investigation into whether these decisions are made consistently on the first run and on retry. |
+
+    | Desktop CI | Eight listed Desktop runs failed across distinct commits, including [the run at the snapshot
+    head](https://github.com/arolariu/software-factory/actions/runs/52507279972). | Keep this evidence on #163 and its
+    draft planning PR #164. The run list does not establish that all eight failures share a cause. |
+
+    | Dependency updates | Two `glob` updater runs failed on the same commit: [first
+    run](https://github.com/arolariu/software-factory/actions/runs/52984820569), [second
+    run](https://github.com/arolariu/software-factory/actions/runs/52994793635). | Compare the first failing step in
+    both logs before proposing a workflow change. Repetition alone does not identify a code problem. |
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Trace release decisions on retry and consolidate any duplicated checks
+    summary: Compare how initial and resumed release runs decide whether to reuse a branch, withdraw a draft, or publish.
+      Refactor only where the source shows the same decision implemented more than once.
+    body: >-
+      Requested assignee: @​arolariu
+
+
+      Recent changes cover resuming a branch without a PR (`1ba5e9cd5d79`), marking a rejected draft as withdrawn
+      (`b3cd65572e52`), preventing republication after withdrawal (`851ee6fc825e`), and checking for a higher release
+      before publishing (`d021965f235e`). These are useful cases for checking retry behavior; the commit history does
+      not prove the checks are duplicated.
+
+
+      **Acceptance criteria**
+
+
+      - Trace each case through the initial and retry paths. Record the observed state, the decision site
+      (`file:symbol`), and the resulting action or no-op in a short table.
+
+      - If two sites independently decide the same question from the same state, use one existing decision site or
+      predicate for both. Keep distinct rules separate. If each rule already has one owner, close with the table and no
+      code change.
+
+      - For any path changed, verify that a branch without a PR remains resumable, while a retry cannot republish a
+      withdrawn release or publish over a higher release.
+    labels:
+      - automation
+      - pipeline
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
